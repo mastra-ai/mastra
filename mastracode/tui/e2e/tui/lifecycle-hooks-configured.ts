@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { askWorkspaceTrust, WorkspaceTrustPrompt } from '../../src/workspace-trust.js';
 import { expect } from './expect.js';
 import type { McE2eScenario } from './types.js';
 
@@ -80,6 +81,23 @@ console.log('HOOK_BLOCK_LOG=after:UserPromptSubmit:true');
 `,
     );
   },
+  async inProcessApp({ startMastraCodeApp }) {
+    return startMastraCodeApp({
+      config: {
+        trustWorkspace: (root, sources) =>
+          askWorkspaceTrust(root, sources, {
+            prompt: (folder, groups) =>
+              new Promise(resolve => {
+                const prompt = new WorkspaceTrustPrompt(folder, groups, () => 30, resolve);
+                if (!prompt.render(100).join('\n').includes('UserPromptSubmit'))
+                  throw new Error('Missing workspace hook preview');
+                prompt.handleInput('\x1b[A');
+                prompt.handleInput('\r');
+              }),
+          }),
+      },
+    });
+  },
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);
     runtime.printScreen('spawned', terminal);
@@ -118,6 +136,13 @@ console.log('HOOK_BLOCK_LOG=after:UserPromptSubmit:true');
     terminal.submit('!node .mastracode/assert-hook-log.cjs');
     await runtime.waitForScreenText(/HOOK_BLOCK_LOG=after:UserPromptSubmit:true/i, terminal);
 
+    terminal.submit('/trust');
+    await runtime.waitForScreenText(/Remove trust/, terminal);
+    terminal.write('\x1b[A');
+    terminal.write('\r');
+    await runtime.waitForScreenText(/Don't trust \(skip these\)/, terminal);
+    terminal.write('\r');
+    await terminal.flushInput?.();
     terminal.keyCtrlC();
     runtime.printScreen('after Ctrl-C', terminal);
   },

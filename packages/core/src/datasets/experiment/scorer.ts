@@ -32,12 +32,10 @@ function toScorerTargetEntityType(targetType?: TargetType): EntityType | undefin
   }
 }
 
+/** Reads the registry directly: `getScorerById` logs an error for a stored scorer that just isn't loaded yet. */
 function getItemScorerById(mastra: Mastra, scorerId: string): MastraScorer<any, any, any, any> | null {
-  try {
-    return mastra.getScorerById(scorerId) ?? null;
-  } catch {
-    return null;
-  }
+  const registered: MastraScorer<any, any, any, any>[] = Object.values(mastra.listScorers() ?? {});
+  return registered.find(scorer => scorer.id === scorerId || scorer.name === scorerId) ?? null;
 }
 
 /**

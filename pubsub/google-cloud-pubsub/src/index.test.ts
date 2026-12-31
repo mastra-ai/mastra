@@ -12,7 +12,7 @@ import { simulateReadableStream } from 'ai';
 import { MockLanguageModelV1 } from 'ai/test';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { GoogleCloudPubSub } from '.';
+import { GoogleCloudPubSub } from './index';
 
 const testStorage = new MockStore();
 

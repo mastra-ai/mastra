@@ -88,6 +88,22 @@ export async function recreateSessionSandbox(
   return { recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
+/** Reboot the session's sandbox, keeping its files. A sandbox that was already gone is recreated. */
+export async function restartSessionSandbox(
+  baseUrl: string,
+  sessionId: string,
+): Promise<{ restarted: boolean; recreated: boolean; aborted: boolean }> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/sandbox/restart`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  const body: { restarted?: boolean; recreated?: boolean; aborted?: boolean; error?: string } = await res
+    .json()
+    .catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `Failed to restart sandbox (${res.status})`);
+  return { restarted: body.restarted === true, recreated: body.recreated === true, aborted: body.aborted === true };
+}
+
 /** Start the session's sandbox without sending it a message. Resolves once it's running. */
 export async function startSessionSandbox(baseUrl: string, sessionId: string): Promise<void> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/sandbox/start`, {

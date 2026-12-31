@@ -1,6 +1,6 @@
-import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '..';
+import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '../index';
 
-import type { StoredBoardInfo, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '../index';
 import type { BoardSettingsSkills } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { PhasePanel } from './phase-panel';
@@ -21,6 +21,7 @@ interface CanvasPanelProps {
   totals: ReadonlyMap<string, number>;
   onClose: () => void;
   onChange: (phase: StoredPhaseInfo) => void;
+  onTools: (changes: PhaseToolChanges) => void;
   /** The rule fields with a half-filled condition row on the open phase. */
   unfinished: readonly RuleField[];
   onUnfinished: (field: RuleField, unfinished: boolean) => void;
@@ -41,6 +42,7 @@ export function CanvasPanel({
   totals,
   onClose,
   onChange,
+  onTools,
   unfinished,
   onUnfinished,
   onRemove,
@@ -59,11 +61,11 @@ export function CanvasPanel({
         skills={skills?.skills}
         skillsEditable={skills?.canEdit ?? false}
         runners={runners}
-        boardId={boardId}
         disabled={disabled}
         total={totals.get(phase.key)}
         unfinished={unfinished}
         onChange={onChange}
+        onTools={onTools}
         onUnfinished={onUnfinished}
         onRemove={removable ? () => onRemove(phase.key) : undefined}
         onClose={onClose}

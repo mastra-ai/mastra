@@ -3,17 +3,22 @@ import type {
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
   KnowledgeImporterRunStatus,
   KnowledgeImporterWriterGuard,
+  KnowledgePageFillQueue,
+  KnowledgePageFillRecord,
+  KnowledgePageFillResult,
 } from './importers';
 import {
   KnowledgeImporterBindingConflictError,
   KnowledgeImporterRunStateError,
   KnowledgeImportersStorage,
 } from './importers';
+import type { KnowledgePageStore } from './pages';
 
 interface State {
   bindings: Map<string, KnowledgeImporterBindingRecord>;
@@ -22,6 +27,9 @@ interface State {
   runs: Map<string, KnowledgeImporterRunRecord>;
   flushes: Map<string, KnowledgeImporterFlushRecord>;
   changes: Map<string, { order: number; change: KnowledgeImporterRunChangeRecord }>;
+  refusals: Map<string, KnowledgeImporterRefusalRecord>;
+  /** By page ID. */
+  fills: Map<string, KnowledgePageFillQueue & KnowledgePageFillRecord & { edited: boolean }>;
   guard: KnowledgeImporterWriterGuard;
   order: number;
 }
@@ -33,10 +41,14 @@ const empty = (): State => ({
   runs: new Map(),
   flushes: new Map(),
   changes: new Map(),
+  refusals: new Map(),
+  fills: new Map(),
   guard: { activePath: 'new', generation: 1, firstWriteAt: null },
   order: 0,
 });
 
+const inQueue = (a: KnowledgePageFillQueue, b: KnowledgePageFillQueue) =>
+  a.owner === b.owner && a.bindingId === b.bindingId;
 const key = (...parts: (string | number)[]) => JSON.stringify(parts);
 /**
  * UTF-8 byte order, the order PostgreSQL's `COLLATE "C"` and SQLite's BINARY give. Code point order
@@ -66,6 +78,59 @@ function addCounts(into: Record<string, number>, add: Record<string, number>): R
  */
 export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage {
   #s = empty();
+
+  constructor(private readonly pages?: Pick<KnowledgePageStore, 'getPage' | 'updatePage'>) {
+    super();
+  }
+
+  textSaved(pageId: string): void {
+    const fill = this.#s.fills.get(pageId);
+    if (fill) fill.edited = true;
+  }
+  pageDeleted(pageId: string): void {
+    this.#s.fills.delete(pageId);
+  }
+
+  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
+    for (const fill of this.#s.fills.values()) {
+      if (fill.pageId === input.pageId || (!fill.edited && inQueue(fill, input) && fill.sourceId === input.sourceId))
+        throw new Error(`Knowledge page ${fill.pageId} already waits for its text`);
+    }
+    this.#s.fills.set(input.pageId, { ...input, edited: false });
+  }
+  async fillPage(
+    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
+  ): Promise<KnowledgePageFillResult> {
+    const fill = this.#s.fills.get(input.pageId);
+    const page = await this.pages?.getPage({ id: input.pageId, read: 'all' });
+    if (!page || !fill || fill.token !== input.token || !inQueue(fill, input)) return { status: 'stale' };
+    this.#s.fills.delete(input.pageId);
+    if (fill.edited) return { status: 'edited' };
+    return {
+      status: 'filled',
+      page: await this.pages!.updatePage({
+        id: page.id,
+        expectedVersion: page.version,
+        body: input.body,
+        provenance: input.provenance,
+      }),
+    };
+  }
+  async listPageFills(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
+    const limit = input.limit ?? 500;
+    const found = [...this.#s.fills.values()]
+      .filter(
+        fill =>
+          !fill.edited &&
+          inQueue(fill, input) &&
+          (input.after === undefined || byteOrder(fill.sourceId, input.after) > 0),
+      )
+      .sort((a, b) => byteOrder(a.sourceId, b.sourceId));
+    const items = found.slice(0, limit).map(({ pageId, sourceId, token }) => ({ pageId, sourceId, token }));
+    return { items, next: found.length > limit ? items[items.length - 1]!.sourceId : null };
+  }
 
   snapshot(): State {
     return structuredClone(this.#s);
@@ -113,6 +178,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   }
   async retireBinding(id: string) {
     this.#s.bindings.delete(id);
+    for (const [k, fill] of this.#s.fills) if (inQueue(fill, { owner: 'core', bindingId: id })) this.#s.fills.delete(k);
     for (const [k, node] of this.#s.nodes) if (node.bindingId === id) this.#s.nodes.delete(k);
     this.#s.state.delete(id);
     const runs = new Set<string>();
@@ -123,6 +189,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     }
     for (const [k, flush] of this.#s.flushes) if (runs.has(flush.runId)) this.#s.flushes.delete(k);
     for (const [k, { change }] of this.#s.changes) if (runs.has(change.runId)) this.#s.changes.delete(k);
+    for (const [k, refusal] of this.#s.refusals) if (refusal.bindingId === id) this.#s.refusals.delete(k);
   }
 
   async startRun(input: {
@@ -258,6 +325,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
         ...node,
         template: node.template ?? null,
         fingerprint: node.fingerprint ?? null,
+        bodyHash: node.bodyHash ?? null,
         updatedAt: new Date(),
       }),
     );
@@ -275,7 +343,13 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     for (const node of input.saves) {
       next.set(
         key(node.bindingId, node.sourceId),
-        structuredClone({ ...node, template: node.template ?? null, fingerprint: node.fingerprint ?? null, updatedAt }),
+        structuredClone({
+          ...node,
+          template: node.template ?? null,
+          fingerprint: node.fingerprint ?? null,
+          bodyHash: node.bodyHash ?? null,
+          updatedAt,
+        }),
       );
     }
     const byPage = new Map<string, string>();
@@ -351,6 +425,53 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   }
   async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
     for (const change of changes) await this.recordRunChange(change);
+  }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const at = new Date();
+    const refusalKey = (sourceId: string, externalId: string | null) =>
+      key(input.bindingId, sourceId, externalId ?? '');
+    const refused = new Set(input.refused.map(r => refusalKey(r.sourceId, r.externalId)));
+    for (const r of input.refused) {
+      const k = refusalKey(r.sourceId, r.externalId);
+      const prior = this.#s.refusals.get(k);
+      this.#s.refusals.set(k, {
+        bindingId: input.bindingId,
+        importer: input.importer,
+        runId: input.runId,
+        sourceId: r.sourceId,
+        externalId: r.externalId,
+        reason: r.reason,
+        field: prior?.field === 'sequence' ? prior.field : r.field,
+        firstRefusedAt: prior?.firstRefusedAt ?? at,
+        refusedAt: at,
+      });
+    }
+    for (const a of input.accepted) {
+      const k = refusalKey(a.sourceId, a.externalId);
+      if (a.externalId === null && !a.declared && !a.removed && this.#s.refusals.get(k)?.field === 'sequence') continue;
+      if (!refused.has(k)) this.#s.refusals.delete(k);
+    }
+  }
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? undefined : (JSON.parse(options.after) as [string, string]);
+    const compare = (a: [string, string], b: [string, string]) => byteOrder(a[0], b[0]) || byteOrder(a[1], b[1]);
+    const at = (r: KnowledgeImporterRefusalRecord): [string, string] => [r.sourceId, r.externalId ?? ''];
+    const rows = [...this.#s.refusals.values()]
+      .filter(
+        r =>
+          r.bindingId === bindingId &&
+          (!options.runId || r.runId === options.runId) &&
+          (!options.reason || r.reason === options.reason) &&
+          (!after || compare(at(r), after) > 0),
+      )
+      .sort((a, b) => compare(at(a), at(b)));
+    const items = rows.slice(0, limit).map(r => structuredClone(r));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify(at(last)) : null };
   }
   async listRunChanges(
     runId: string,

@@ -8,7 +8,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import React, { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import AgentBuilderAgentsPage from '..';
+import AgentBuilderAgentsPage from '../index';
 import { server } from '@/test/msw-server';
 
 const builderEnabled: BuilderSettingsResponse = {

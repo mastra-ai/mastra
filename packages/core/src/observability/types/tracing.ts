@@ -337,6 +337,11 @@ export interface ModelGenerationAttributes extends AIBaseAttributes {
   usage?: UsageStats;
   /** Whether one or more model steps omitted a primary token count */
   usageIncomplete?: boolean;
+  /**
+   * The service tier that every model call in this generation ran in, when it is not the standard one:
+   * `fast` for Anthropic or OpenAI fast mode, or another tier OpenAI reports, such as `flex`. Tiers change the price.
+   */
+  serviceTier?: string;
   /** Estimated cost context, when provided directly by an SDK or provider */
   costContext?: CostContext;
   /** Model parameters */
@@ -423,6 +428,8 @@ export interface ModelInferenceAttributes extends AIBaseAttributes {
   stepIndex?: number;
   /** Token usage statistics */
   usage?: UsageStats;
+  /** Cost of this call, when the provider reports it */
+  costContext?: CostContext;
   /** Reason this inference finished (stop, tool-calls, length, etc.) */
   finishReason?: string;
   /** Whether this was a streaming response */
@@ -1206,6 +1213,10 @@ export interface ModelStepResult {
   text?: string;
   /** Tool calls the model requested in this step */
   toolCalls?: unknown[];
+  /** Reasoning text the model generated, on `MODEL_INFERENCE` spans */
+  reasoningText?: string;
+  /** Results of provider-executed tools the model returned, on `MODEL_INFERENCE` spans */
+  toolResults?: unknown[];
   /** Accumulated step results, when the loop reports them */
   steps?: unknown[];
   /** Structured output generated in this step */
@@ -1723,6 +1734,8 @@ export interface SpanSnapshot<TType extends SpanType> extends ExportedSpan<TType
   traceState?: TraceState;
   /** Version of the span's own entity, `null` when it has none. Absent in snapshots from older versions. */
   ownEntityVersionId?: string | null;
+  /** @internal Whether the span's start reached exporters. Absent in snapshots from older versions. */
+  startExported?: boolean;
 }
 
 /**
@@ -2123,6 +2136,11 @@ export interface ResumeTracingContext {
    * where the resume call sets none of its own.
    */
   traceState?: TraceState;
+  /**
+   * Start of the span in `spanId`, in epoch milliseconds. A process that rebuilds that span to nest
+   * its own spans under it gives exporters the start time the span has in the process that holds it.
+   */
+  startTime?: number;
 }
 
 /** Options for retrieving an existing span or creating a new one from a tracing context. */
@@ -2329,6 +2347,19 @@ export type TracingEvent =
   | { type: TracingEventType.SPAN_STARTED; exportedSpan: AnyExportedSpan }
   | { type: TracingEventType.SPAN_UPDATED; exportedSpan: AnyExportedSpan }
   | { type: TracingEventType.SPAN_ENDED; exportedSpan: AnyExportedSpan };
+
+/**
+ * Sent to exporters when a span ends and its end is not exported, after its
+ * start was exported. It has no span data. An exporter that opens a span on its
+ * start event uses it to close that span.
+ */
+export interface SpanFilteredEvent {
+  type: 'span_filtered';
+  traceId: string;
+  spanId: string;
+  /** When the span ended */
+  endTime: Date;
+}
 
 /**
  * Interface for span processors

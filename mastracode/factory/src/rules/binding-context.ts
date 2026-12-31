@@ -248,7 +248,11 @@ export async function restorePromptCheckoutTrust(options: {
   }
 }
 
-// Keyed by session, not thread or resource: the checkout outlives both. Never restores authority.
+/**
+ * Apply the session's historical checkout posture to its request context and
+ * report whether it is untrusted. Keyed by session, not thread or resource:
+ * the checkout outlives both. Never restores authority.
+ */
 async function restoreHistoricalCheckoutPosture(
   context: FactorySessionControllerContext,
   options: {
@@ -259,8 +263,40 @@ async function restoreHistoricalCheckoutPosture(
 ): Promise<boolean> {
   const orgId = getFactoryAuthOrgId(getFactoryAuthUserFromContext(options.requestContext));
   if (!orgId) return false;
-  const bindings = await options.storage.listRunBindingsForSession({ orgId, sessionId: context.sessionId });
-  if (bindings.length === 0) return false;
+  const posture = await readSessionCheckoutPosture({
+    orgId,
+    sessionId: context.sessionId,
+    storage: options.storage,
+    sessions: options.sessions,
+  });
+  if (!posture.untrusted) return false;
+  await context.setState({ untrustedCheckout: true, ...(posture.baseRef ? { baseRef: posture.baseRef } : {}) });
+  return true;
+}
+
+/** Whether a session's checkout is untrusted, and the base ref its review must diff against. */
+export interface SessionCheckoutPosture {
+  untrusted: boolean;
+  /** Set only for an untrusted checkout whose trusted base branch is known. */
+  baseRef?: string;
+}
+
+/**
+ * Decide a session's checkout posture from every run binding it ever held.
+ * Prompt creation and the hydration of a session rebuilt for a durable step
+ * both apply this verdict, so the two cannot disagree. Throws when the
+ * bindings cannot be read; a work item or source-control row that cannot be
+ * read makes the verdict untrusted or drops the base ref instead.
+ */
+export async function readSessionCheckoutPosture(options: {
+  orgId: string;
+  sessionId: string;
+  storage: Pick<WorkItemsStorage, 'listRunBindingsForSession' | 'get'>;
+  sessions?: FactorySessionSourceLookup;
+}): Promise<SessionCheckoutPosture> {
+  const { orgId, sessionId } = options;
+  const bindings = await options.storage.listRunBindingsForSession({ orgId, sessionId });
+  if (bindings.length === 0) return { untrusted: false };
   const workItemIds = [...new Set(bindings.map(binding => binding.workItemId))];
   const items = new Map(
     await Promise.all(
@@ -270,14 +306,10 @@ async function restoreHistoricalCheckoutPosture(
   const unverifiable =
     new Set(bindings.map(binding => binding.factoryProjectId)).size > 1 ||
     bindings.some(binding => !isUntrustedRun(binding) && !items.get(binding.workItemId));
-  if (unverifiable) {
-    await context.setState({ untrustedCheckout: true });
-    return true;
-  }
+  if (unverifiable) return { untrusted: true };
   const latest = bindings.findLast(binding => isUntrustedRun(binding, items.get(binding.workItemId)));
-  if (!latest) return false;
-  const foundSession = await options.sessions?.getBySessionId(context.sessionId).catch(() => null);
+  if (!latest) return { untrusted: false };
+  const foundSession = await options.sessions?.getBySessionId(sessionId).catch(() => null);
   const baseRef = trustedBaseRef(foundSession?.orgId === orgId ? foundSession : null, items.get(latest.workItemId));
-  await context.setState({ untrustedCheckout: true, ...(baseRef ? { baseRef } : {}) });
-  return true;
+  return { untrusted: true, ...(baseRef ? { baseRef } : {}) };
 }

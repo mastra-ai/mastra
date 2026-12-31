@@ -1,0 +1,237 @@
+[data-slot='empty-state-art'][data-state='failed'] .fx-db-up {
+  transform-origin: -17.7px 37.1px;
+  translate: 0px -11.3px;
+  rotate: 5deg;
+  scale: 1 1;
+  opacity: 1;
+}
+[data-slot='empty-state-art'][data-state='failed'][data-live] .fx-db-up {
+  animation: fx-db-up 4.6s infinite;
+}
+@keyframes fx-db-up {
+  0% {
+    translate: 0px -11.3px;
+    rotate: 5deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  12% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  20% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  34% {
+    translate: 0px -20px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  36% {
+    translate: 0px -18.8px;
+    rotate: -2deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
+  }
+  40% {
+    translate: 0px -11.9px;
+    rotate: 6deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  42.5% {
+    translate: 0px -13.3px;
+    rotate: 4.5deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  45% {
+    translate: 0px -11.3px;
+    rotate: 5deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  100% {
+    translate: 0px -11.3px;
+    rotate: 5deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+}
+[data-slot='empty-state-art'][data-state='failed'] .fx-db-dust0 {
+  transform-origin: -19.8px 45.3px;
+  translate: 0px 0px;
+  rotate: 0deg;
+  scale: 0.5 0.5;
+  opacity: 0;
+}
+[data-slot='empty-state-art'][data-state='failed'][data-live] .fx-db-dust0 {
+  animation: fx-db-dust0 4.6s infinite;
+}
+@keyframes fx-db-dust0 {
+  0% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  40% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  44% {
+    translate: -0.2px -1.9px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 0.9;
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  66% {
+    translate: -0.9px -9.4px;
+    rotate: 0deg;
+    scale: 2 2;
+    opacity: 0;
+    animation-timing-function: steps(1, end);
+  }
+  67% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  100% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+}
+[data-slot='empty-state-art'][data-state='failed'] .fx-db-dust1 {
+  transform-origin: -22.1px 44px;
+  translate: 0px 0px;
+  rotate: 0deg;
+  scale: 0.5 0.5;
+  opacity: 0;
+}
+[data-slot='empty-state-art'][data-state='failed'][data-live] .fx-db-dust1 {
+  animation: fx-db-dust1 4.6s infinite;
+}
+@keyframes fx-db-dust1 {
+  0% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  43% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  47% {
+    translate: -0.2px -1.9px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 0.9;
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  69% {
+    translate: -0.9px -9.4px;
+    rotate: 0deg;
+    scale: 2 2;
+    opacity: 0;
+    animation-timing-function: steps(1, end);
+  }
+  70% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  100% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+}
+[data-slot='empty-state-art'][data-state='failed'] .fx-db-dust2 {
+  transform-origin: -24.4px 42.8px;
+  translate: 0px 0px;
+  rotate: 0deg;
+  scale: 0.5 0.5;
+  opacity: 0;
+}
+[data-slot='empty-state-art'][data-state='failed'][data-live] .fx-db-dust2 {
+  animation: fx-db-dust2 4.6s infinite;
+}
+@keyframes fx-db-dust2 {
+  0% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  46% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  50% {
+    translate: -0.2px -1.9px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 0.9;
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  72% {
+    translate: -0.9px -9.4px;
+    rotate: 0deg;
+    scale: 2 2;
+    opacity: 0;
+    animation-timing-function: steps(1, end);
+  }
+  73% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  100% {
+    translate: 0px 0px;
+    rotate: 0deg;
+    scale: 0.5 0.5;
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+}

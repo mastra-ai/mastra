@@ -8,6 +8,7 @@ import type { PublicSchema } from '../schema';
 import { createTool, webSearchTool } from '../tools';
 import { Agent } from './agent';
 import type { AgentExecutionOptions, PublicAgentExecutionOptions } from './agent.types';
+import { TypeDetector } from './message-list';
 import type { AIV7Type } from './message-list/types';
 import type { AgentConfig } from './types';
 
@@ -491,6 +492,38 @@ describe('Agent Type Tests', () => {
     it('types generateLegacy object output from a zod v3 schema', async () => {
       const result = await agent.generateLegacy('hi', { output: v3Schema });
       expectTypeOf(result.object).toEqualTypeOf<{ answer: string }>();
+    });
+  });
+
+  describe('Issue #32853: plain chat history with a union role', () => {
+    const agent = new Agent({ id: 'a', name: 'a', instructions: 'i', model: 'openai/gpt-4o' });
+
+    it('accepts chat history with user and assistant roles', async () => {
+      const history: { role: 'user' | 'assistant'; content: string }[] = [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: 'Hello' },
+      ];
+      await agent.generate(history);
+      await agent.stream(history);
+      for (const message of history) {
+        TypeDetector.isMastraDBMessage(message);
+      }
+    });
+
+    it('accepts chat history that can also include system messages', async () => {
+      const history: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
+        { role: 'system', content: 'Be concise' },
+        { role: 'user', content: 'Hi' },
+      ];
+      await agent.generate(history);
+      await agent.stream(history);
+    });
+
+    it('still rejects invalid roles and numeric content', async () => {
+      // @ts-expect-error invalid role
+      await agent.generate([{ role: 'invalid', content: 'Hi' }]);
+      // @ts-expect-error plain message content must be a string
+      await agent.generate([{ role: 'user', content: 123 }]);
     });
   });
 

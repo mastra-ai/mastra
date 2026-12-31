@@ -90,7 +90,7 @@ tokenCostControl.onViolation = ({ detail }) => {
 const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   inputProcessors: [tokenCostControl],
 })
 ```
@@ -99,92 +99,92 @@ const agent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxCost',
-    type: 'number | ((requestContext?: RequestContext) => number)',
-    description:
-      "Maximum estimated cost allowed (e.g. 0.50 for $0.50 USD). A number must be finite and positive. A function is called with the request's RequestContext on every check, enabling per-tier or per-user budgets; if it returns anything other than a finite positive number, the check is skipped for that request (fail-open) and a warning is logged. This is an approximate limit due to metric persistence delays.",
-    isOptional: false,
-  },
-  {
-    name: 'scope',
-    type: "'run' | 'resource' | 'thread' | 'user' | 'organization' | 'session'",
-    description:
-      "Scope for cost tracking. 'run' tracks cost within the current agent run via trace ID. 'resource' tracks cumulative cost per resourceId across runs (default). 'thread' tracks cumulative cost per threadId across runs. 'user', 'organization', and 'session' track cumulative cost per userId, organizationId, and sessionId respectively, read from the plain RequestContext keys 'userId', 'organizationId', and 'sessionId'. All scopes require observability storage with getMetricAggregate support.",
-    isOptional: true,
-    defaultValue: "'resource'",
-  },
-  {
-    name: 'window',
-    type: "'1h' | '6h' | '24h' | '7d' | '30d' | '365d'",
-    description: "Time window for cost aggregation for all scopes except 'run'.",
-    isOptional: true,
-    defaultValue: "'7d'",
-  },
-  {
-    name: 'strategy',
-    type: "'block' | 'warn'",
-    description:
-      "Strategy when the cost limit is exceeded. 'block' aborts with a TripWire error. 'warn' logs a warning and calls onViolation at most once per request, then allows the step to proceed.",
-    isOptional: true,
-    defaultValue: "'block'",
-  },
-  {
-    name: 'message',
-    type: 'string',
-    description: 'Custom message template for the abort reason. Supports {usage} and {limit} placeholders.',
-    isOptional: true,
-    defaultValue: "'Cost control: estimated cost limit exceeded ({usage}/{limit})'",
-  },
-  {
-    name: 'warnAtPercent',
-    type: 'number',
-    description:
-      'Optional soft threshold as a percentage of maxCost (exclusive 0-100, e.g. 80). When the estimated cost reaches this percentage of the limit but is still below it, a warning is logged and onViolation is called once per request with threshold: "soft", regardless of strategy. Never aborts the step.',
-    isOptional: true,
-  },
-  {
-    name: 'includeBreakdown',
-    type: 'boolean',
-    description:
-      'When true, violations (soft and hard) include a per-provider/model cost breakdown queried via getMetricBreakdown. The breakdown is capped at the top 10 provider/model groups ranked by aggregated token volume, not by spend. The breakdown query runs only when a violation trips, never on the happy path. If the configured store does not support breakdown queries or the query fails, the violation fires without the breakdown field.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'maxCost',
+      type: 'number | ((requestContext?: RequestContext) => number)',
+      description:
+        "Maximum estimated cost allowed (e.g. 0.50 for $0.50 USD). A number must be finite and positive. A function is called with the request's RequestContext on every check, enabling per-tier or per-user budgets; if it returns anything other than a finite positive number, the check is skipped for that request (fail-open) and a warning is logged. This is an approximate limit due to metric persistence delays.",
+      isOptional: false,
+    },
+    {
+      name: 'scope',
+      type: "'run' | 'resource' | 'thread' | 'user' | 'organization' | 'session'",
+      description:
+        "Scope for cost tracking. 'run' tracks cost within the current agent run via trace ID. 'resource' tracks cumulative cost per resourceId across runs (default). 'thread' tracks cumulative cost per threadId across runs. 'user', 'organization', and 'session' track cumulative cost per userId, organizationId, and sessionId respectively, read from the plain RequestContext keys 'userId', 'organizationId', and 'sessionId'. All scopes require observability storage with getMetricAggregate support.",
+      isOptional: true,
+      defaultValue: "'resource'",
+    },
+    {
+      name: 'window',
+      type: "'1h' | '6h' | '24h' | '7d' | '30d' | '365d'",
+      description: "Time window for cost aggregation for all scopes except 'run'.",
+      isOptional: true,
+      defaultValue: "'7d'",
+    },
+    {
+      name: 'strategy',
+      type: "'block' | 'warn'",
+      description:
+        "Strategy when the cost limit is exceeded. 'block' aborts with a TripWire error. 'warn' logs a warning and calls onViolation at most once per request, then allows the step to proceed.",
+      isOptional: true,
+      defaultValue: "'block'",
+    },
+    {
+      name: 'message',
+      type: 'string',
+      description: 'Custom message template for the abort reason. Supports {usage} and {limit} placeholders.',
+      isOptional: true,
+      defaultValue: "'Cost control: estimated cost limit exceeded ({usage}/{limit})'",
+    },
+    {
+      name: 'warnAtPercent',
+      type: 'number',
+      description:
+        'Optional soft threshold as a percentage of maxCost (exclusive 0-100, e.g. 80). When the estimated cost reaches this percentage of the limit but is still below it, a warning is logged and onViolation is called once per request with threshold: "soft", regardless of strategy. Never aborts the step.',
+      isOptional: true,
+    },
+    {
+      name: 'includeBreakdown',
+      type: 'boolean',
+      description:
+        'When true, violations (soft and hard) include a per-provider/model cost breakdown queried via getMetricBreakdown. The breakdown is capped at the top 10 provider/model groups ranked by aggregated token volume, not by spend. The breakdown query runs only when a violation trips, never on the happy path. If the configured store does not support breakdown queries or the query fails, the violation fires without the breakdown field.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Instance properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'token-cost-control'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Token Cost Control'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'onViolation',
-    type: '(violation: ProcessorViolation) => void | Promise<void>',
-    description:
-      'Callback invoked when a cost violation is detected, regardless of strategy. For the warn strategy and for soft thresholds, the guard calls it with a TokenCostControlViolationDetail (usage, limit, threshold, and optional breakdown) at most once per request per threshold level. Errors thrown by the callback on this path are caught and logged through the Mastra logger. For the block strategy, the processor runner invokes it with the TripWire metadata as the detail (see Error behavior) and silently catches callback errors. Use for side effects like alerting, logging to external systems, or emailing users.',
-    isOptional: true,
-  },
-  {
-    name: 'processInputStep',
-    type: '(args: ProcessInputStepArgs) => Promise<void>',
-    description:
-      'Checks cumulative estimated cost against the resolved maxCost before each LLM call. Queries observability storage for cost data: run scope filters by trace ID, all other scopes filter by their respective IDs with a time window. Calls abort() when the limit is exceeded (block strategy) or logs a warning (warn strategy). Cost checks are approximate due to metric persistence delays.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'token-cost-control'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Token Cost Control'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'onViolation',
+      type: '(violation: ProcessorViolation) => void | Promise<void>',
+      description:
+        'Callback invoked when a cost violation is detected, regardless of strategy. For the warn strategy and for soft thresholds, the guard calls it with a TokenCostControlViolationDetail (usage, limit, threshold, and optional breakdown) at most once per request per threshold level. Errors thrown by the callback on this path are caught and logged through the Mastra logger. For the block strategy, the processor runner invokes it with the TripWire metadata as the detail (see Error behavior) and silently catches callback errors. Use for side effects like alerting, logging to external systems, or emailing users.',
+      isOptional: true,
+    },
+    {
+      name: 'processInputStep',
+      type: '(args: ProcessInputStepArgs) => Promise<void>',
+      description:
+        'Checks cumulative estimated cost against the resolved maxCost before each LLM call. Queries observability storage for cost data: run scope filters by trace ID, all other scopes filter by their respective IDs with a time window. Calls abort() when the limit is exceeded (block strategy) or logs a warning (warn strategy). Cost checks are approximate due to metric persistence delays.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Error behavior

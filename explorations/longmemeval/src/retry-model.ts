@@ -1,7 +1,7 @@
 import { wrapLanguageModel } from 'ai';
-import { LanguageModelV2 } from '@ai-sdk/provider';
+import type { LanguageModelV3 } from '@ai-sdk/provider';
 
-export function makeRetryModel(model: LanguageModelV2) {
+export function makeRetryModel(model: LanguageModelV3) {
   const state = {
     rateLimitCount: 0,
     pause: null as null | Promise<void>,
@@ -11,8 +11,8 @@ export function makeRetryModel(model: LanguageModelV2) {
   const wrapped = wrapLanguageModel({
     model,
     middleware: {
-      wrapGenerate: async ({ doGenerate, params }) => {
-        // console.log('params', params);
+      specificationVersion: 'v3',
+      wrapGenerate: async ({ doGenerate }) => {
         if (state.pause) await state.pause;
         const maxRetries = 10;
         let retries = 0;

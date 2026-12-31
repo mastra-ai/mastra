@@ -13,6 +13,8 @@ export const iconTones = {
   pink: 'text-badge-pink-indicator',
   purple: 'text-badge-purple-indicator',
   red: 'text-badge-red-indicator',
+  /** An icon color's hue, read from `--icon-hue` on the icon or an ancestor (`iconPaint`). */
+  hue: 'text-icon-hue',
 };
 
 export type IconTone = keyof typeof iconTones;

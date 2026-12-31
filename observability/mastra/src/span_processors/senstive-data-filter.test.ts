@@ -216,6 +216,9 @@ describe('Tracing', () => {
             Token: 'bearer-token', // Should be redacted (case insensitive)
             SECRET: 'top-secret', // Should be redacted (case insensitive)
             apiKey: 'api-key-456', // Should be redacted
+            secretKey: 'secret-key-789', // Should be redacted
+            accessKey: 'access-key-012', // Should be redacted
+            key: 'zapping-rules', // Should NOT be redacted (a bare "key" is usually data, not a credential)
             AUTHORIZATION: 'Basic xyz', // Should be redacted (case insensitive)
             sessionId: 'session-789', // Should NOT be redacted (sessionId doesn't match sensitive patterns)
             normalField: 'visible-data', // Should NOT be redacted
@@ -237,10 +240,13 @@ describe('Tracing', () => {
         expect(attributes?.['Token']).toBe('[REDACTED]');
         expect(attributes?.['SECRET']).toBe('[REDACTED]');
         expect(attributes?.['apiKey']).toBe('[REDACTED]');
+        expect(attributes?.['secretKey']).toBe('[REDACTED]');
+        expect(attributes?.['accessKey']).toBe('[REDACTED]');
         expect(attributes?.['AUTHORIZATION']).toBe('[REDACTED]');
 
         // Check that normal fields are visible
         expect(attributes?.['normalField']).toBe('visible-data');
+        expect(attributes?.['key']).toBe('zapping-rules');
         expect(attributes?.['agentId']).toBe('agent-123'); // agentId is part of AgentRunMetadata
         expect(attributes?.['sessionId']).toBe('session-789'); // sessionId should not be redacted
       });
@@ -268,7 +274,6 @@ describe('Tracing', () => {
             keyword: 'search-term', // Should NOT be redacted (normalizes to "keyword", not "key")
             keystone: 'architecture', // Should NOT be redacted (normalizes to "keystone", not "key")
             monkey: 'business', // Should NOT be redacted (normalizes to "monkey", not "key")
-            key: 'secret', // Should be redacted (normalizes to "key")
           },
           observabilityInstance: {} as any,
           end: () => {},
@@ -298,7 +303,6 @@ describe('Tracing', () => {
         expect(attributes?.['token']).toBe('[REDACTED]');
         expect(attributes?.['apikey']).toBe('[REDACTED]');
         expect(attributes?.['api_key']).toBe('[REDACTED]'); // api_key normalizes to apikey
-        expect(attributes?.['key']).toBe('[REDACTED]');
 
         // Check other fields
         expect(attributes?.['model']).toBe('gpt-4');

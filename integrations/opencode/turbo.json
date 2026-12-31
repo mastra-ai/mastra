@@ -14,10 +14,25 @@
         "!**/*.spec.ts",
         "!**/__tests__/**"
       ],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**", "!dist/gui/**"]
+    },
+    "build:gui": {
+      "dependsOn": ["^build", "build:lib"],
+      "inputs": [
+        "src/gui/**",
+        "src/ui/**",
+        "src/agent-ids.ts",
+        "src/constants.ts",
+        "src/texts.ts",
+        "vite.config.ts",
+        "package.json",
+        "!**/*.md",
+        "!**/__tests__/**"
+      ],
+      "outputs": ["dist/gui/**"]
     },
     "build": {
-      "dependsOn": ["build:lib"],
+      "dependsOn": ["build:lib", "build:gui"],
       "inputs": ["package.json"]
     }
   }

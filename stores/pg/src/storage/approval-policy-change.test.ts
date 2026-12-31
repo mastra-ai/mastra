@@ -7,7 +7,7 @@ import { Workspace } from '@mastra/core/workspace';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { connectionString } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore } from './index';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 

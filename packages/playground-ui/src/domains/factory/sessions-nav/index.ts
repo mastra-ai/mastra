@@ -5,6 +5,7 @@ export * from './session-menu-items';
 export * from './session-actions-menu';
 export * from './session-nav-row';
 export * from './rename-session-dialog';
+export * from './session-title-limit';
 export * from './delete-session-dialog';
 export * from './session-group-list';
 export * from './session-group-menu';

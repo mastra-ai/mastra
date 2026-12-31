@@ -2,10 +2,8 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute } from '@mastra/core/server';
 import { MastraServer } from '@mastra/hono';
-import type { HonoApp } from '@mastra/hono';
 import { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import { Hono } from 'hono';
-import { handle } from 'hono/vercel';
 
 export interface NextRouteHandlerOptions {
   /**
@@ -74,11 +72,9 @@ export function createNextRouteHandler(options: NextRouteHandlerOptions): NextRo
     return appPromise;
   }
 
-  // Build a handler for each HTTP method
   const handler: NextRouteHandler = async req => {
     const app = await getApp();
-    const honoHandler = handle(app);
-    return honoHandler(req);
+    return app.fetch(req);
   };
 
   return {
@@ -114,7 +110,7 @@ async function initApp(mastra: Mastra, tools: ToolsInput, prefix: string): Promi
 
   // Create the MastraServer adapter
   const honoServerAdapter = new MastraServer({
-    app: app as unknown as HonoApp,
+    app: app,
     mastra,
     tools,
     taskStore,

@@ -5,7 +5,6 @@ import {
   boardForWorkItem,
   eventBoardId,
   rulePhaseField,
-  withBoardClosure,
   withIntakeTarget,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
@@ -179,7 +178,6 @@ export class IncidentioRules {
             },
             board: boardForWorkItem(relatedItem),
             itemRevision: relatedItem.revision,
-            ...withBoardClosure(this.#boards(input), relatedItem),
             ...rulePhaseField(this.#boards(input), relatedItem),
           }
         : {}),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createDatasetFidelityTests } from '@internal/storage-test-utils';
+import { createDatasetFidelityTests, createDatasetItemVersionTests } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MongoDBConnector } from './connectors/MongoDBConnector';
@@ -21,6 +21,7 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB dataset field fid
     }
   });
   createDatasetFidelityTests(() => storage);
+  createDatasetItemVersionTests(() => storage);
 
   it.each(['input', 'groundTruth', 'expectedTrajectory'] as const)(
     'rejects NUL-containing keys in %s without partially inserting a batch',

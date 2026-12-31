@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { SectionLabel } from '../../components/section-label';
 import type { MessageMetadata } from '../../messages/message-metadata';
@@ -7,6 +7,8 @@ import { codeModeCallRows, getCodeModeSuspension, nestedApproval } from '../code
 import type { CodeModeResult } from '../code-mode';
 import { awaitsToolApproval } from './awaits-tool-approval';
 import { CodeModeCalls } from './code-mode-calls';
+import { CodeModeProgram } from './code-mode-program';
+import { CodeModeResultValue } from './code-mode-result-value';
 import type { ToolApprovalRequest } from './tool-approval-badge';
 import { ToolApprovalBadge } from './tool-approval-badge';
 import { ToolResumeQuestion } from './tool-resume-question';
@@ -17,9 +19,6 @@ import type { ActivityStatus } from '@/ds/components/ai/activity';
 import type { AskUserPayload } from '@/ds/components/ai/ask-user';
 import { Badge } from '@/ds/components/Badge';
 import { Code } from '@/ds/components/Code';
-import { CodeBlock } from '@/ds/components/CodeBlock';
-import { CodeEditor } from '@/ds/components/CodeEditor';
-import { formatTypeScript } from '@/utils/formatting';
 
 const CodeToolIcon = agentGlyph('inspecting');
 
@@ -75,11 +74,7 @@ export const CodeModeBadge = ({
   const suspension = getCodeModeSuspension(suspendPayload);
   const nestedQuestion = suspension?.call.tool === 'ask_user' ? askUserPayload(suspension.suspendPayload) : undefined;
 
-  const {
-    calls,
-    logs,
-    omitted = 0,
-  } = useMemo(
+  const { calls, logs } = useMemo(
     () =>
       codeModeCallRows({
         result,
@@ -90,7 +85,7 @@ export const CodeModeBadge = ({
       }),
     [result, progress, suspendPayload, lastSuspension, resumed, toolApprovalMetadata, toolName, code],
   );
-  const callCount = calls.length + omitted;
+  const callCount = calls.length;
   const error = result?.error;
   const resultValue = result?.result;
   const hasResultValue = resultValue !== undefined;
@@ -109,24 +104,6 @@ export const CodeModeBadge = ({
   const waitingText = waitingForApproval ? 'Waiting for approval' : waitingForInput ? 'Waiting for input' : '';
   // A program parked on a nested `ask_user` is answered through that tool's own card, as a direct call is.
   const askUserCard = waitingForInput && nestedQuestion ? askUserAnswer?.(nestedQuestion) : undefined;
-
-  // The model usually emits the program as a single line; pretty-print it so the
-  // highlighted block is readable. Falls back to the raw code if formatting fails
-  // (e.g. the program is still streaming and not yet syntactically valid).
-  const [formattedCode, setFormattedCode] = useState(code);
-  useEffect(() => {
-    let cancelled = false;
-    formatTypeScript(code)
-      .then(pretty => {
-        if (!cancelled) setFormattedCode(pretty);
-      })
-      .catch(() => {
-        if (!cancelled) setFormattedCode(code);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [code]);
 
   return (
     <>
@@ -160,15 +137,13 @@ export const CodeModeBadge = ({
         <div className="space-y-4">
           <div>
             <SectionLabel>Program</SectionLabel>
-            <div data-testid="code-mode-program">
-              <CodeBlock code={formattedCode} lang="typescript" />
-            </div>
+            <CodeModeProgram code={code} />
           </div>
 
           {callCount > 0 && (
             <div>
               <SectionLabel>Tool calls</SectionLabel>
-              <CodeModeCalls calls={calls} live={shownStatus === 'running'} omitted={omitted} />
+              <CodeModeCalls calls={calls} live={shownStatus === 'running'} />
             </div>
           )}
 
@@ -208,18 +183,7 @@ export const CodeModeBadge = ({
           {hasResultValue && (
             <div>
               <SectionLabel>Result</SectionLabel>
-              {typeof resultValue === 'string' ? (
-                <Code
-                  size="caption"
-                  overflow="wrap"
-                  inset
-                  className="max-h-60"
-                  data-testid="code-mode-result"
-                  code={resultValue}
-                />
-              ) : (
-                <CodeEditor data={resultValue as Record<string, unknown>} data-testid="code-mode-result" />
-              )}
+              <CodeModeResultValue value={resultValue} />
             </div>
           )}
 

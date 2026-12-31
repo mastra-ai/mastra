@@ -398,14 +398,43 @@ export class ScoresStorageDynamoDB extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
-    this.logger.debug('Getting scores by span', { traceId, spanId, pagination });
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    this.logger.debug('Getting scores by trace and span', { traceId, spanId, pagination });
 
     try {
-      // Query scores by trace ID and span ID using the GSI
-      const query = this.service.entities.score.query.bySpan({ entity: 'score', traceId, spanId });
+      // Query scores by trace ID (and span ID when given) using the GSI
+      const query =
+        spanId === undefined
+          ? this.service.entities.score.query.byTrace({ entity: 'score', traceId })
+          : this.service.entities.score.query.bySpan({ entity: 'score', traceId, spanId });
 
-      // Get all scores for this trace and span ID
-      const results = await query.go();
+      // Read every page: DynamoDB stops a query page at 1 MB, and a trace can hold more scores than that.
+      const results = await query.go({ pages: 'all' });
       const allScores = results.data
         .map((data: any) => this.parseScoreData(data))
         .filter((score: ScoreRowData) => matchesTenancy(score, filters));
@@ -434,10 +463,19 @@ export class ScoresStorageDynamoDB extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('DYNAMODB', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'DYNAMODB',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          details: { traceId, spanId, page: pagination.page, perPage: pagination.perPage },
+          details: {
+            traceId,
+            ...(spanId !== undefined && { spanId }),
+            page: pagination.page,
+            perPage: pagination.perPage,
+          },
         },
         error,
       );

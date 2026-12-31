@@ -10,6 +10,7 @@ import type {
   InitExporterOptions,
   ModelGenerationAttributes,
   ScoreEvent,
+  SpanFilteredEvent,
   TracingEvent,
   UsageStats,
 } from '@mastra/core/observability';
@@ -194,20 +195,49 @@ export class LaminarExporter extends BaseExporter {
     await this.handleSpanEnded(event.exportedSpan);
   }
 
+  /** The end of this span was dropped. Stop tracking the span, so its trace state can be freed. */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    const traceState = this.traceMap.get(event.traceId);
+    if (!traceState?.activeSpanIds.delete(event.spanId)) return;
+
+    if (traceState.activeSpanIds.size === 0) {
+      this.traceMap.delete(event.traceId);
+    }
+  }
+
   private handleSpanStarted(span: AnyExportedSpan): void {
     const traceState = this.getOrCreateTraceState(span.traceId);
-    const name = span.name;
+    this.recordPath(span, traceState);
+    traceState.activeSpanIds.add(span.id);
+  }
 
+  /**
+   * A span rebuilt from a snapshot started in another process, which exported it. Record its path
+   * here so the spans started under it in this process get the full lmnr.span.path / ids_path.
+   */
+  async onSpanRebuilt(span: AnyExportedSpan): Promise<void> {
+    // Called again before each child of the span: its path is usually still recorded.
+    if (this.isDisabled || this.traceMap.get(span.traceId)?.spanPathById.has(span.id)) {
+      return;
+    }
+    const { exportedSpan } = await this.applySpanFormatter({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
+    this.recordPath(exportedSpan, this.getOrCreateTraceState(exportedSpan.traceId));
+  }
+
+  /** Derive lmnr.span.path / ids_path from the parent's, once per span. */
+  private recordPath(span: AnyExportedSpan, traceState: TraceState): void {
+    if (traceState.spanPathById.has(span.id) && traceState.spanIdsPathById.has(span.id)) {
+      return;
+    }
     const parentId = span.parentSpanId;
     const parentPath = parentId ? traceState.spanPathById.get(parentId) : undefined;
     const parentIdsPath = parentId ? traceState.spanIdsPathById.get(parentId) : undefined;
 
-    const spanPath = parentPath ? [...parentPath, name] : [name];
-    const spanIdsPath = parentIdsPath ? [...parentIdsPath, otelSpanIdToUUID(span.id)] : [otelSpanIdToUUID(span.id)];
-
-    traceState.spanPathById.set(span.id, spanPath);
-    traceState.spanIdsPathById.set(span.id, spanIdsPath);
-    traceState.activeSpanIds.add(span.id);
+    traceState.spanPathById.set(span.id, parentPath ? [...parentPath, span.name] : [span.name]);
+    traceState.spanIdsPathById.set(
+      span.id,
+      parentIdsPath ? [...parentIdsPath, otelSpanIdToUUID(span.id)] : [otelSpanIdToUUID(span.id)],
+    );
   }
 
   private async handleSpanEnded(span: AnyExportedSpan): Promise<void> {
@@ -223,19 +253,8 @@ export class LaminarExporter extends BaseExporter {
 
     const traceState = this.getOrCreateTraceState(span.traceId);
 
-    // Ensure we have path data even for event spans (which never emit SPAN_STARTED).
-    if (!traceState.spanPathById.has(span.id) || !traceState.spanIdsPathById.has(span.id)) {
-      const name = span.name;
-      const parentId = span.parentSpanId;
-      const parentPath = parentId ? traceState.spanPathById.get(parentId) : undefined;
-      const parentIdsPath = parentId ? traceState.spanIdsPathById.get(parentId) : undefined;
-
-      const spanPath = parentPath ? [...parentPath, name] : [name];
-      const spanIdsPath = parentIdsPath ? [...parentIdsPath, otelSpanIdToUUID(span.id)] : [otelSpanIdToUUID(span.id)];
-
-      traceState.spanPathById.set(span.id, spanPath);
-      traceState.spanIdsPathById.set(span.id, spanIdsPath);
-    }
+    // Event spans never emit SPAN_STARTED: their path is recorded here.
+    this.recordPath(span, traceState);
 
     try {
       const otelSpan = this.convertSpanToOtel(span, traceState);

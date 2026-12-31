@@ -136,7 +136,7 @@ describe('Leaving board settings with unsaved changes', () => {
     const { router } = renderAt(`${CONFIG}/planning`);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(await screen.findByRole('button', { name: 'Instructions, goal, session' }));
     await user.type(await screen.findByRole('textbox', { name: 'Planning instructions' }), 'Keep plans short.');
     await user.click(boardViews().getByRole('link', { name: 'Cards' }));
 
@@ -277,7 +277,7 @@ describe('Who may change a board', () => {
     );
 
     const drafting = await openPhase('Drafting', user);
-    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session' }));
     await user.type(await screen.findByRole('textbox', { name: 'Drafting instructions' }), 'Keep it short.');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
@@ -303,7 +303,7 @@ describe('Who may change a board', () => {
 
     const drafting = await openPhase('Drafting', user);
     expect(drafting.queryByRole('textbox', { name: 'Phase name' })).not.toBeInTheDocument();
-    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session' }));
     expect(await screen.findByRole('textbox', { name: 'Drafting instructions' })).toHaveAttribute(
       'aria-readonly',
       'true',

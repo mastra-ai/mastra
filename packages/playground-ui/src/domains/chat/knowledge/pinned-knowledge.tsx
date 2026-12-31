@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { KnowledgePageLink } from './knowledge-links';
 import type { PinnedKnowledge, PinnedRow } from './pinned-knowledge-data';
-import { ActivityItem } from '@/ds/components/ai/activity';
+import { SignalLine } from '@/ds/components/ai/activity';
 import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
 import { IconPin } from '@/ds/icons/central/IconPin';
@@ -107,11 +107,11 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
 export function PinnedKnowledgeActivity({ pinned, defaultOpen }: { pinned: PinnedKnowledge; defaultOpen?: boolean }) {
   const label = pinned.mode === 'snapshot' ? 'Pinned knowledge' : 'Pinned knowledge updated';
   return (
-    <ActivityItem
-      icon={<IconPin tone="amber" aria-hidden />}
+    <SignalLine
+      icon={<IconPin aria-hidden />}
       label={label}
+      notes={[pinned.mode]}
       detail={summary(pinned)}
-      badges={<Badge size="xs">{pinned.mode}</Badge>}
       defaultOpen={defaultOpen}
       data-signal-kind="state"
       data-testid="pinned-knowledge"
@@ -135,6 +135,6 @@ export function PinnedKnowledgeActivity({ pinned, defaultOpen }: { pinned: Pinne
           </Txt>
         ) : null}
       </div>
-    </ActivityItem>
+    </SignalLine>
   );
 }

@@ -65,85 +65,85 @@ inputProcessors: [
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'ClassifierProcessorOptions',
-    description: 'Configuration for the processor',
-    isOptional: false,
-    properties: [
-      {
-        type: 'ClassifierProcessorOptions',
-        parameters: [
-          {
-            name: 'classifier',
-            type: 'Classifier | string',
-            description:
-              'A Classifier instance with configured questions, or the key or ID of a classifier registered on the Mastra instance. Registered classifiers are resolved lazily through mastra.getClassifierById() on first use.',
-            isOptional: false,
-          },
-          {
-            name: 'onResult',
-            type: '(answers, context) => void | Promise<void>',
-            description:
-              'Called after each classification. answers is typed from the classifier questions. context provides abort(reason, { metadata }?) to stop the request with a tripwire, filter() to drop the message or chunk, phase, and the full ClassifierResult including usage and provider metadata. The metadata is set on the tripwire the caller receives.',
-            isOptional: false,
-          },
-          {
-            name: 'onDecision',
-            type: '(decision: ClassifierProcessorDecision) => void | Promise<void>',
-            description:
-              'Called after each classification, including failed classifier calls. Use it to write an audit record. See [Audit decisions](#audit-decisions).',
-            isOptional: true,
-          },
-          {
-            name: 'id',
-            type: 'string',
-            description:
-              'Processor identifier. Use a unique ID for each ClassifierProcessor in the same phase because instances with the same ID share per-run processor state.',
-            isOptional: true,
-            default: "'classifier'",
-          },
-          {
-            name: 'errorStrategy',
-            type: "'warn' | 'strict'",
-            description:
-              "How to handle decision model failures. 'strict' is fail-closed: it aborts the request, including during streaming, with tripwire metadata { processorId, classifierId, code: 'CLASSIFIER_FAILED' }. 'warn' is fail-open: it logs the failure and lets the content through. Classifier configuration errors always throw.",
-            isOptional: true,
-            default: "'strict'",
-          },
-          {
-            name: 'lastMessageOnly',
-            type: 'boolean',
-            description: 'When true, only the last message is classified in the input and output phases.',
-            isOptional: true,
-            default: 'false',
-          },
-          {
-            name: 'chunkWindow',
-            type: 'number',
-            description:
-              'Non-negative integer number of trailing stream chunks to classify together, including the current text-delta chunk. A value of 0 classifies only the current chunk. Each text chunk triggers a classifier call unless the windowed text is whitespace-only, so larger windows increase cost.',
-            isOptional: true,
-            default: '0',
-          },
-          {
-            name: 'maxInputLength',
-            type: 'number',
-            description:
-              'Non-negative integer maximum number of characters sent to the classifier. Longer text is truncated.',
-            isOptional: true,
-          },
-          {
-            name: 'providerOptions',
-            type: 'SharedV4ProviderOptions',
-            description: 'Provider-specific options forwarded to the decision model.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'ClassifierProcessorOptions',
+      description: 'Configuration for the processor',
+      isOptional: false,
+      properties: [
+        {
+          type: 'ClassifierProcessorOptions',
+          parameters: [
+            {
+              name: 'classifier',
+              type: 'Classifier | string',
+              description:
+                'A Classifier instance with configured questions, or the key or ID of a classifier registered on the Mastra instance. Registered classifiers are resolved lazily through mastra.getClassifierById() on first use.',
+              isOptional: false,
+            },
+            {
+              name: 'onResult',
+              type: '(answers, context) => void | Promise<void>',
+              description:
+                'Called after each classification. answers is typed from the classifier questions. context provides abort(reason, { metadata }?) to stop the request with a tripwire, filter() to drop the message or chunk, phase, and the full ClassifierResult including usage and provider metadata. The metadata is set on the tripwire the caller receives.',
+              isOptional: false,
+            },
+            {
+              name: 'onDecision',
+              type: '(decision: ClassifierProcessorDecision) => void | Promise<void>',
+              description:
+                'Called after each classification, including failed classifier calls. Use it to write an audit record. See [Audit decisions](#audit-decisions).',
+              isOptional: true,
+            },
+            {
+              name: 'id',
+              type: 'string',
+              description:
+                'Processor identifier. Use a unique ID for each ClassifierProcessor in the same phase because instances with the same ID share per-run processor state.',
+              isOptional: true,
+              default: "'classifier'",
+            },
+            {
+              name: 'errorStrategy',
+              type: "'warn' | 'strict'",
+              description:
+                "How to handle decision model failures. 'strict' is fail-closed: it aborts the request, including during streaming, with tripwire metadata { processorId, classifierId, code: 'CLASSIFIER_FAILED' }. 'warn' is fail-open: it logs the failure and lets the content through. Classifier configuration errors always throw.",
+              isOptional: true,
+              default: "'strict'",
+            },
+            {
+              name: 'lastMessageOnly',
+              type: 'boolean',
+              description: 'When true, only the last message is classified in the input and output phases.',
+              isOptional: true,
+              default: 'false',
+            },
+            {
+              name: 'chunkWindow',
+              type: 'number',
+              description:
+                'Non-negative integer number of trailing stream chunks to classify together, including the current text-delta chunk. A value of 0 classifies only the current chunk. Each text chunk triggers a classifier call unless the windowed text is whitespace-only, so larger windows increase cost.',
+              isOptional: true,
+              default: '0',
+            },
+            {
+              name: 'maxInputLength',
+              type: 'number',
+              description:
+                'Non-negative integer maximum number of characters sent to the classifier. Longer text is truncated.',
+              isOptional: true,
+            },
+            {
+              name: 'providerOptions',
+              type: 'SharedV4ProviderOptions',
+              description: 'Provider-specific options forwarded to the decision model.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Behavior by phase
@@ -255,7 +255,7 @@ export const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: 'You help customers with billing and account questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ClassifierProcessor({
       classifier: topic,
@@ -294,7 +294,7 @@ export const agent = new Agent({
   id: 'quality-gated-agent',
   name: 'quality-gated-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [
     new ClassifierProcessor({
       classifier: quality,

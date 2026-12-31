@@ -43,6 +43,8 @@ export const queryKeys = {
     ['factory', 'sandbox-envs', factoryProjectId ?? null] as const,
   githubStatus: () => ['github', 'status'] as const,
   githubPat: () => ['github', 'pat'] as const,
+  githubSwitch: () => ['github', 'switch'] as const,
+  githubOwn: () => ['github', 'own'] as const,
   githubRepos: (query: string | undefined) => ['github', 'repos', query ?? null] as const,
   githubIssue: (githubProjectId: string | undefined, number: number | undefined) =>
     ['github', 'issue', githubProjectId ?? null, number ?? null] as const,
@@ -69,6 +71,7 @@ export const queryKeys = {
   platformConnections: (provider: string) => ['platform-connections', provider] as const,
   connectTools: () => ['connect-tools'] as const,
   connectToolList: () => ['connect-tools', 'tools'] as const,
+  toolCatalog: () => ['factory-tools'] as const,
   jiraProjects: () => ['jira', 'projects'] as const,
   jiraIssue: (factoryProjectId: string | undefined, identifier: string | undefined, issueRef: string | undefined) =>
     ['jira', 'issue', factoryProjectId ?? null, identifier ?? null, issueRef ?? null] as const,

@@ -87,6 +87,18 @@ describe('mastra env restart', () => {
     expect(process.exit).not.toHaveBeenCalled();
   });
 
+  it('treats a restart deploy that has already scaled to zero as live', async () => {
+    statuses.push({ status: 'deploying' }, { status: 'sleeping' });
+
+    const promise = restartEnvironmentAction('production');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await promise;
+
+    expect(statusPolls()).toBe(2);
+    expect(p.log.success).toHaveBeenCalledExactlyOnceWith('Restarted production. Saved env vars are now live.');
+    expect(process.exit).not.toHaveBeenCalled();
+  });
+
   it('reports a failed restart and exits 1 without claiming the vars are live', async () => {
     statuses.push({ status: 'deploying' }, { status: 'failed', error: 'boom' });
 

@@ -1,4 +1,4 @@
-import type { KnowledgeSequenceResponse } from '@mastra/client-js';
+import type { KnowledgeItemLinksResponse, KnowledgeSequenceResponse } from '@mastra/client-js';
 
 type Item = KnowledgeSequenceResponse['items'][number];
 
@@ -27,4 +27,19 @@ export const sequenceItem = (id: string, extra: Partial<Item> = {}): Item => ({
 export const sequencePage = (ids: string[], nextCursor: string | null): KnowledgeSequenceResponse => ({
   items: ids.map(id => sequenceItem(id)),
   nextCursor,
+});
+
+export const itemLinksResponse = (): KnowledgeItemLinksResponse => ({
+  items: [
+    {
+      itemId: 'i1',
+      in: { edges: [], more: false },
+      out: {
+        edges: [{ from: { pageId: 'log', itemId: 'i1' }, to: { pageId: 'runbook', itemId: null }, count: 1 }],
+        more: false,
+      },
+    },
+  ],
+  pages: [],
+  endItems: [],
 });

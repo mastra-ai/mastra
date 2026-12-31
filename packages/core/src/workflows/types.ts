@@ -43,7 +43,7 @@ export type WorkflowRunStartOptions = {
   perStep?: boolean;
 } & Partial<ObservabilityContext>;
 
-export type { ChunkType, WorkflowStreamEvent } from '../stream/types';
+export type { ChunkType, WorkflowStreamEvent, WorkflowRunOutputChunk } from '../stream/types';
 export type { MastraWorkflowStream } from '../stream/MastraWorkflowStream';
 
 export type WorkflowEngineType = string;
@@ -432,6 +432,12 @@ export interface WorkflowRunState {
    */
   prunedAtSeq?: number;
   /**
+   * Set to `'output'` by the evented engine when a run ends: `result` then holds the workflow
+   * output. Evented runs ended before #29759 lack it and hold the last step's result record.
+   * @internal
+   */
+  resultFormat?: 'output';
+  /**
    * Epoch ms when an agent resume claimed this suspended run (status `pending`). Lets a later
    * resume recognize a claim abandoned by a process that died before starting the run.
    * @internal
@@ -734,6 +740,24 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
   publishNestedFinish?: boolean;
 
   /**
+   * Called once a top-level run of this workflow has saved its suspension, so a caller can resume
+   * it, and before the suspension is announced on `workflows-finish`. (When `shouldPersistSnapshot`
+   * skips the save, at the point it would have been saved.) It runs in the worker that saved it;
+   * `pubsub` is the one steps receive and `result` the run's suspended result. A throw is logged
+   * and does not fail the suspension, which is already saved. Evented engine only.
+   *
+   * @internal Set by durable agent workflows, which publish the prompts their worker steps captured
+   * only once the suspension can be answered.
+   */
+  onSuspendPersisted?: (args: {
+    runId: string;
+    pubsub: PubSub;
+    requestContext: RequestContext;
+    result: unknown;
+    mastra?: Mastra;
+  }) => Promise<void>;
+
+  /**
    * Transforms the run snapshot immediately before it is persisted.
    * Called at every snapshot persist site (both engines). Must be a pure
    * function returning JSON-safe data — the snapshot may cross a pubsub
@@ -762,7 +786,7 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * each write sends only what changed.
    *
    * Version 2 requires the default or evented execution engine and a storage
-   * adapter that supports it (in-memory, `@mastra/pg`, `@mastra/libsql`).
+   * adapter whose workflows domain returns true from `supportsRunJournal()`.
    * Steps read earlier results with `getStepResultAsync`; sync `getStepResult`
    * throws. Runs keep the version they were created with: a run resumed after
    * this option changes continues in its stored version. A nested workflow's
@@ -786,6 +810,14 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * @internal
    */
   autoStorageVersion?: boolean;
+
+  /**
+   * Id of the durable agent, set when its user asked for version 2 and `autoStorageVersion` isn't
+   * just the engine's default. A fallback to version 1 is then logged.
+   *
+   * @internal
+   */
+  storageV2RequestedBy?: string;
 
   /**
    * Called before a workflow run starts executing, and awaited.
@@ -1393,6 +1425,18 @@ export type WorkflowConfig<
 export type InferSchemaOutput<T> = T extends PublicSchema<any> ? InferPublicSchema<T> : unknown;
 
 /**
+ * Infers what a caller passes for a workflow's input: the schema's input type, so
+ * fields with defaults are optional (#32854). Falls back to the output type.
+ */
+export type InferWorkflowInput<T extends PublicSchema<any>> = T extends { _input: infer I }
+  ? I
+  : T extends { '~standard': { types?: infer Types } }
+    ? NonNullable<Types> extends { input: infer I }
+      ? I
+      : InferPublicSchema<T>
+    : InferPublicSchema<T>;
+
+/**
  * Infers the request context type for workflows and steps.
  *
  * Workflows validate request context without decoding it, so step code sees the raw input values.
@@ -1445,7 +1489,7 @@ export type CreateWorkflowParams<
   options?: WorkflowOptions<TStorageVersion>;
   type?: WorkflowType;
   schedule?: WorkflowScheduleInput<
-    NoInfer<InferSchemaOutput<TInputSchema>>,
+    NoInfer<InferWorkflowInput<TInputSchema>>,
     NoInfer<InferSchemaOutput<TStateSchema>>,
     NoInfer<InferWorkflowRequestContext<TRequestContextSchema>>
   >;

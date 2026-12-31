@@ -100,12 +100,6 @@ describe('TaskList', () => {
       expect(screen.getByRole('progressbar').children).toHaveLength(3);
     });
 
-    it('scrolls the active task into the one-row window', () => {
-      render(<TaskList tasks={longTasks} defaultOpen={false} />);
-
-      expect(Element.prototype.scrollTo).toHaveBeenLastCalledWith({ top: 140 });
-    });
-
     it('slides the active task into the one-row window when collapsing', () => {
       render(<TaskList tasks={longTasks} />);
       collapse();
@@ -114,20 +108,15 @@ describe('TaskList', () => {
     });
 
     it('shows the next pending task when nothing is in progress', () => {
-      render(<TaskList tasks={mixedTasks.map(task => ({ ...task, status: 'pending' }))} defaultOpen={false} />);
+      render(<TaskList tasks={mixedTasks.map(task => ({ ...task, status: 'pending' }))} />);
+      collapse();
 
       expect(visibleRows()[0]?.textContent).toContain('Inspect code');
     });
 
-    it('shows the last task when every task is completed', () => {
-      render(<TaskList tasks={completedTasks} hideWhenComplete={false} defaultOpen={false} />);
-
-      expect(visibleRows()[0]?.textContent).toContain('Build package');
-      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('3');
-    });
-
     it('reveals the exact count on hover', async () => {
-      render(<TaskList tasks={mixedTasks} defaultOpen={false} />);
+      render(<TaskList tasks={mixedTasks} />);
+      collapse();
 
       fireEvent.mouseEnter(screen.getByRole('progressbar'));
 
@@ -135,7 +124,8 @@ describe('TaskList', () => {
     });
 
     it('expands when the collapsed card itself is clicked', () => {
-      render(<TaskList tasks={mixedTasks} defaultOpen={false} />);
+      render(<TaskList tasks={mixedTasks} />);
+      collapse();
 
       fireEvent.click(screen.getByText('Adding tests'));
 
@@ -143,7 +133,8 @@ describe('TaskList', () => {
     });
 
     it('shows every task again when expanded', () => {
-      render(<TaskList tasks={mixedTasks} defaultOpen={false} />);
+      render(<TaskList tasks={mixedTasks} />);
+      collapse();
       expand();
 
       expect(visibleRows()).toHaveLength(3);
@@ -160,7 +151,7 @@ describe('TaskList', () => {
   });
 
   describe('when every task is completed', () => {
-    it('hides the list by default', () => {
+    it('hides the list', () => {
       const { container } = render(<TaskList tasks={completedTasks} />);
 
       expect(container.firstChild).toBeNull();

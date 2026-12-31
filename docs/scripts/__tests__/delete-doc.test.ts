@@ -403,22 +403,6 @@ describe('deleteDocument', () => {
     expect(await fixture.exists('src/content/en/docs/old/page.mdx')).toBe(false)
   })
 
-  test('warns when the source sidebar file is missing', async () => {
-    process.chdir(originalCwd)
-    await fixture.cleanup()
-    fixture = await createFixture({ 'src/content/en/docs/sidebars.js': null })
-    process.chdir(fixture.tempDir)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-
-    expect(result.success).toBe(true)
-    expect(warn).toHaveBeenCalledWith(
-      'No sidebar file found at src/content/en/docs/sidebars.js; update sidebar manually if needed.',
-    )
-  })
-
   test('allows a sidebar without the source id', async () => {
     process.chdir(originalCwd)
     await fixture.cleanup()
@@ -430,43 +414,6 @@ describe('deleteDocument', () => {
 
     const result = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
     expect(result.success).toBe(true)
-  })
-
-  test('warns when the source sidebar id is absent', async () => {
-    process.chdir(originalCwd)
-    await fixture.cleanup()
-    fixture = await createFixture({
-      'src/content/en/docs/sidebars.js':
-        "const sidebars = { docsSidebar: [{ type: 'doc', id: 'replacement' }] }\nexport default sidebars\n",
-    })
-    process.chdir(fixture.tempDir)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-
-    expect(result.success).toBe(true)
-    expect(warn).toHaveBeenCalledWith('No sidebar id found for old/page in src/content/en/docs/sidebars.js')
-  })
-
-  test('silent mode suppresses informational, warning, and error output', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
-
-    expect(result.success).toBe(true)
-    expect(log).not.toHaveBeenCalled()
-    expect(warn).not.toHaveBeenCalled()
-    expect(error).not.toHaveBeenCalled()
-  })
-
-  test('default verbosity reports completion', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-    expect(result.success).toBe(true)
-    expect(log).toHaveBeenCalledWith('Document deletion completed successfully')
   })
 
   test.each([

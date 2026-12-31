@@ -4,8 +4,8 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DatasetsList } from '..';
-import type { DatasetsListRowsProps } from '..';
+import { DatasetsList } from '../index';
+import type { DatasetsListRowsProps } from '../index';
 import { datasets, experiments, mixedExperiments } from './fixtures/datasets';
 import { expectComputedTag } from '@/test/computed-tag';
 import { TestLinkProvider } from '@/test/link-provider';

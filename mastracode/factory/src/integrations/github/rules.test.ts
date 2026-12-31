@@ -801,7 +801,10 @@ describe('GithubRules', () => {
     });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('commits one trusted issue intake decision and replays immutable delivery ingress', async () => {
@@ -823,6 +826,27 @@ describe('GithubRules', () => {
     expect(decisions).toHaveLength(1);
     expect(decisions[0]?.actor).toMatchObject({ type: 'github', login: 'maintainer', trusted: true });
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
+  });
+
+  it('ingests an event only into the projects of the orgs it was delivered for', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'factory-config-v1',
+    });
+
+    // Another org's copy of the event, through an app org-1 shares the installation of.
+    await expect(service.ingest(issueOpened(), { orgIds: ['org-2'] })).resolves.toEqual({ status: 'ignored' });
+    expect(await workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(0);
+
+    await expect(service.ingest(issueOpened(), { orgIds: ['org-1'] })).resolves.toEqual({ status: 'committed' });
+    expect(await workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(1);
   });
 
   it('moves an issue-backed work card to done when its issue closes as completed', async () => {
@@ -848,7 +872,10 @@ describe('GithubRules', () => {
 
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('cancels an issue-backed work card when its issue closes as not planned', async () => {
@@ -871,10 +898,13 @@ describe('GithubRules', () => {
 
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'canceled' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'canceled' },
+    });
   });
 
-  it('closes a custom-board card into the terminal phase its board declares for closed sources', async () => {
+  it("hands a custom-board card's closed source to the project's routes, with the close reason", async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
     await workItems.upsert({
       orgId: 'org-1',
@@ -897,7 +927,6 @@ describe('GithubRules', () => {
       id: 'release',
       title: 'Release',
       initialPhase: 'queued',
-      sourceClosed: { completed: 'shipped', canceled: 'dropped' },
       phases: {
         queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
         shipped: { title: 'Shipped', kind: 'terminal' },
@@ -919,15 +948,9 @@ describe('GithubRules', () => {
       status: 'committed',
     });
 
+    // A route on work_item.closed decides the phase; with none, the card stays in Queued.
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      {
-        decision: {
-          type: 'transition',
-          board: 'release',
-          stage: 'dropped',
-          message: { text: 'GitHub issue #42 was closed (not_planned); this Release card was moved to Dropped.' },
-        },
-      },
+      { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'canceled' } } },
     ]);
   });
 
@@ -3452,7 +3475,7 @@ describe('GithubRules', () => {
         }),
         expect.objectContaining({
           workItemId: work.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -3907,7 +3930,7 @@ describe('GithubRules', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
     // The card must read merged straight away, not only after the next sweep.
@@ -3964,11 +3987,11 @@ describe('GithubRules', () => {
       expect.arrayContaining([
         expect.objectContaining({
           workItemId: card.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
         expect.objectContaining({
           workItemId: work.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -4043,10 +4066,8 @@ describe('GithubRules', () => {
       await expect(service.ingest(merged)).resolves.toEqual({ status: 'committed' });
       const decisions = await workItems.listDeferredDecisions('org-1', project.id);
       return {
-        reviewCardDone: decisions.some(d => d.workItemId === card.item.id && d.decision.type === 'transition'),
-        workDone: decisions.some(
-          d => d.workItemId !== card.item.id && d.decision.type === 'transition' && d.decision.stage === 'done',
-        ),
+        reviewCardDone: decisions.some(d => d.workItemId === card.item.id && d.decision.type === 'routeEvent'),
+        workDone: decisions.some(d => d.workItemId !== card.item.id && d.decision.type === 'routeEvent'),
       };
     }
 
@@ -4194,11 +4215,11 @@ describe('GithubRules', () => {
       expect.arrayContaining([
         expect.objectContaining({
           workItemId: work.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
         expect.objectContaining({
           workItemId: card.item.id,
-          decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+          decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
         }),
       ]),
     );
@@ -4440,7 +4461,10 @@ describe('GithubRules issue intake selection', () => {
       status: 'committed',
     });
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-    expect(decisions.at(-1)?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'done' });
+    expect(decisions.at(-1)?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'completed' },
+    });
   });
 
   it('collects every linked repository per org to seed the selection', async () => {
@@ -5693,7 +5717,7 @@ describe('createGithubPullRequestReconciler', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
 
@@ -6345,7 +6369,7 @@ describe('createGithubPullRequestReconciler', () => {
     expect(decisions).toEqual([
       expect.objectContaining({
         workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'canceled' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.closed' }) }),
       }),
     ]);
 
@@ -6439,12 +6463,8 @@ describe('createGithubPullRequestReconciler', () => {
       failed: 1,
       errors: [{ repository: 'acme/repo', pullRequestNumber: 17, error: 'Decision cleanup failed' }],
     });
-    expect(await context.workItems.listDeferredDecisions('org-1', context.project.id)).toEqual([
-      expect.objectContaining({
-        workItemId: card.item.id,
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
-      }),
-    ]);
+    // The card is already Done, so the merge queues no move for the routes.
+    expect(await context.workItems.listDeferredDecisions('org-1', context.project.id)).toEqual([]);
     await expect(reconcile([repositoryTarget])).resolves.toMatchObject({ merged: 1, failed: 0 });
     expect(cleanup).toHaveBeenCalledTimes(2);
     await expect(context.workItems.get({ orgId: 'org-1', id: card.item.id })).resolves.toMatchObject({
@@ -6480,7 +6500,7 @@ describe('createGithubPullRequestReconciler', () => {
     const decisions = await context.workItems.listDeferredDecisions('org-1', context.project.id);
     expect(decisions).toEqual([
       expect.objectContaining({
-        decision: expect.objectContaining({ type: 'transition', board: 'work', stage: 'done' }),
+        decision: expect.objectContaining({ type: 'routeEvent', event: expect.objectContaining({ type: 'pull_request.merged' }) }),
       }),
     ]);
   });
@@ -6776,6 +6796,7 @@ describe('createGithubPullRequestReconciler', () => {
       // Only pull requests opened since the link are asked for: the link-time import owns the backlog.
       expect(listOpenPullRequests).toHaveBeenCalledWith({
         installationId: 7,
+        orgId: 'org-1',
         repository: 'acme/repo',
         createdSince: context.projectRepository.createdAt.getTime(),
       });
@@ -7520,28 +7541,45 @@ describe('pull request cards on the Work board', () => {
     });
   });
 
-  it.each(['work', 'review'] as const)(
-    'moves a merged pull request card to Done on %s, and a closed one to Canceled',
-    async board => {
-      const merged = await workBoardHarness('read');
-      const mergedCard = await lonePullRequestCard(merged, board, reviewPhase(board));
-      await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
-      await merged.dispatch();
-      expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
-        board: 'work',
-        stages: ['done'],
-      });
+  it('moves a merged pull request card to Done on work, and a closed one to Canceled', async () => {
+    const merged = await workBoardHarness('read');
+    const mergedCard = await lonePullRequestCard(merged, 'work', reviewPhase('work'));
+    await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
+    await merged.dispatch();
+    expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
+      board: 'work',
+      stages: ['done'],
+    });
 
-      const closed = await workBoardHarness('read');
-      const closedCard = await lonePullRequestCard(closed, board, 'intake');
-      await closed.service.ingest(pullRequest('closed', 'delivery-close'));
-      await closed.dispatch();
-      expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
-        board: 'work',
-        stages: ['canceled'],
-      });
-    },
-  );
+    const closed = await workBoardHarness('read');
+    const closedCard = await lonePullRequestCard(closed, 'work', 'intake');
+    await closed.service.ingest(pullRequest('closed', 'delivery-close'));
+    await closed.dispatch();
+    expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
+      board: 'work',
+      stages: ['canceled'],
+    });
+  });
+
+  it('leaves a pull request card on the retired Review board where it is when it merges or closes: no route targets that board', async () => {
+    const merged = await workBoardHarness('read');
+    const mergedCard = await lonePullRequestCard(merged, 'review', reviewPhase('review'));
+    await merged.service.ingest(pullRequest('closed', 'delivery-merge', true));
+    await merged.dispatch();
+    expect(await merged.workItems.get({ orgId: 'org-1', id: mergedCard.id })).toMatchObject({
+      board: 'review',
+      stages: ['review'],
+    });
+
+    const closed = await workBoardHarness('read');
+    const closedCard = await lonePullRequestCard(closed, 'review', 'intake');
+    await closed.service.ingest(pullRequest('closed', 'delivery-close'));
+    await closed.dispatch();
+    expect(await closed.workItems.get({ orgId: 'org-1', id: closedCard.id })).toMatchObject({
+      board: 'review',
+      stages: ['intake'],
+    });
+  });
 
   it.each(['work', 'review'] as const)(
     "re-enters review when Factory's review command lands on a reviewed %s card",
@@ -7690,7 +7728,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     id: 'release',
     title: 'Release',
     initialPhase: 'queued',
-    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
     phases: {
       queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
       shipped: { title: 'Shipped', kind: 'terminal' },
@@ -7805,7 +7842,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect(card.stages).toEqual(['planning']);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([
-      ['transition', 'superseded'],
+      ['routeEvent', 'superseded'],
       ['routeEvent', 'succeeded'],
     ]);
   });
@@ -7882,7 +7919,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect((await deliver(issueClosed('edited-route', 'completed'))).stages).toEqual(['canceled']);
   });
 
-  it("leaves a closed card where it is when the close routes are disabled, without the board's own close move", async () => {
+  it('leaves a closed card where it is when the close routes are disabled: nothing else moves it', async () => {
     const { deliver, route, storedBoards, scope, workItems, project } = await harness({ stages: ['planning'] });
     for (const name of ['Closed issues go to Done', 'Issues closed as not planned go to Canceled']) {
       const closeRoute = await route(name);
@@ -7895,12 +7932,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     }
     expect((await deliver(issueClosed('disabled-route', 'completed'))).stages).toEqual(['planning']);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-    expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([['transition', 'succeeded']]);
+    expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([['routeEvent', 'succeeded']]);
   });
 
-  it("closes a card on a board no route handles closes for into the board's own closed phase", async () => {
+  it('leaves a card on a board no route handles closes for where it is', async () => {
     const { deliver } = await harness({ board: 'release', stages: ['queued'] });
-    expect((await deliver(issueClosed('release-closed', 'not_planned'))).stages).toEqual(['dropped']);
+    expect((await deliver(issueClosed('release-closed', 'not_planned'))).stages).toEqual(['queued']);
   });
 });
 
@@ -8201,8 +8238,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       },
     );
 
-    // With no route on the close, it falls back to the integration's own move only for a pull
-    // request the card works on: an outsider's linked one nobody picked settles nothing.
+    // With no route on the close, nothing moves the card, whoever's pull request closed.
     async function withoutCloseRoutes(h: Awaited<ReturnType<typeof harness>>) {
       const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
       for (const route of await h.boards.listIntakeRoutes(scope)) {
@@ -8223,7 +8259,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
 
-    it("moves issue 42's card back to Intake when the pull request a person picked closes on a board with no close route", async () => {
+    it("keeps issue 42's card in PR review when the pull request a person picked closes on a board with no close route", async () => {
       const h = await harness('read');
       await withoutCloseRoutes(h);
       const issue = await h.issueCard(42, 'pr-review');
@@ -8239,7 +8275,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
       await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
 
-      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['intake'] });
+      // No route takes the close, so nothing moves the card.
+      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
     });
 
     const repositoryIsAcme: RuleGroup = {
@@ -8965,7 +9002,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 );
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
-  'a pull request opened from the head self-review approved, on %s',
+  'a pull request self-review opened, on %s',
   backend => {
     const APPROVED_HEAD = 'a'.repeat(40);
 
@@ -9057,10 +9094,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.stages()).toEqual(['pr-review']);
     });
 
-    it('leaves the card in self-review when the pull request opens from a head it never approved', async () => {
+    it('moves the card at whatever head Factory opened the pull request: self-review approves by opening it', async () => {
       const h = await harness({ permission: 'read', provenance: true });
       await h.openPullRequest('b'.repeat(40));
-      expect(await h.stages()).toEqual(['review']);
+      expect(await h.stages()).toEqual(['pr-review']);
     });
 
     it("leaves the card in self-review for an outsider's pull request on its branch, even at the approved head", async () => {

@@ -544,7 +544,10 @@ describe('intake routes placing linked cards', () => {
           name: 'PR review',
           kind: 'working' as const,
           runner: { skill: 'factory-review', context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [
+            { key: 'approve', label: 'Approved', to: 'pr-review' },
+            { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+          ],
           autoStart: true,
           nextPhases: ['doing', 'done', 'canceled'],
         },
@@ -967,7 +970,10 @@ describe('intake routes placing linked cards', () => {
               name: 'PR review',
               kind: 'working',
               runner: { skill: 'factory-review', context: 'review' },
-              tools: ['factory_record_review_verdict', 'factory_review_source'],
+              outcomes: [
+                { key: 'approve', label: 'Approved', to: 'pr-review' },
+                { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+              ],
               nextPhases: ['doing', 'done'],
             },
             done: { name: 'Done', kind: 'terminal' },
@@ -1022,7 +1028,10 @@ describe('intake routes placing linked cards', () => {
             name: 'PR review',
             kind: 'working' as const,
             runner: { skill: 'factory-review', context: 'review' },
-            tools: ['factory_record_review_verdict', 'factory_review_source'],
+            outcomes: [
+              { key: 'approve', label: 'Approved', to: 'pr-review' },
+              { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+            ],
             nextPhases: ['doing', 'done'],
           },
           { key: 'done', name: 'Done', kind: 'terminal' as const },
@@ -1375,7 +1384,7 @@ describe('intake routes moving existing cards on status events', () => {
     expect(await runs(routine.id)).toEqual(['proposed']);
   });
 
-  it('re-reviews a pull request Factory opened when a route moves it back into review, and asks a person for any other', async () => {
+  it("asks a person before re-reviewing any pull request a route moves back into review, Factory's own included", async () => {
     const { route, deliver, deliverEvent, putAt, runs } = await setup();
     await route({
       name: 'Reopened back to review',
@@ -1398,10 +1407,8 @@ describe('intake routes moving existing cards on status events', () => {
     expect((await deliverEvent(theirs.id, { type: 'work_item.reopened' })).card).toMatchObject({
       stages: ['pr-review'],
     });
-    // Work's review phase doesn't start on its own: only Factory's own code goes back for review unasked.
-    const started = await runs(own.id);
-    expect(started).toHaveLength(1);
-    expect(started).not.toContain('proposed');
+    // Work's review phase doesn't start on its own, so neither does the review of Factory's own code.
+    expect(await runs(own.id)).toEqual(['proposed']);
     expect(await runs(theirs.id)).toEqual(['proposed']);
   });
 

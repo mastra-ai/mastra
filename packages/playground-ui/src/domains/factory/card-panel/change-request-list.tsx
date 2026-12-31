@@ -1,5 +1,5 @@
-import { PanelHeading, changeRequestsHeading } from '..';
-import type { SessionChangeRequest } from '..';
+import { PanelHeading, changeRequestsHeading } from '../index';
+import type { SessionChangeRequest } from '../index';
 import { CappedRows } from './capped-rows';
 import { ChangeRequestLink } from './change-request-link';
 

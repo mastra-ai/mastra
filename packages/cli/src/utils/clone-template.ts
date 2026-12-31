@@ -1,7 +1,12 @@
+import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
+import https from 'node:https';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import * as p from '@clack/prompts';
+import degit from 'degit';
 import { execa } from 'execa';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import yoctoSpinner from 'yocto-spinner';
 
 import { getPackageManager } from '../commands/utils';
@@ -84,6 +89,157 @@ async function directoryExists(dirPath: string): Promise<boolean> {
   }
 }
 
+async function downloadTemplateWithSignal(
+  url: string,
+  destination: string,
+  signal: AbortSignal,
+  proxy?: string,
+  redirects = 5,
+): Promise<void> {
+  signal.throwIfAborted();
+
+  await new Promise<void>((resolve, reject) => {
+    let pipelinePromise: Promise<void> | undefined;
+    let requestError: Error | undefined;
+    const request = https.get(
+      url,
+      { signal, ...(proxy ? { agent: new HttpsProxyAgent(proxy, { signal }) } : {}) },
+      response => {
+        const status = response.statusCode ?? 0;
+
+        if (status >= 400) {
+          response.resume();
+          reject(new Error(response.statusMessage || `Request failed with status ${status}`));
+          return;
+        }
+
+        if (status >= 300) {
+          response.resume();
+          const location = response.headers.location;
+          if (!location) {
+            reject(new Error('redirect response without Location header'));
+            return;
+          }
+          if (redirects <= 0) {
+            reject(new Error('too many redirects'));
+            return;
+          }
+          let nextUrl: URL;
+          try {
+            nextUrl = new URL(location, url);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          if (nextUrl.protocol !== 'https:') {
+            reject(new Error(`refusing redirect to non-https URL: ${nextUrl.href}`));
+            return;
+          }
+          pipelinePromise = downloadTemplateWithSignal(nextUrl.href, destination, signal, proxy, redirects - 1);
+          pipelinePromise.then(
+            () => {
+              if (requestError) reject(requestError);
+              else resolve();
+            },
+            redirectError => reject(requestError ?? redirectError),
+          );
+          return;
+        }
+
+        // pipeline waits for the write stream to close after abort, so cleanup
+        // cannot remove the destination while the download can still write to it.
+        pipelinePromise = pipeline(response, createWriteStream(destination), { signal });
+        pipelinePromise.then(
+          () => {
+            if (requestError) reject(requestError);
+            else resolve();
+          },
+          pipelineError => reject(requestError ?? pipelineError),
+        );
+      },
+    );
+
+    request.on('error', error => {
+      if (pipelinePromise) {
+        // A request error can arrive while the write stream is still closing.
+        // Wait for pipeline to settle before rejecting so cleanup cannot race it.
+        requestError ??= error;
+      } else {
+        reject(error);
+      }
+    });
+  });
+}
+
+type DegitOptions = NonNullable<Parameters<typeof degit>[1]>;
+type DegitGitClient = NonNullable<DegitOptions['git']>;
+
+async function runGit(args: string[], signal: AbortSignal, cwd?: string) {
+  const detached = process.platform !== 'win32';
+  const child = execa('git', args, {
+    ...(cwd ? { cwd } : {}),
+    cancelSignal: signal,
+    forceKillAfterDelay: 500,
+    ...(detached ? { detached: true } : {}),
+  });
+
+  const killTree = () => {
+    if (detached && child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+        return;
+      } catch {
+        // Fall back to killing the process directly if the group is already gone.
+      }
+    }
+    child.kill?.('SIGKILL');
+  };
+
+  signal.addEventListener('abort', killTree, { once: true });
+  try {
+    return await child;
+  } finally {
+    signal.removeEventListener('abort', killTree);
+  }
+}
+
+function createAbortableGitClient(signal: AbortSignal, defaultGit: DegitGitClient): DegitGitClient {
+  return {
+    fetchRefs: repo => defaultGit.fetchRefs(repo),
+    async clone(repo, destination, ref) {
+      signal.throwIfAborted();
+      const repository = repo.transport === 'ssh' ? repo.ssh : repo.url;
+      const args = ['clone', '--depth', '1'];
+      if (ref && ref !== 'HEAD') args.push('--branch', ref);
+      args.push(repository, destination);
+
+      await runGit(args, signal, process.cwd());
+      await fs.rm(path.join(destination, '.git'), { recursive: true, force: true });
+    },
+  };
+}
+
+async function cloneWithDegit(source: string, targetPath: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+
+  try {
+    if (signal) {
+      const fetch = (url: string, destination: string, proxy?: string) =>
+        downloadTemplateWithSignal(url, destination, signal, proxy);
+      const clone = degit(source, { fetch });
+      const defaultGit = await clone.getGitClient();
+      clone.git = createAbortableGitClient(signal, defaultGit);
+      await clone.clone(targetPath);
+    } else {
+      await degit(source).clone(targetPath);
+    }
+  } catch (error) {
+    if (!signal?.aborted) throw error;
+  }
+
+  signal?.throwIfAborted();
+}
+
 async function cloneRepositoryWithoutGit(
   template: Template,
   targetPath: string,
@@ -101,10 +257,7 @@ async function cloneRepositoryWithoutGit(
     : `${template.githubUrl.replace('https://github.com/', '')}${branch ? `#${branch}` : ''}`;
 
   try {
-    await execa('npx', ['degit', degitSource, targetPath], {
-      cwd: process.cwd(),
-      ...(signal ? { cancelSignal: signal } : {}),
-    });
+    await cloneWithDegit(degitSource, targetPath, signal);
     signal?.throwIfAborted();
 
     if ((await fs.readdir(targetPath)).length === 0) {

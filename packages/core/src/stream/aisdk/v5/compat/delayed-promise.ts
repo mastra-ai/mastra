@@ -34,6 +34,14 @@ export class DelayedPromise<T> {
   }
 
   resolve(value: T): void {
+    // Once a reader holds a rejected promise, the rejection is final. Chaining
+    // `.then()` onto it builds a new rejected promise with nothing awaiting it,
+    // which Node reports as an unhandled rejection. A durable or evented run
+    // that aborts after its model call failed reaches `resolve()` again from
+    // the closing `resolvePromises` (#30604). With no promise created yet, the
+    // later value still replaces the rejection, as before.
+    if (this.status.type === 'rejected' && this._promise) return;
+
     this.status = { type: 'resolved', value };
 
     if (!this._promise) return;

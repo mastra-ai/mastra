@@ -1,12 +1,12 @@
 import { createContext, useContext } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import type { Components, ExtraProps } from 'react-markdown';
 import { KnowledgePageLink } from '../../knowledge/knowledge-links';
 import { isRecord } from '../../messages/signal-data';
 import type { ListEntry, NoteSummary, PageSummary, RefIds } from './knowledge-card-data';
 import { str } from './knowledge-card-data';
 import { KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import type { MarkdownComponents, MarkdownElementProps } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
 
@@ -56,7 +56,7 @@ const MENTION_LINK_CLASS = 'text-foreground underline decoration-dotted underlin
 const BodyRefs = createContext<RefIds>(new Map());
 
 /** A `[[ref]]` in a card body: a link when the result resolves it, the ref as quiet text when not. */
-function BodyRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
+function BodyRef({ node, ...props }: ComponentProps<'span'> & MarkdownElementProps) {
   const refIds = useContext(BodyRefs);
   const raw = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof raw !== 'string') return <span {...props} />;
@@ -64,17 +64,17 @@ function BodyRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const pageId = refIds.get(ref);
   return pageId ? (
     <KnowledgePageLink pageId={pageId} className={MENTION_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   ) : (
     <span className="text-foreground" data-testid="knowledge-unresolved-mention">
-      {ref}
+      {props.children}
     </span>
   );
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
-const BODY_COMPONENTS: Components = { span: BodyRef };
+const BODY_COMPONENTS: MarkdownComponents = { span: BodyRef };
 
 export function Body({ markdown, refIds = new Map() }: { markdown: string; refIds?: RefIds }) {
   return (
@@ -122,7 +122,7 @@ export function NoteList({ notes }: { notes: NoteSummary[] }) {
     <ul className="flex flex-col gap-1">
       {notes.map(note => (
         <li key={note.id} className="flex flex-col">
-          <Txt as="span" variant="body">
+          <Txt as="span" variant="body-sm">
             <NoteText note={note} />
           </Txt>
           {note.page || note.author ? (

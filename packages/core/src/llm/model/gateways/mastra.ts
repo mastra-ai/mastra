@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
+import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
 import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
@@ -8,11 +9,22 @@ import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
+import { registryFacts } from './registry-facts.js';
 
 export interface MastraGatewayConfig {
   apiKey?: string;
   baseUrl?: string;
   customFetch?: typeof globalThis.fetch;
+}
+
+/**
+ * The registry entry behind a gateway id. Most are OpenRouter's ids; the others are the maker's own, as
+ * `alibaba/<model>` is Alibaba's `<model>`.
+ */
+function describedBy(id: string) {
+  if (PROVIDER_REGISTRY['openrouter']?.models.includes(id)) return { provider: 'openrouter', modelId: id };
+  const slash = id.indexOf('/');
+  return { provider: id.slice(0, slash), modelId: id.slice(slash + 1) };
 }
 
 /**
@@ -85,6 +97,26 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
   discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
 });
 
+/** The gateway's `GET /v1/credits` answer. */
+const creditsResponseSchema = z.object({
+  out_of_credits: z.boolean(),
+  remaining_usd: z.number().nullish(),
+  byok: z.boolean().optional(),
+  top_up_url: z.url({ protocol: /^https?$/ }).optional(),
+});
+
+/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
+export interface MastraGatewayCredits {
+  /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
+  outOfCredits: boolean;
+  /** Dollars left after outstanding holds; null when unlimited or unknown. */
+  remainingUsd: number | null;
+  /** Some of the key's requests run on the organization's own provider keys, which skip the credit check. */
+  byok: boolean;
+  /** The dashboard's add-credits page for the key's organization; undefined from a gateway that doesn't send it. */
+  topUpUrl?: string;
+}
+
 export class MastraGateway extends MastraModelGateway {
   readonly id = 'mastra';
   readonly name = 'Gateway';
@@ -121,8 +153,7 @@ export class MastraGateway extends MastraModelGateway {
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
     const isV2 = this.isV2();
-    const openrouterConfig = PROVIDER_REGISTRY['openrouter'];
-    let models = openrouterConfig?.models ?? [];
+    let models = PROVIDER_REGISTRY['openrouter']?.models ?? [];
     if (isV2) {
       const apiKey = await this.getApiKey();
       const baseUrl = this.getBaseUrl();
@@ -141,8 +172,7 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        // Static release dates describe the bundled registry, not the live v2 catalog.
-        modelReleaseDates: isV2 ? undefined : openrouterConfig?.modelReleaseDates,
+        ...registryFacts(models, describedBy),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };
@@ -198,6 +228,33 @@ export class MastraGateway extends MastraModelGateway {
           item.endpoints.includes('chat'),
       )
       .map(item => item.id);
+  }
+
+  /**
+   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a v2 key,
+   * or when the gateway doesn't answer: callers then show no credits state rather than guess.
+   */
+  async fetchCredits(): Promise<MastraGatewayCredits | undefined> {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (!apiKey || !this.isV2()) return undefined;
+    try {
+      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/credits`, {
+        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return undefined;
+      const parsed = creditsResponseSchema.safeParse(await response.json());
+      if (!parsed.success) return undefined;
+      const { out_of_credits, remaining_usd, byok, top_up_url } = parsed.data;
+      return {
+        outOfCredits: out_of_credits,
+        remainingUsd: remaining_usd ?? null,
+        byok: byok ?? false,
+        topUpUrl: top_up_url,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   async buildUrl(_modelId: string): Promise<string> {

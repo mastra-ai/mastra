@@ -4,6 +4,7 @@ export { SavedViewEditor } from './saved-view-editor';
 export type { SavedViewEditorProps } from './saved-view-editor';
 export { useSavedViews } from './use-saved-views';
 export type {
+  LocalSavedViewsController,
   SavedViewContent,
   SavedViewDraft,
   SavedViewDraftChange,

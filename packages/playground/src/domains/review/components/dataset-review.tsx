@@ -73,7 +73,7 @@ export interface ReviewListFilters {
 }
 
 export interface DatasetReviewProps {
-  /** Shows the Feedback tabs on the result and trace drawers. */
+  /** Shows feedback on the result and trace drawers. */
   withFeedback: boolean;
   /** When set, the dataset's tags seed the tag vocabulary. Without it, tags come from the items only. */
   datasetId?: string;

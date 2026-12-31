@@ -9,7 +9,7 @@ import type { SlashCommand, SlashCommandOption } from '../services/commands';
 import { findCommand, isSlashCommand, parseSlashCommand } from '../services/commands';
 import { sessionDefaultsAnchor } from '../services/sessionSettings';
 import { DEFAULT_SOURCE_LABELS, THINKING_LEVEL_LABELS } from '../services/thinkingLevels';
-import type { ThinkingDefault } from '../services/thinkingLevels';
+import type { AgentThinkingDefault, ThinkingDefault } from '../services/thinkingLevels';
 import { useSessionHost } from './SessionHostContext';
 import { useChatModelCatalog } from './useChatModelCatalog';
 import { useChatModels } from './useChatModels';
@@ -22,8 +22,9 @@ import { useChatTranscript } from './useChatTranscript';
 
 const TOOL_CATEGORIES: ToolCategory[] = ['read', 'edit', 'execute', 'mcp', 'other'];
 
-function describeThinkingDefault({ level, origin }: ThinkingDefault): string {
-  return `${level} (${DEFAULT_SOURCE_LABELS[origin]})`;
+function describeThinkingDefault(thinkingDefault: ThinkingDefault | AgentThinkingDefault): string {
+  const source = DEFAULT_SOURCE_LABELS[thinkingDefault.origin];
+  return thinkingDefault.level ? `${thinkingDefault.level} (${source})` : source;
 }
 
 export function useChatCommandRegistry(prefillComposer: (draft: string) => void) {
@@ -269,8 +270,8 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
             requiresSession: true,
             execute: async rawArguments => {
               if (rawArguments) {
-                localUser(rawArguments);
-                await followUp(rawArguments);
+                const shownMessageId = localUser(rawArguments);
+                await followUp(rawArguments, { shownMessageId });
               }
             },
           },

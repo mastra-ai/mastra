@@ -12,8 +12,8 @@ import { vi } from 'vitest';
 import { MemoryStorageD1 } from './domains/memory';
 import { ScoresStorageD1 } from './domains/scores';
 import { WorkflowsStorageD1 } from './domains/workflows';
-import { D1Store } from '.';
-import type { D1Client } from '.';
+import { D1Store } from './index';
+import type { D1Client } from './index';
 
 dotenv.config();
 
@@ -41,13 +41,12 @@ const createD1Client = (binding: D1Database): D1Client => ({
 
 const testClient = createD1Client(d1Database);
 
+const createTestStore = (id: string) => new D1Store({ id, binding: d1Database, tablePrefix: 'test_' });
+
 createTestSuite(
-  new D1Store({
-    id: 'd1-test-store',
-    binding: d1Database,
-    tablePrefix: 'test_',
-  }),
+  createTestStore('d1-test-store'),
   { deterministicScorePagination: true },
+  { peerStorage: createTestStore('d1-test-peer') },
 );
 
 // Pre-configured client acceptance tests (using binding)

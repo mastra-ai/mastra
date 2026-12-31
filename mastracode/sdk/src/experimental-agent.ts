@@ -20,10 +20,16 @@ export function parseExperimentalAgentEnvironment(
   throw new Error(`Invalid MASTRACODE_EXPERIMENTAL_AGENT value ${JSON.stringify(value)}. Expected ${ACCEPTED_VALUES}.`);
 }
 
+/**
+ * Picks the coding agent's engine. A host's `agentEngine` wins over
+ * `MASTRACODE_EXPERIMENTAL_AGENT`, which wins over the `experimentalAgent` setting.
+ */
 export function resolveExperimentalAgent(
   settings: Pick<GlobalSettings, 'experimentalAgent' | '_experimentalAgentSettingsPath'>,
   env: ExperimentalAgentEnvironment = process.env,
+  agentEngine?: 'evented',
 ): ExperimentalAgent | null {
+  if (agentEngine) return agentEngine;
   const environmentSelection = parseExperimentalAgentEnvironment(env);
   if (environmentSelection) return environmentSelection;
 

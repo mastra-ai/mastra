@@ -1886,7 +1886,7 @@ describe('createScorer', () => {
     });
 
     describe('when a scorer run starts its span', () => {
-      function captureScorerRunSpan(config: { id: string; name?: string }) {
+      function captureScorerRunSpan(config: { id: string; name?: string; prepareRun?: (run: any) => any }) {
         const captured: { options?: any } = {};
         const mockMastra = createMockMastra({
           startSpan: (options: any) => {
@@ -1913,6 +1913,21 @@ describe('createScorer', () => {
         await scorer.run(testData.scoringInput);
 
         expect(captured.options).toMatchObject({ entityId: 'tone-scorer', entityName: 'tone-scorer' });
+      });
+
+      it('tags the span with the experiment it scores, even when prepareRun drops the context', async () => {
+        const { captured, scorer } = captureScorerRunSpan({
+          id: 'tone-scorer',
+          prepareRun: run => ({ output: run.output }),
+        });
+
+        await scorer.run({
+          ...testData.scoringInput,
+          targetTraceId: 'agent-trace',
+          targetCorrelationContext: { traceId: 'agent-trace', experimentId: 'experiment-1' },
+        });
+
+        expect(captured.options.metadata).toMatchObject({ experimentId: 'experiment-1' });
       });
     });
 

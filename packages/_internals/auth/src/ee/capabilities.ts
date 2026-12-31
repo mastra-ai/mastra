@@ -2,7 +2,7 @@
  * Capabilities detection and response building for EE authentication.
  */
 
-import type { IUserProvider, ISSOProvider, ISessionProvider, ICredentialsProvider } from '..';
+import type { IUserProvider, ISSOProvider, ISessionProvider, ICredentialsProvider } from '../index';
 import type { MastraAuthProvider } from '../provider';
 import type { IACLProvider } from './interfaces/acl';
 import type { IFGAProvider } from './interfaces/fga';

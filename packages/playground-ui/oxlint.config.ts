@@ -93,7 +93,6 @@ const noHookMemberSelector = {
 // and errors: these lists only shrink, never add a file to them.
 // Still fetching: they call a data hook, the client or the query cache.
 const LEGACY_FETCHING_FILES = [
-  'src/domains/agents/agent-combobox.tsx',
   'src/domains/agents/chat/agent-chat.tsx',
   'src/domains/agents/chat/chat-provider.tsx',
   'src/domains/agents/chat/memory-sidebar/agent-memory-panel.tsx',
@@ -103,7 +102,6 @@ const LEGACY_FETCHING_FILES = [
   'src/domains/agents/chat/memory-sidebar/use-memory-feature-flags.ts',
   'src/domains/agents/chat/use-agent-thread-page.ts',
   'src/domains/agents/chat/use-chat-send-handler.ts',
-  'src/domains/agents/config/agent-memory-config.tsx',
   'src/domains/chat/tools/badges/agent-badge-wrapper.tsx',
   'src/domains/chat/tools/badges/background-task-metadata-dialog.tsx',
   'src/domains/chat/tools/badges/mcp-task-chip.tsx',
@@ -115,22 +113,9 @@ const LEGACY_FETCHING_FILES = [
   'src/domains/connect/use-user-connect.ts',
   'src/domains/mcps/components/mcp-app-tool-result.tsx',
   'src/domains/mcps/hooks/use-mcp-app-tool-call.ts',
-  'src/domains/workflows/components/workflow-combobox.tsx',
-  'src/domains/workflows/components/workflow-entity-header.tsx',
-  'src/domains/workflows/components/workflow-information.tsx',
-  'src/domains/workflows/components/workflows-list/workflows-list.tsx',
   'src/domains/workflows/context/use-persisted-workflow-run.ts',
   'src/domains/workflows/context/use-stream-for-run.ts',
   'src/domains/workflows/context/workflow-run-provider.tsx',
-  'src/domains/workflows/runs/workflow-run-list.tsx',
-  'src/domains/workspace/components/workspace-active-file.tsx',
-  'src/domains/workspace/components/workspace-add-skill-dialog.tsx',
-  'src/domains/workspace/components/workspace-create-directory.tsx',
-  'src/domains/workspace/components/workspace-markdown-image.tsx',
-  'src/domains/workspace/components/workspace-new-folder-input.tsx',
-  'src/domains/workspace/components/workspace-parts.tsx',
-  'src/domains/workspace/components/workspace-search.tsx',
-  'src/domains/workspace/components/workspace-tree.tsx',
 ];
 // They don't fetch, but still take loading or error flags.
 const LEGACY_LOADING_PROP_FILES = [
@@ -173,8 +158,24 @@ const LEGACY_LOADING_PROP_FILES = [
   'src/domains/workflows/workflow/workflow-graph.tsx',
   'src/domains/workflows/workflow/workflow-input-data.tsx',
   'src/domains/workflows/workflow/workflow-step-action-bar.tsx',
-  'src/domains/workspace/components/workspace-tree-rows.ts',
 ];
+
+const storageImport = {
+  name: '@mastra/core/storage',
+  allowTypeImports: true,
+  message:
+    'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
+    'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
+    '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
+};
+// Drawn straight from the library, text would miss the streaming, the code blocks, the tables and the link rules
+// every other text gets.
+const markdownImport = {
+  name: 'react-markdown',
+  message:
+    'Draw markdown with `MarkdownRenderer`, or `MessageProse` for chat text. For `components`, import the types ' +
+    '`MarkdownComponents` and `MarkdownElementProps` from `@/ds/components/MarkdownRenderer`.',
+};
 
 export default defineConfig({
   extends: [rootConfig, recommended],
@@ -185,22 +186,7 @@ export default defineConfig({
     // No pages live here: PageLayout draws the page frames, and a centred max-w-* column is a reading
     // measure inside a panel (chat, editor, draft).
     'playground-ui/no-page-width': 'off',
-    // Off in tests (root config), which run in Node.
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: [
-          {
-            name: '@mastra/core/storage',
-            allowTypeImports: true,
-            message:
-              'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
-              'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
-              '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
-          },
-        ],
-      },
-    ],
+    'no-restricted-imports': ['error', { paths: [storageImport, markdownImport] }],
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -230,6 +216,19 @@ export default defineConfig({
     'tailwindcss/no-unnecessary-arbitrary-value': 'warn',
   },
   overrides: [
+    {
+      // The one place that wraps the library. An override replaces the rule's list, so it names the other import again.
+      files: ['src/ds/components/MarkdownRenderer/**'],
+      excludeFiles: ['**/*.test.*'],
+      rules: { 'no-restricted-imports': ['error', { paths: [storageImport] }] },
+    },
+    {
+      // Tests run in Node, so the server entry is fine there (the root config turns the rule off). Only the renderer's
+      // own compare it with the raw library.
+      files: ['**/__tests__/**', '**/*.test.*'],
+      excludeFiles: ['src/ds/components/MarkdownRenderer/**'],
+      rules: { 'no-restricted-imports': ['error', { paths: [markdownImport] }] },
+    },
     {
       // The design system styles its own parts; only its consumers are held to placement-only classNames.
       files: ['src/ds/**/*.{ts,tsx}'],

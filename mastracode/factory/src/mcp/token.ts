@@ -1,5 +1,8 @@
 import { createRemoteJWKSet, decodeJwt, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
+import { factoryAccess } from '../access.js';
+import type { FactoryAccess } from '../access.js';
+import type { FactoryAuthUser } from '../auth.js';
 import type { McpCallerResolver } from './caller.js';
 
 /** The person an MCP access token was issued to, in the org they chose when signing in. */
@@ -8,6 +11,10 @@ export interface McpCaller {
   orgId?: string;
   /** Name and picture for audit entries, when the caller was looked up. */
   profile?: { name?: string; email?: string; avatarUrl?: string };
+  /** What the caller may do; `null` refuses them, absent means `write`. */
+  access?: FactoryAccess | null;
+  /** The caller as the Factory's other routes authenticated them, when they signed in that way. */
+  authUser?: FactoryAuthUser;
 }
 
 export type McpTokenVerifier = (token: string) => Promise<McpCaller | null>;
@@ -94,7 +101,17 @@ export function createMcpTokenVerifier(options: {
       // `requiredClaims` checks that `sub` is present, not that it's a string.
       if (typeof payload.sub !== 'string' || !payload.sub) return null;
       const orgId = typeof payload.org_id === 'string' && payload.org_id ? payload.org_id : undefined;
-      return { userId: payload.sub, ...(orgId ? { orgId } : {}) };
+      // AuthKit names the caller's roles in the token's org.
+      const roles = Array.isArray(payload.roles)
+        ? payload.roles.filter((role): role is string => typeof role === 'string')
+        : typeof payload.role === 'string'
+          ? [payload.role]
+          : [];
+      return {
+        userId: payload.sub,
+        ...(orgId ? { orgId } : {}),
+        access: factoryAccess({ roles, rolesReported: true }),
+      };
     } catch (error) {
       // A bad token is refused; keys that can't be fetched or read are an outage.
       if (

@@ -119,5 +119,18 @@ describe('SemanticMarkdownTransformer', () => {
       // a quadratic implementation would take multiple seconds.
       expect(elapsed).toBeLessThan(2000);
     });
+
+    it('runs in linear time on a line of whitespace with trailing text (no ReDoS)', () => {
+      const transformer = SemanticMarkdownTransformer.fromTikToken({
+        encodingName: 'cl100k_base',
+        options: { joinThreshold: 10000 },
+      });
+      // A long whitespace run that doesn't reach the end of the line — the shape
+      // CodeQL flagged on the fence check's `\s+$` trim.
+      const pathological = `x${' '.repeat(100_000)}x`;
+      const start = performance.now();
+      transformer.splitText({ text: pathological });
+      expect(performance.now() - start).toBeLessThan(1000);
+    });
   });
 });

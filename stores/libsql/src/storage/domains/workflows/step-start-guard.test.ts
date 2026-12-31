@@ -7,7 +7,7 @@ import type { RecordedTransfers } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
 import type { Client } from '@libsql/client';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { LibSQLStore } from '../..';
+import { LibSQLStore } from '../../index';
 
 // COR-1596: independent workers must not replace a committed occurrence with a stale delivery.
 // Two stores on one database file, as workers share one database: each holds its own

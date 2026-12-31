@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { jobOwnPaths, loadTiers, selectJobs, selectUnitTests } from './select.mjs';
+import { isPackageE2eTest, jobOwnPaths, loadTiers, selectJobs, selectUnitTests } from './select.mjs';
 
 const tiers = {
   version: 1,
@@ -219,4 +219,12 @@ test('own paths keep a job for its own code and CI files, never for the source i
   for (const [key, files] of Object.entries(skipped)) {
     for (const file of files) assert.ok(skips(key, file), `${key} should be skipped for ${file}`);
   }
+});
+
+test('isPackageE2eTest covers client-sdks .e2e. tests alongside packages/', () => {
+  assert.equal(isPackageE2eTest('client-sdks/client-js/src/agent.e2e.test.ts'), true);
+  assert.equal(isPackageE2eTest('packages/core/src/agent/agent.e2e.test.ts'), true);
+  assert.equal(isPackageE2eTest('packages/rag/src/chunk.test.ts'), true);
+  assert.equal(isPackageE2eTest('client-sdks/client-js/src/agent.test.ts'), false);
+  assert.equal(isPackageE2eTest('e2e-tests/monorepo/index.test.ts'), false);
 });

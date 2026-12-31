@@ -19,7 +19,7 @@ import { dirname, extname } from 'node:path';
 const require = createRequire(import.meta.url);
 
 // Bump when the shape of a record or the extraction logic changes.
-const SCHEMA = 1;
+const SCHEMA = 3;
 
 function extractorVersions() {
   const madgeRequire = createRequire(require.resolve('madge'));

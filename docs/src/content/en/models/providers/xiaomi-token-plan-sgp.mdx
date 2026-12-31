@@ -7,7 +7,7 @@ description: "Browse Xiaomi Token Plan (Singapore) model IDs, capabilities, and 
 
 # <img src="https://models.dev/logos/xiaomi-token-plan-sgp.svg" alt="Xiaomi Token Plan (Singapore) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Xiaomi Token Plan (Singapore)
 
-Access 2 Xiaomi Token Plan (Singapore) models through Mastra's model router. Authentication is handled automatically using the `XIAOMI_API_KEY` environment variable.
+Access 3 Xiaomi Token Plan (Singapore) models through Mastra's model router. Authentication is handled automatically using the `XIAOMI_API_KEY` environment variable.
 
 Learn more in the [Xiaomi Token Plan (Singapore) documentation](https://platform.xiaomimimo.com/#/docs).
 
@@ -68,6 +68,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "xiaomi-token-plan-sgp/mimo-v2.6-pro-ultraspeed",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
   }
 ]}
 />
@@ -108,7 +120,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "xiaomi-token-plan-sgp/mimo-v2.6-pro"
+      ? "xiaomi-token-plan-sgp/mimo-v2.6-pro-ultraspeed"
       : "xiaomi-token-plan-sgp/mimo-v2.6-flash";
   }
 });

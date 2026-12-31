@@ -5,7 +5,6 @@ packages:
   - '@mastra/core'
   - '@mastra/server'
   - '@mastra/mcp'
-  - '@mastra/mcp-apps-components'
 ---
 
 # Built-in MCP server
@@ -114,6 +113,7 @@ See the [built-in MCP tools reference](/reference/server/builtin-mcp-tools) for 
 - `call_agent` returns the reply text and a `threadId`. Pass the `threadId` back to continue the conversation in the agent's memory. A call without a `threadId` starts a new thread, so a client that never passes one stores a thread for each call.
 - `start_workflow` waits for the run to finish or suspend. A suspended run returns its `runId` and suspend payload. Continue it with `resume_workflow_run`.
 - Agents without a `description` get a generic one and a warning in the logs. Add descriptions so clients can pick the right agent.
+- Tools run through `POST /tools/:toolId/execute`, so [`requireApproval`](/docs/agents/human-in-the-loop#approval-using-requireapproval) doesn't pause them. Approval only applies to calls an agent makes. Exclude sensitive tools with `server.mcp.exclude`, or restrict them with [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga).
 
 ### Featured agents and workflows
 
@@ -207,40 +207,6 @@ export const mastra = new Mastra({
 ```
 
 :::
-
-### MCP Apps
-
-Clients that render [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as the Claude app, can show tool results as interactive views. Install `@mastra/mcp-apps-components` next to `@mastra/server` to turn them on:
-
-```bash npm2yarn
-npm install @mastra/mcp-apps-components
-```
-
-With it installed, `get_trace` opens the trace in Studio's trace timeline. Select a span to see its input, output, and attributes. The view loads the rest of a long trace and each span through `get_trace` and `get_span`, so it shows only what the caller's permissions allow.
-
-`query_traces` and `list_traces` open Studio's observability explorer on the results. The time range, sort, and filters the model asked for stay applied, and you can clear the model's filters to see every trace. From there you can filter, change the time range, page through traces, and open a trace on its timeline. If the observability store supports span and thread queries, the explorer also has Spans and Threads tabs. Every query goes back through the same MCP tools, with the caller's permissions.
-
-`list_logs` opens the explorer on its Logs tab, with the level, entity, and time range the model asked for applied. Select a log to see its details, or open the trace it belongs to. With the `observability_analytics` toolset enabled, `analyze_metrics` opens the Metrics tab: Studio's metrics dashboard of token usage, latency, and run counts. Select a breakdown row to see its traces or logs. The explorer shows the Logs and Metrics tabs only when the store keeps logs or metrics and the caller can use the tools that read them.
-
-The apps work with the conversation, where the client supports it:
-
-- The app tells the model what's on screen: the open trace and span, the explorer's tab and filters, or the open log. Ask about "this trace" and the model knows which one you mean.
-- **Ask about this** buttons on a trace, span, or log send a message about it to the conversation.
-- **Fullscreen** opens the app full screen.
-- **Open in Studio** opens the same view in Studio. With `mastra dev` this is the local Studio. Otherwise, set `studioUrl` to your Studio's URL to show the button.
-- When an app shows a result, the model gets a short text summary of the rows, such as each trace's name, status, and duration, instead of the full JSON. The app still gets the full result. Clients without MCP Apps get the full JSON as before.
-
-Apps are served only to clients that declare MCP Apps support. Other clients, such as Claude Code in a terminal, get the same tools and JSON results as without the package. Set `apps: false` to turn them off:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-
-export const mastra = new Mastra({
-  server: {
-    mcp: { apps: false },
-  },
-})
-```
 
 ### Agents creating agents
 

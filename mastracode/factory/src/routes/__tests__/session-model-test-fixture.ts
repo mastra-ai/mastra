@@ -59,6 +59,7 @@ export async function setupSessionModelRoutes(
   getSession?: ModelCatalog['getSession'],
   authEnabled = true,
   boards?: BoardRegistry,
+  storedThreads?: Pick<ModelCatalog, 'queryThreadById' | 'queryThreads' | 'setThreadModel'>,
 ) {
   const seed = await createFactoryStorageForTests();
   const project = await seed.projects.create({
@@ -135,6 +136,9 @@ export async function setupSessionModelRoutes(
           { id: 'deepseek/deepseek-flash', provider: 'deepseek', modelName: 'Factory', hasApiKey: false },
         ],
         getSession,
+        queryThreadById: storedThreads?.queryThreadById?.bind(storedThreads),
+        queryThreads: storedThreads?.queryThreads?.bind(storedThreads),
+        setThreadModel: storedThreads?.setThreadModel?.bind(storedThreads),
       },
       modelCredentials: seed.credentials,
       modelDefaults: seed.modelDefaults,

@@ -274,7 +274,7 @@ export const UtilitiesFoundations: Story = {
       >
         <UtilityGrid specimens={frameSpecimens} />
         <Txt variant="caption" tone="muted">
-          --studio-frame-radius defaults to 1.5rem and --studio-frame-inset to 0.5rem. A panel's radius is the
+          --studio-frame-radius defaults to 1.125rem and --studio-frame-inset to 0.5rem. A panel's radius is the
           difference between the two, floored at 0, which is what keeps the two curves concentric when a container
           changes either one.
         </Txt>

@@ -7,11 +7,9 @@ packages:
 
 # MySQL
 
-Use `MySQLStore` to persist Mastra application data, including messages, workflows, traces, scores, and other storage domains, in a MySQL database.
+`MySQLStore` keeps Mastra data, such as threads, messages, workflow runs, traces, and scores, in a MySQL database. It needs MySQL 8.0.17 or later. MariaDB isn't supported.
 
 ## Installation
-
-Storage providers must be installed as separate packages:
 
 ```bash npm2yarn
 npm install @mastra/mysql@latest
@@ -19,7 +17,15 @@ npm install @mastra/mysql@latest
 
 ## Usage
 
-Add `MySQLStore` to your Mastra configuration with a MySQL connection string:
+Add the connection string to `.env`. The user needs permission to create tables in the database:
+
+```bash title=".env"
+MYSQL_URL=mysql://user:password@localhost:3306/mastra?allowPublicKeyRetrieval=true
+```
+
+`allowPublicKeyRetrieval` is for a local database. For a remote one, remove it and set [`ssl`](#connect-without-ssl).
+
+Register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview), workflows, and Studio use it by default:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -33,187 +39,235 @@ export const mastra = new Mastra({
 })
 ```
 
-For example, `MYSQL_URL` can use the format `mysql://user:password@host:3306/database`.
+`MySQLStore` reads only the options you pass. If your provider gives you separate fields instead of a connection string, pass `host`, `port`, `user`, `password`, and `database`.
 
-### Host-based configuration
+### Connect without SSL
 
-You can provide individual connection fields instead of a connection string:
+Set `ssl` when your database supports it. Without SSL, connecting can fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Pass the server's RSA public key as `serverPublicKey`, or set `allowPublicKeyRetrieval: true` on a trusted network.
 
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { MySQLStore } from '@mastra/mysql'
+## Verify the setup
 
-export const mastra = new Mastra({
-  storage: new MySQLStore({
-    id: 'mysql-storage',
-    host: process.env.MYSQL_HOST!,
-    port: Number(process.env.MYSQL_PORT ?? 3306),
-    user: process.env.MYSQL_USER!,
-    password: process.env.MYSQL_PASSWORD,
-    database: process.env.MYSQL_DATABASE!,
-  }),
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
 })
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+await storage.close()
 ```
 
-## Options
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
 
-### Connection string
+The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the user can create tables.
 
-<PropertiesTable
-  content={[
-  {
-    name: 'connectionString',
-    type: 'string',
-    description: 'MySQL connection string, including the database name unless `database` is provided separately.',
-    isOptional: false,
-  },
-  {
-    name: 'database',
-    type: 'string',
-    description: 'Database name that overrides the database in the connection string.',
-    isOptional: true,
-  },
-  {
-    name: 'max',
-    type: 'number',
-    description: 'Maximum number of connections in the pool.',
-    isOptional: true,
-    defaultValue: '10',
-  },
-  {
-    name: 'ssl',
-    type: 'boolean | Record<string, unknown>',
-    description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
-    isOptional: true,
-  },
-]}
-/>
+## Durable agents and workflows
 
-### Host-based connection
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several servers that share one database:
 
-<PropertiesTable
-  content={[
-  {
-    name: 'host',
-    type: 'string',
-    description: 'MySQL server hostname.',
-    isOptional: false,
-  },
-  {
-    name: 'port',
-    type: 'number',
-    description: 'MySQL server port.',
-    isOptional: true,
-    defaultValue: '3306',
-  },
-  {
-    name: 'user',
-    type: 'string',
-    description: 'MySQL user name.',
-    isOptional: false,
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description: 'Password for the MySQL user.',
-    isOptional: true,
-  },
-  {
-    name: 'database',
-    type: 'string',
-    description: 'Database used for Mastra storage.',
-    isOptional: false,
-  },
-  {
-    name: 'ssl',
-    type: 'boolean | Record<string, unknown>',
-    description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
-    isOptional: true,
-  },
-  {
-    name: 'max',
-    type: 'number',
-    description: 'Maximum number of connections in the pool.',
-    isOptional: true,
-    defaultValue: '10',
-  },
-  {
-    name: 'waitForConnections',
-    type: 'boolean',
-    description: 'Waits for a connection when the pool has reached its connection limit.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'queueLimit',
-    type: 'number',
-    description: 'Maximum number of requests the pool can queue. Use `0` for no limit.',
-    isOptional: true,
-    defaultValue: '0',
-  },
-]}
-/>
+- A thread has one active run at a time. After a crash, another server can take the thread over.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
+- Working memory and thread metadata updates from several servers are merged.
 
-### Storage and index options
+The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
-<PropertiesTable
-  content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: true,
-    defaultValue: 'mysql',
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description: 'Disables automatic initialization. Call `storage.init()` manually before using the store.',
-    isOptional: true,
-  },
-  {
-    name: 'skipDefaultIndexes',
-    type: 'boolean',
-    description: "When true, default storage indexes aren't created during initialization.",
-    isOptional: true,
-  },
-  {
-    name: 'indexes',
-    type: 'CreateIndexOptions[]',
-    description: 'Custom index definitions to create during initialization.',
-    isOptional: true,
-  },
-]}
-/>
+### Storage version 2
+
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+
+```typescript title="src/mastra/workflows/report.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const reportWorkflow = createWorkflow({
+  id: 'report',
+  inputSchema: z.object({ region: z.string() }),
+  outputSchema: z.object({ url: z.string() }),
+  options: { storageVersion: 2 },
+})
+```
 
 ## Initialization
 
-When you register storage with `Mastra`, `init()` is called automatically to create the [core schema](/reference/storage/overview#core-schema):
+`Mastra` calls `init()` before it first uses the store, which creates the tables and indexes. Without `Mastra`, call it yourself:
 
 ```typescript
-const storage = new MySQLStore({
-  id: 'mysql-storage',
-  connectionString: process.env.MYSQL_URL!,
-})
+import { MySQLStore } from '@mastra/mysql'
 
-export const mastra = new Mastra({
-  storage, // init() is called automatically
-})
-```
-
-When using storage directly without `Mastra`, call `init()` before accessing domain stores:
-
-```typescript
 const storage = new MySQLStore({
   id: 'mysql-storage',
   connectionString: process.env.MYSQL_URL!,
 })
 
 await storage.init()
-
 const memoryStore = await storage.getStore('memory')
 ```
 
-## Production
+To create the tables from a deployment step instead, set `disableInit: true` on the store your servers use, and call `init()` in that step. Run the step again when you upgrade `@mastra/mysql`, before the servers start.
 
-Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
+## Constructor parameters
+
+Pass either `connectionString`, or `host`, `user`, and `database`.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: true,
+      defaultValue: 'mysql',
+    },
+    {
+      name: 'connectionString',
+      type: 'string',
+      description: 'MySQL connection string, including the database name unless you pass `database`.',
+      isOptional: true,
+    },
+    {
+      name: 'host',
+      type: 'string',
+      description: 'MySQL server hostname.',
+      isOptional: true,
+    },
+    {
+      name: 'port',
+      type: 'number',
+      description: 'MySQL server port. Used with `host`.',
+      isOptional: true,
+      defaultValue: '3306',
+    },
+    {
+      name: 'user',
+      type: 'string',
+      description: 'MySQL user name. Used with `host`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'Password for the MySQL user. Used with `host`.',
+      isOptional: true,
+    },
+    {
+      name: 'database',
+      type: 'string',
+      description: 'Database name. Overrides the one in the connection string.',
+      isOptional: true,
+    },
+    {
+      name: 'ssl',
+      type: 'boolean | Record<string, unknown>',
+      description: 'Enables SSL, or sets the SSL options of `mysql2`.',
+      isOptional: true,
+    },
+    {
+      name: 'serverPublicKey',
+      type: 'string',
+      description: "The server's RSA public key in PEM format, for connections without SSL.",
+      isOptional: true,
+    },
+    {
+      name: 'allowPublicKeyRetrieval',
+      type: 'boolean',
+      description:
+        "Lets the driver fetch the server's RSA public key over a connection without SSL. The key can be replaced in transit, so prefer `ssl` or `serverPublicKey`. Also accepted as a parameter of the connection string.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'max',
+      type: 'number',
+      description: 'Maximum number of connections in the pool.',
+      isOptional: true,
+      defaultValue: '10',
+    },
+    {
+      name: 'waitForConnections',
+      type: 'boolean',
+      description:
+        'Waits for a connection when the pool has reached its limit. Used with `host`. With a connection string, set it as a parameter of the string.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'queueLimit',
+      type: 'number',
+      description:
+        'Maximum number of requests that wait for a connection. `0` means no limit. Used with `host`. With a connection string, set it as a parameter of the string.',
+      isOptional: true,
+      defaultValue: '0',
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'Turns off automatic [initialization](#initialization).',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'skipDefaultIndexes',
+      type: 'boolean',
+      description:
+        "Doesn't create the default indexes. Create your own index on `mastra_messages` that starts with `thread_id`, or each read of a thread's messages or signals scans the table.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'indexes',
+      type: 'CreateIndexOptions[]',
+      description: 'Custom indexes to create during initialization.',
+      isOptional: true,
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      description: 'How long to keep rows before `prune()` deletes them. See [retention](/reference/storage/retention).',
+      isOptional: true,
+    },
+  ]}
+/>
+
+## Managed tables
+
+`init()` creates these tables, and others for the remaining [storage domains](/reference/storage/overview):
+
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs with storage version 2
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The server that owns each run
+- `mastra_ai_spans`: Traces
+- `mastra_scorers`: Scores
+
+## Move a thread to another resource
+
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
+
+```typescript
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
+```
+
+## Limits
+
+- A message or workflow run must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), 64 MB by default. With storage version 2, only each step result and the workflow state must fit.
+- IDs can have up to 191 characters.

@@ -49,12 +49,12 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
 
     const thread = await session.thread.create();
-    await session.state.set({ yolo: true, thinkingLevel: 'low' } as any);
+    await session.state.set({ activePlan: 'draft', thinkingLevel: 'low' } as any);
 
     const memory = await storage.getStore('memory');
     const savedThread = await memory?.getThreadById({ threadId: thread.id });
     expect(savedThread?.metadata?.thinkingLevel).toBe('low');
-    expect(savedThread?.metadata?.yolo).toBeUndefined();
+    expect(savedThread?.metadata?.activePlan).toBeUndefined();
   });
 
   it('restores preferences from thread metadata after a simulated restart', async () => {

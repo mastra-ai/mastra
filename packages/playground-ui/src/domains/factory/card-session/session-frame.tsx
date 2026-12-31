@@ -4,14 +4,19 @@ import type { ReactNode } from 'react';
 
 import { CardPanelDescription } from '../card-panel/card-description';
 import { CardPanelBoardsError, CardPanelPullRequestsError } from '../card-panel/card-overview';
-import type { CardPanelRepository, CardWorkspaceSlot } from '../card-panel/card-panel-host';
+import type { CardPanelRepository } from '../card-panel/card-panel-host';
+import { CardPhasesPanel } from '../card-panel/card-phases-panel';
 import { SessionCardContext } from '../card-panel/session-card-context';
 import { SessionPanelOverview } from '../card-panel/session-panel-overview';
 import { SessionPanelSubject } from '../card-panel/session-panel-subject';
 import { ChatPageLayout } from '../session/frame/chat-page-layout';
 import { WorkspaceFilesProvider } from '../session/frame/workspace-files-provider';
 import { WorkspaceFilesToggle } from '../session/frame/workspace-files-toggle';
-import type { WorkspacePanelPage, WorkspaceViewerRenderer } from '../session/frame/workspace-panel-context';
+import type {
+  WorkspacePanelPage,
+  WorkspaceSlot,
+  WorkspaceViewerRenderer,
+} from '../session/frame/workspace-panel-context';
 import { WorkspacePanelDock } from '../session/frame/workspace-panel-dock';
 import { WorkspaceSectionSkeleton } from '../session/frame/workspace-section/workspace-section';
 import { CardDraftOverview } from './card-draft-overview';
@@ -96,10 +101,12 @@ const NO_SESSIONS: readonly string[] = [];
 
 /**
  * One frame for a card's draft and the thread it starts, so a Start keeps the header and panel
- * mounted. The host reads the page with `useCardSessionPanel` from `@mastra/react` and passes it as
- * `panel`; the frame picks each part's skeleton, error or data, and hands the card to the thread
- * below it through `SessionCardContext`. Needs a `CardPanelHostContext` above it, and
- * `SessionHost.workItemId` set on a card's draft.
+ * mounted. The host reads the page with `useCardSessionPanel` from `@mastra/react`, passing
+ * `draftedWorkItemId: useContinuedCardDraftId()` so the drafted card, which the navigation from its draft
+ * names in `SessionHost.location.state`, shows until the thread's own is read, and passes the result as
+ * `panel`; the frame picks each part's skeleton, error or data, and
+ * hands the card to the thread below it through `SessionCardContext`. Needs a `CardPanelHostContext`
+ * above it, and `SessionHost.workItemId` set on a card's draft.
  */
 export function CardSessionFrame({
   panel,
@@ -117,14 +124,27 @@ export function CardSessionFrame({
   const cardBody = (item: WorkItem, repository: CardDescriptionRepository) =>
     description?.(item, repository) ?? <CardPanelDescription item={item} />;
 
-  const panelOverview = (workspace: CardWorkspaceSlot | undefined) => {
-    if (overview.status === 'pending') {
-      return <SessionPanelOverview.Skeleton workspace={workspace ? <WorkspaceSectionSkeleton /> : null} />;
-    }
+  const sidePanels = (workspace: WorkspaceSlot | undefined) => {
+    if (overview.status === 'pending') return workspace ? <WorkspaceSectionSkeleton /> : null;
+    const { item, boards } = sessionCard;
+    return (
+      <>
+        {workspace?.({ repository: overview.repository?.slug })}
+        {item && !overview.cardFailed ? (
+          <CardPhasesPanel
+            item={item}
+            boards={boards}
+            boardsError={overview.boardsFailed ? <CardPanelBoardsError /> : undefined}
+          />
+        ) : null}
+      </>
+    );
+  };
+  const panelOverview = () => {
+    if (overview.status === 'pending') return <SessionPanelOverview.Skeleton />;
     const { item } = sessionCard;
     return (
       <SessionPanelOverview
-        workspace={workspace}
         repository={overview.repository}
         subscriptions={overview.subscriptions}
         description={
@@ -154,6 +174,7 @@ export function CardSessionFrame({
         <SessionPanelSubject lead={lead} fallback={{ title: subject.title, userThread: subject.userThread }} />
       ),
     panelOverview,
+    sidePanels,
     contextMenu,
     sessionMenu,
   });
@@ -176,6 +197,7 @@ export function CardSessionFrame({
               />
             ))
           : undefined,
+      panels: draftItem && draftBoards ? <CardPhasesPanel item={draftItem} {...draftBoards} /> : undefined,
       controls: panel.controls,
     }) ?? thread;
 

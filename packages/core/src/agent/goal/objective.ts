@@ -168,8 +168,12 @@ export async function writeObjective(
   record: GoalObjectiveRecord,
   requestContext?: RequestContext,
 ): Promise<void> {
-  if (!store || !threadId) return;
-  await store.setState({ threadId, type: GOAL_STATE_TYPE, value: record });
+  // Without a store and threadId the objective is projected for this request only.
+  // With them, project only after the write succeeds so a failed write can't
+  // replace the saved objective on the request context.
+  if (store && threadId) {
+    await store.setState({ threadId, type: GOAL_STATE_TYPE, value: record });
+  }
   requestContext?.set(GOAL_REQUEST_CONTEXT_KEY, record);
 }
 

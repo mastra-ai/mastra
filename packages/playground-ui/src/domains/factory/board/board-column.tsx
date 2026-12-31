@@ -1,9 +1,10 @@
 import type { DragPayload } from './board-drag';
-import { BoardStageIcon } from './board-icons';
-import type { BoardPhaseKind, BoardStageId } from './board-icons';
+import { PhaseIcon } from './board-icons';
+import type { BoardStageId, PhaseLook } from './board-icons';
+import { PhaseHeadingIcon, PhaseHeadingName, PhaseHeadingPill } from './phase-heading';
+import type { PhaseHeadingEdits } from './phase-heading';
 
 import { useBoardDropZone } from './use-board-drop-zone';
-import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -12,48 +13,13 @@ function columnWidthClass(collapsed: boolean): string {
   return cn('min-w-0 shrink-0 transition-[width] motion-reduce:transition-none', collapsed ? 'w-14' : 'w-80');
 }
 
-/** A column's share of the board's cards, as a ring and its count. */
-export function BoardColumnTaskBadge({ count, total, label }: { count: number; total: number; label: string }) {
-  const circumference = 2 * Math.PI * 5;
-  const ratio = total === 0 ? 0 : Math.min(count / total, 1);
-  const dashOffset = circumference * (1 - ratio);
-
-  return (
-    <Badge
-      size="sm"
-      shape="pill"
-      numeric
-      aria-label={`${count} of ${total} visible board tasks in ${label}`}
-      title={`${count} of ${total} visible board tasks`}
-      icon={
-        // Starts at 12 o'clock: the ring is drawn from the right, so it turns a quarter back.
-        <svg viewBox="0 0 14 14" className="-rotate-90" aria-hidden>
-          <circle cx="7" cy="7" r="5" fill="none" strokeWidth="2" className="stroke-border" />
-          <circle
-            cx="7"
-            cy="7"
-            r="5"
-            fill="none"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            className="stroke-foreground transition-[stroke-dashoffset] motion-reduce:transition-none"
-          />
-        </svg>
-      }
-    >
-      <span aria-hidden>{count}</span>
-    </Badge>
-  );
-}
-
 export function BoardColumnHeader({
-  phaseKind,
+  phase,
   stage,
   label,
+  edits,
   taskCount,
-  badge,
+  count,
   collapsed,
   hovered,
   headerAction,
@@ -61,10 +27,13 @@ export function BoardColumnHeader({
 }: {
   stage: BoardStageId;
   label: string;
+  /** Makes the phase's icon and name editable; absent for someone who can't edit the board. */
+  edits?: PhaseHeadingEdits;
   taskCount: number;
-  phaseKind?: BoardPhaseKind;
-  /** Beside the label of an open column: `BoardColumnTaskBadge`, or a skeleton while the cards load. */
-  badge?: React.ReactNode;
+  /** What the phase's icon and pill are drawn from: its stored icon and its kind. */
+  phase?: PhaseLook;
+  /** In an open column's pill, after its label: a `PhaseTaskCount`, or a skeleton while the cards load. */
+  count?: React.ReactNode;
   collapsed: boolean;
   /** The pointer is over this column, header or cards; reveals `headerAction`. */
   hovered: boolean;
@@ -85,9 +54,9 @@ export function BoardColumnHeader({
         </Txt>
         <div className="absolute top-full left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 py-1">
           {/* The collapsed column reads its name top to bottom; the wrapper turns the line, the Txt keeps its role. */}
-          <div className="pointer-events-none [writing-mode:vertical-rl]">
+          <div className={cn('[writing-mode:vertical-rl]', !edits && 'pointer-events-none')}>
             <Txt tone="muted" as="h2" variant="label" wrap="nowrap" className="m-0">
-              {label}
+              {edits ? <PhaseHeadingName label={label} edits={edits} side="right" /> : label}
             </Txt>
           </div>
           {headerExtras}
@@ -103,11 +72,24 @@ export function BoardColumnHeader({
       className={cn(columnWidthClass(false), 'flex min-h-8 items-start justify-between gap-2')}
     >
       <div className="flex h-8 min-w-0 items-center gap-2">
-        <BoardStageIcon stage={stage} kind={phaseKind} />
-        <Txt tone="muted" as="h2" variant="label" truncate className="m-0">
-          {label}
-        </Txt>
-        {badge}
+        <PhaseHeadingPill phase={phase}>
+          {edits ? (
+            <>
+              <PhaseHeadingIcon label={label} phase={phase} edits={edits} />
+              <Txt tone="ink" as="h2" variant="label" className="m-0 min-w-0">
+                <PhaseHeadingName label={label} edits={edits} />
+              </Txt>
+            </>
+          ) : (
+            <>
+              <PhaseIcon kind={phase?.kind} icon={phase?.icon} />
+              <Txt tone="ink" as="h2" variant="label" truncate className="m-0">
+                {label}
+              </Txt>
+            </>
+          )}
+          {count}
+        </PhaseHeadingPill>
       </div>
       {headerExtras && <div className="flex h-8 shrink-0 items-center gap-1">{headerExtras}</div>}
     </div>

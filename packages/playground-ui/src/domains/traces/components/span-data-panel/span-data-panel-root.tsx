@@ -88,7 +88,8 @@ export function SpanDataPanelRoot({
             : tab && (
                 <>
                   <Tabs<SpanTab> defaultTab={tab.props.value} value={tab.props.value} onValueChange={changeTab}>
-                    <DataPanel.Header wrap={false} divided>
+                    {/* `even`: the tabs sit 8px from the title and the divider, on the trace's main column grid. */}
+                    <DataPanel.Header wrap={false} divider="always" spacing="even">
                       <div className="min-w-0 flex-1">
                         <TabList variant="pill-ghost" size="sm">
                           {tabs.map(item => (

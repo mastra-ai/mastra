@@ -7,6 +7,10 @@ export type AjvOptions = ConstructorParameters<typeof Ajv>[0];
 export interface ValidationError {
   instancePath: string;
   message?: string;
+  /** The failing keyword, e.g. `required` or `type`. */
+  keyword?: string;
+  /** Keyword details: `missingProperty` for `required`, `type` for `type`. */
+  params?: Record<string, unknown>;
 }
 
 /** The part of an Ajv validate function the JSON Schema adapter reads. */

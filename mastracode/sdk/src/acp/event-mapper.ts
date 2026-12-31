@@ -42,6 +42,10 @@ function mapToolKind(
 export interface PromptState {
   sessionId: string;
   activeAssistantMessageId?: string;
+  /** Whether this turn already streamed assistant text, so the next message's text needs a separator. */
+  sentAssistantText?: boolean;
+  /** Whether the current assistant message has streamed text yet. */
+  activeMessageHasText?: boolean;
   usage: TokenUsage;
   error?: Error;
   stopReason?: 'max_tokens' | 'refusal';
@@ -75,6 +79,7 @@ export function handleAgentControllerEvent(
     case 'message_start': {
       if (event.message.role === 'assistant') {
         state.activeAssistantMessageId = event.message.id;
+        state.activeMessageHasText = false;
         break;
       }
       break;
@@ -82,9 +87,13 @@ export function handleAgentControllerEvent(
 
     case 'message_update':
       if (event.event.type === 'text-delta' && event.id === state.activeAssistantMessageId && event.event.delta) {
+        // Separate text from successive assistant messages in one turn.
+        const separator = !state.activeMessageHasText && state.sentAssistantText ? '\n\n' : '';
+        state.activeMessageHasText = true;
+        state.sentAssistantText = true;
         sendUpdate(connection, state.sessionId, {
           sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: event.event.delta },
+          content: { type: 'text', text: separator + event.event.delta },
         });
       }
       break;
@@ -110,7 +119,7 @@ export function handleAgentControllerEvent(
       sendUpdate(connection, state.sessionId, {
         sessionUpdate: 'tool_call_update',
         toolCallId: event.toolCallId,
-        status: event.isError ? 'failed' : 'completed',
+        status: event.isError || event.denied ? 'failed' : 'completed',
         rawOutput: typeof event.result === 'string' ? event.result : JSON.stringify(event.result),
       });
       break;

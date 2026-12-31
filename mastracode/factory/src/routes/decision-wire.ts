@@ -14,7 +14,7 @@ function summaryRole(boards: BoardRegistry, decision: Record<string, unknown>): 
   if (decision.type !== 'transition') return null;
   const { board, stage } = decision;
   if (typeof board !== 'string' || typeof stage !== 'string') return null;
-  return boards.get(board)?.roleForPhase(stage) ?? null;
+  return boards.get(board)?.contextForPhase(stage) ?? null;
 }
 
 /** A linked-card decision names where the card is synced from, so the UI can say "GitHub" rather than "a linked card". */

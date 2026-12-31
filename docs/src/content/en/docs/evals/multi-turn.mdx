@@ -116,7 +116,7 @@ const result = await runEvals({
   scorers: [
     {
       scorer: createMultiTurnJudgeScorer({
-        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
         criterion:
           'The agent provided forecasts for London and Paris, and gave weather-appropriate packing advice.',
       }),
@@ -139,7 +139,7 @@ export const conversationJudge = createScorer({
   description: 'Grades every assistant turn in a conversation against one criterion',
   type: 'agent',
   judge: {
-    model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+    model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
     instructions: 'You grade multi-turn assistant transcripts against a single criterion.',
   },
 })

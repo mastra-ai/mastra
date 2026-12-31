@@ -18,11 +18,13 @@ import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
+import { createScorer } from '../../../evals';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
-import type { ProcessOutputResultArgs } from '../../../processors';
+import type { Processor, ProcessOutputResultArgs } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
+import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import type { CreatedAgentSignal } from '../../signals';
 import { createSignal } from '../../signals';
@@ -188,6 +190,36 @@ describe.each([false, true])('DurableAgent signal drain (excluded: %s)', exclude
         expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['echo one', 'echo two']);
       },
     );
+
+    it('echoes the input signal when the first step runs on a process that did not prepare the run', async () => {
+      const agent = new Agent({
+        id: 'signal-echo-claimer-agent',
+        name: 'signal-echo-claimer-agent',
+        instructions: 'You are helpful.',
+        model: makeSimpleTextModel() as LanguageModelV2,
+      });
+      const durableAgent = createDurableAgent({ agent, pubsub });
+      const kickoff = createTestSignal('start the next stage');
+
+      // A claiming process rebuilds its registry entry without the echoes preparation computed elsewhere.
+      const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
+      vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
+        const entry = originalGet(runId);
+        if (entry?.initialSignalEchoes?.length) delete entry.initialSignalEchoes;
+        return entry;
+      });
+
+      const { fullStream, cleanup } = await durableAgent.stream([kickoff.toDBMessage()], {
+        maxSteps: 3,
+        hideSignals: excluded ? ['user'] : undefined,
+      });
+      const chunks: any[] = [];
+      for await (const chunk of fullStream) chunks.push(chunk);
+      await cleanup?.();
+
+      const signalChunks = chunks.filter((c: any) => c.type === 'data-signal' || c.type === 'data-user-message');
+      expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['start the next stage']);
+    });
   });
 
   describe('pre-run signal drain', () => {
@@ -549,6 +581,92 @@ describe('EventedAgent inter-iteration signal drain', () => {
     } finally {
       await mastra.stopWorkers();
       await pubsub.close();
+    }
+  });
+});
+
+describe.each(['alone on its thread', 'beside a reply'])('a read-only run %s', where => {
+  it.each(['while a tool runs', 'after its last step'])('gets a signal its processor sends %s', async when => {
+    let finishReply!: () => void;
+    const replyHeld = new Promise<void>(resolve => (finishReply = resolve));
+    const toolModel = makeToolThenStopModel();
+    const textModel = makeSimpleTextModel();
+    const summaryPrompts: string[] = [];
+    const model = new MockLanguageModelV2({
+      doStream: async options => {
+        const prompt = JSON.stringify(options.prompt);
+        if (!prompt.includes('Summarize')) {
+          await replyHeld;
+          return textModel.doStream(options);
+        }
+        summaryPrompts.push(prompt);
+        return (when === 'while a tool runs' ? toolModel : textModel).doStream(options);
+      },
+    });
+
+    let sendLater: Parameters<NonNullable<Processor['processOutputStep']>>[0]['sendSignal'];
+    let sent = 0;
+    const sendOnce = async () => {
+      if (++sent === 1) await sendLater!({ type: 'user', contents: 'mention the refund' });
+    };
+    // Checks the answer of a step without tool calls, so after the last one.
+    const isAnswered = createScorer({ id: 'is-answered', description: 'Is it answered?' }).generateScore(async () => {
+      await sendOnce();
+      return 1;
+    });
+    const storage = new InMemoryStore();
+    const support = new Agent({
+      id: 'support',
+      name: 'support',
+      instructions: 'Help the customer.',
+      model: model as LanguageModelV2,
+      memory: new MockMemory({ storage }),
+      tools: {
+        myTool: createTool({
+          id: 'myTool',
+          description: 'Runs after the step that called it.',
+          inputSchema: z.object({ x: z.number() }),
+          execute: async () => {
+            await sendOnce();
+            return 'ok';
+          },
+        }),
+      },
+      outputProcessors: [
+        {
+          id: 'keeps-send-signal',
+          processOutputStep: async ({ messages, sendSignal }) => {
+            sendLater ??= sendSignal;
+            return messages;
+          },
+        },
+      ],
+      durable: { executionEngine: 'default' },
+    });
+    const mastra = new Mastra({ agents: { support }, storage, logger: false });
+    const agent = mastra.getAgent('support');
+    const memory = { thread: 'thread-1', resource: 'user-1' };
+    try {
+      const reply = where === 'beside a reply' ? await agent.stream('first question', { memory }) : undefined;
+      const replyDone = reply?.consumeStream();
+      if (reply) await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+
+      const summary = await agent.stream('Summarize', {
+        memory: { ...memory, options: { readOnly: true } },
+        maxSteps: 3,
+        ...(when === 'after its last step' ? { isTaskComplete: { scorers: [isAnswered] } } : {}),
+      });
+      await summary.consumeStream();
+
+      expect(sent).toBeGreaterThan(0);
+      expect(summaryPrompts).toHaveLength(2);
+      expect(summaryPrompts[1]!.split('mention the refund')).toHaveLength(2);
+      finishReply();
+      await replyDone;
+      expect(model.doStreamCalls).toHaveLength(reply ? 3 : 2);
+    } finally {
+      finishReply();
+      await mastra.shutdown({ drainTimeout: 0 });
     }
   });
 });

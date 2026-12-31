@@ -43,6 +43,8 @@ export type DataListVariant = 'default' | 'light';
 export type DataListRootProps = Omit<ScrollAreaProps, 'children' | 'orientation' | 'mask'> & {
   children: ReactNode;
   columns: string;
+  /** The list's `TablePagination`, which always sits 16px under the list. */
+  footer?: ReactNode;
   /** Grid width behavior; defaults to `content` (existing horizontal-scroll sizing). */
   fit?: DataListFit;
   /** Surface treatment; defaults to `default` (rows on a raised card panel). */
@@ -195,7 +197,17 @@ const dataListFitClasses: Record<DataListFit, string> = {
 
 const disabledReorder: DataListReorderContextValue = { reorderable: false, order: [], move: () => {} };
 
-export function DataListRoot({ reorderable, id, columns, columnKeys, ...props }: DataListRootProps) {
+export function DataListRoot({ footer, ...props }: DataListRootProps) {
+  if (!footer) return <DataListRows {...props} />;
+  return (
+    <div className="flex max-h-full min-h-0 min-w-0 flex-col gap-4 *:min-h-0 *:not-first:shrink-0">
+      <DataListRows {...props} />
+      {footer}
+    </div>
+  );
+}
+
+function DataListRows({ reorderable, id, columns, columnKeys, ...props }: Omit<DataListRootProps, 'footer'>) {
   const tracks = reorderable && id ? splitGridTracks(columns) : null;
   if (id && tracks && columnKeys && columnKeys.length === tracks.length) {
     return (

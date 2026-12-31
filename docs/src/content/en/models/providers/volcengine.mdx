@@ -7,7 +7,7 @@ description: "Browse Volcengine Ark model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/volcengine.svg" alt="Volcengine Ark logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Volcengine Ark
 
-Access 19 Volcengine Ark models through Mastra's model router. Authentication is handled automatically using the `ARK_API_KEY` environment variable.
+Access 24 Volcengine Ark models through Mastra's model router. Authentication is handled automatically using the `ARK_API_KEY` environment variable.
 
 Learn more in the [Volcengine Ark documentation](https://www.volcengine.com/docs/82379/1330310).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "volcengine/deepseek-v4-1-flash-260910"
+  model: "volcengine/coze-2-2-turbo-261215"
 });
 
 // Generate a response
@@ -46,14 +46,26 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "volcengine/coze-2-2-turbo-261215",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.44689,
+    "outputCost": 2.23446
+  },
+  {
     "model": "volcengine/deepseek-v4-1-flash-260910",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.14972,
     "outputCost": 0.59886
   },
@@ -64,10 +76,22 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.14972,
     "outputCost": 0.59886
+  },
+  {
+    "model": "volcengine/deepseek-v4-1-flash-261214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.14922,
+    "outputCost": 0.59686
   },
   {
     "model": "volcengine/deepseek-v4-1-flash-economy-261017",
@@ -76,10 +100,22 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.11977,
     "outputCost": 0.47909
+  },
+  {
+    "model": "volcengine/deepseek-v4-1-flash-economy-261214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.11937,
+    "outputCost": 0.47749
   },
   {
     "model": "volcengine/deepseek-v4-flash-ga-260731",
@@ -88,8 +124,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.4453,
     "outputCost": 1.3359
   },
@@ -100,8 +136,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 1.3359,
     "outputCost": 4.00771
   },
@@ -112,7 +148,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
+    "contextWindow": 262144,
     "maxOutput": 131072,
     "inputCost": 0.08906,
     "outputCost": 0.53436
@@ -124,7 +160,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
+    "contextWindow": 262144,
     "maxOutput": 131072,
     "inputCost": 0.02969,
     "outputCost": 0.29687
@@ -136,8 +172,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1024000,
-    "maxOutput": 256000,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
     "inputCost": 0.11977,
     "outputCost": 0.40423
   },
@@ -148,8 +184,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
     "inputCost": 0.8906,
     "outputCost": 4.45301
   },
@@ -160,8 +196,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1024000,
-    "maxOutput": 256000,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
     "inputCost": 0.8983,
     "outputCost": 4.49149
   },
@@ -172,10 +208,34 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
     "inputCost": 0.4453,
     "outputCost": 2.22651
+  },
+  {
+    "model": "volcengine/doubao-seed-2-2-turbo-261215",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.44765,
+    "outputCost": 2.23823
+  },
+  {
+    "model": "volcengine/doubao-seed-character-251128",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 0.11917,
+    "outputCost": 0.29793
   },
   {
     "model": "volcengine/doubao-seed-character-260628",
@@ -184,22 +244,22 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 128000,
-    "maxOutput": 32000,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
     "inputCost": 0.11875,
     "outputCost": 0.29687
   },
   {
     "model": "volcengine/doubao-seed-evolving",
     "imageInput": true,
-    "audioInput": false,
+    "audioInput": true,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1024000,
-    "maxOutput": 256000,
-    "inputCost": 0.8906,
-    "outputCost": 4.45301
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.44765,
+    "outputCost": 2.23823
   },
   {
     "model": "volcengine/doubao-seed-translation-250915",
@@ -220,7 +280,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
+    "contextWindow": 1048576,
     "maxOutput": 131072,
     "inputCost": 1.18747,
     "outputCost": 4.15615
@@ -232,7 +292,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
+    "contextWindow": 1048576,
     "maxOutput": 131072,
     "inputCost": 0.11875,
     "outputCost": 0.41563
@@ -244,7 +304,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
+    "contextWindow": 1048576,
     "maxOutput": 131072,
     "inputCost": 1.19808,
     "outputCost": 4.19328
@@ -279,7 +339,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://ark.cn-beijing.volces.com/api/v3",
-    id: "volcengine/deepseek-v4-1-flash-260910",
+    id: "volcengine/coze-2-2-turbo-261215",
     apiKey: process.env.ARK_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -301,7 +361,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "volcengine/kimi-k3-1-pro-261024"
-      : "volcengine/deepseek-v4-1-flash-260910";
+      : "volcengine/coze-2-2-turbo-261215";
   }
 });
 ```

@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { connectionString as defaultConnectionString } from '../../test-utils';
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 /**
  * Marking a sequence and moving one of its pages take page locks in one order: the parent page

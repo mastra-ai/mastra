@@ -1,6 +1,5 @@
 import type { SystemModelMessage } from '@internal/ai-sdk-v5';
 import xxhash from 'xxhash-wasm';
-import type { Processor } from '..';
 import { MessageList, isMastraSignalMessage } from '../../agent';
 import type { IMastraLogger } from '../../logger';
 import { parseMemoryRequestContext } from '../../memory';
@@ -10,6 +9,7 @@ import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector, VectorFilter } from '../../vector';
+import type { Processor } from '../index';
 import { globalEmbeddingCache } from './embedding-cache';
 import { assertEmbeddingDimension, isEmbeddingDimensionMismatchError } from './embedding-dimension';
 

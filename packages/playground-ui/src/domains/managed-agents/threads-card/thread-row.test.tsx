@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { forwardRef } from 'react';
 import type { AnchorHTMLAttributes } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +67,41 @@ describe('ThreadRow', () => {
     expect(screen.getByRole('img', { name: 'From Slack' })).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Scheduled run' })).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Shared by Abhi' })).toBeTruthy();
+  });
+
+  it('names every agent in the stack on hover', async () => {
+    render(
+      <TestLinkProvider>
+        <ul>
+          <ThreadRow
+            href="#a"
+            title="Deal desk"
+            updated="4m"
+            agents={[
+              { id: 'ada', name: 'Ada', avatar: '/ada.png' },
+              { id: 'dev', name: 'Dev' },
+              { id: 'dex', name: 'Dex' },
+            ]}
+          />
+        </ul>
+      </TestLinkProvider>,
+    );
+
+    await userEvent.hover(screen.getByRole('img', { name: 'Ada, Dev, Dex' }));
+
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Ada, Dev, Dex');
+  });
+
+  it('shows no agent marker when none of the agents is known', () => {
+    render(
+      <TestLinkProvider>
+        <ul>
+          <ThreadRow href="#a" title="Deal desk" updated="4m" agents={[]} />
+        </ul>
+      </TestLinkProvider>,
+    );
+
+    expect(screen.queryByRole('img')).toBeNull();
   });
 
   it('opens a thread through the app router instead of reloading the page', () => {

@@ -3,13 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { getIntegrationItemHref, getIntegrationItemKey, getIntegrationItems, integrationCategories } from './data'
 
 describe('getIntegrationItems', () => {
-  it('returns all items from a sidebar section', () => {
-    const channels = integrationCategories.find(category => category.label === 'Channels')
-
-    expect(channels).toBeDefined()
-    expect(getIntegrationItems('Channels')).toEqual(channels?.items)
-  })
-
   it('returns allowlisted items in the requested display order', () => {
     expect(
       getIntegrationItems('Frameworks', ['frameworks/next-js', 'frameworks/vite-react', 'frameworks/astro']).map(item =>

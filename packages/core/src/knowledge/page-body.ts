@@ -1,4 +1,5 @@
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /**
  * Default most estimated tokens one `knowledge_read` or `knowledge_list` result returns; the rest
@@ -179,11 +180,17 @@ export class KnowledgeBodyLines {
 
   #check(at: KnowledgeLinePosition) {
     if (!Number.isInteger(at.line) || at.line < 1 || at.line > this.count) {
-      throw new Error(`Line ${at.line} is outside the body, which has ${this.count} lines.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_INVALID',
+        `Line ${at.line} is outside the body, which has ${this.count} lines.`,
+      );
     }
     const length = this.lineEnd(at.line) - this.starts[at.line - 1]!;
     if (at.col !== undefined && (!Number.isInteger(at.col) || at.col < 0 || at.col > length)) {
-      throw new Error(`Column ${at.col} is outside line ${at.line}, which has ${length} characters.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_INVALID',
+        `Column ${at.col} is outside line ${at.line}, which has ${length} characters.`,
+      );
     }
   }
 }

@@ -21,7 +21,7 @@ export const slackAgent = new Agent({
   name: 'Slack agent',
   instructions:
     'You help people read conversations, send and schedule messages, and manage channels in Slack.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['slack'] }),
 })
 ```

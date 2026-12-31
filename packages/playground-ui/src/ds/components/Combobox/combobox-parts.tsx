@@ -42,7 +42,7 @@ function ComboboxRoot<Value, Multiple extends boolean | undefined = false>(
 const fieldClass = (size: TextButtonSize = 'md') =>
   cn(
     comboboxTriggerClass({ variant: 'default', size }),
-    'cursor-text gap-2 focus-within:[--surface-rim:var(--field-rim-focus)]',
+    'w-full max-w-none cursor-text gap-2 focus-within:[--surface-rim:var(--field-rim-focus)]',
     // Disabled like other form elements (muted text, not-allowed cursor), keyed off the input.
     'has-[input:disabled]:cursor-not-allowed has-[input:disabled]:bg-field-disabled has-[input:disabled]:[&_*]:cursor-not-allowed has-[input:disabled]:[&_*]:text-muted-foreground',
     // The input inside carries `aria-invalid`; the field shows it like other invalid fields.

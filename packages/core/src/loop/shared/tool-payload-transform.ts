@@ -92,7 +92,7 @@ export async function applyToolPayloadTransformToChunk<
   chunk = withToolTitle(chunk, tool as CoreTool | undefined);
 
   const phase = CHUNK_TYPE_PHASE[chunk.type];
-  if (!phase) {
+  if (!phase && chunk.type !== 'tool-call-delta') {
     return chunk;
   }
 
@@ -102,6 +102,22 @@ export async function applyToolPayloadTransformToChunk<
   }
 
   const source = { policy, toolTransform: toolTransform as any };
+
+  // Matches the regular loop: streamed input deltas get only the input-delta transform.
+  if (!phase) {
+    const deltaTransform = await transformToolPayloadForTargets(
+      {
+        phase: 'input-delta',
+        toolName,
+        toolCallId,
+        inputTextDelta: (payload as { argsTextDelta?: string }).argsTextDelta,
+        providerMetadata: (payload as { providerMetadata?: Record<string, unknown> }).providerMetadata,
+      },
+      source,
+      logger,
+    );
+    return withToolPayloadTransformMetadata(chunk as any, deltaTransform) as TChunk;
+  }
   const input = transformInput && 'args' in transformInput ? transformInput.args : (payload as any).args;
   const providerMetadata =
     transformInput && 'providerMetadata' in transformInput

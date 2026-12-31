@@ -32,6 +32,8 @@ export function rollbackRestore(previous: Document, written: Document): { $set: 
 
 export const LEASE_MS = 300_000;
 export const CREATE_TIMEOUT_MS = 60_000;
+/** How long deleteIndex waits for a collection's dropped search indexes to go before dropping the collection. */
+export const DROP_WAIT_MS = 60_000;
 /** ObjectId timestamps are second-truncated; an id is foreign by timestamp only when MORE than this before creatingAt. */
 export const ID_TIMESTAMP_MARGIN_MS = 30_000;
 export const RECONCILE_BATCH = 20;
@@ -47,6 +49,11 @@ export type Verdict =
   | { kind: 'not-created' }
   | { kind: 'pending' }
   | { kind: 'uncertain'; candidateId: string };
+
+/** Whether the server refused a command for lack of privileges. Shared Atlas clusters answer with a generic code. */
+export function isNotPermitted(err: any): boolean {
+  return err?.code === 13 || (err?.code === 8000 && /user is not allowed to do action/.test(err.message));
+}
 
 /** A listing row that is present and not on its way out. */
 export function isLiveRow(row: SearchIndexRow | undefined): boolean {

@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storageVersion => {
   describe.each(['sleep', 'sleepUntil'] as const)('%s', timer => {

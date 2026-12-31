@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import { PineconeVector } from './';
+import { PineconeVector } from './index';
 
 // Runs against pinecone-local (ghcr.io/pinecone-io/pinecone-local), which applies metadata filters like Pinecone does.
 // Start it with PINECONE_LOCAL_URL=http://localhost:5080; skipped otherwise.

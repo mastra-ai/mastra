@@ -1,6 +1,9 @@
 import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
+import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import type { WorkspaceRead } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 
 import type { WorkspaceChanges } from '@internal/factory-contract';
@@ -10,57 +13,92 @@ import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/cen
 
 interface RecreateSandboxActionProps {
   target: RecreateSandboxTarget;
-  changes?: WorkspaceChanges;
-  changesLoading: boolean;
-  changesError?: Error;
+  /** The sandbox can reboot in place. Without it the dialog only recreates. */
+  canRestart: boolean;
+  changes: WorkspaceRead<WorkspaceChanges>;
 }
 
-function changesWarning({ changes, changesLoading, changesError }: Omit<RecreateSandboxActionProps, 'target'>) {
-  if (changesLoading) return 'Checking for uncommitted changes…';
+function changesWarning(changes: WorkspaceRead<WorkspaceChanges>) {
+  if (changes.status === 'pending') return 'Checking for uncommitted changes…';
   // A stuck sandbox often can't report its changes, so assume they exist.
-  if (changesError || !changes?.available) return "Uncommitted changes couldn't be checked and will be lost.";
-  const count = changes.changes.length;
+  if (changes.status !== 'ready' || !changes.value.available) {
+    return "Uncommitted changes couldn't be checked and will be lost.";
+  }
+  const count = changes.value.changes.length;
   if (count === 0) return undefined;
   return `${count} uncommitted ${count === 1 ? 'change' : 'changes'} will be lost.`;
 }
 
-export function RecreateSandboxAction({ target, ...changesState }: RecreateSandboxActionProps) {
+export function RecreateSandboxAction({ target, canRestart, changes }: RecreateSandboxActionProps) {
   const [open, setOpen] = useState(false);
-  const recreate = useRecreateSessionSandbox(target, { onSuccess: () => setOpen(false) });
-  const warning = changesWarning(changesState);
+  const [recreateChecked, setRecreateChecked] = useState(false);
+  const recreate = !canRestart || recreateChecked;
+  const mutation = useRecreateSessionSandbox(target, { onSuccess: () => setOpen(false) });
+  const warning = changesWarning(changes);
+  const verb = canRestart ? 'Restart' : 'Recreate';
 
   const setDialogOpen = (next: boolean) => {
-    if (recreate.isPending) return;
-    if (next) recreate.reset();
+    if (mutation.isPending) return;
+    if (next) {
+      mutation.reset();
+      setRecreateChecked(false);
+    }
     setOpen(next);
   };
 
   return (
     <>
-      <Button size="icon-sm" variant="ghost" tooltip="Recreate sandbox" onClick={() => setDialogOpen(true)}>
+      <Button size="icon-sm" variant="ghost" tooltip={`${verb} sandbox`} onClick={() => setDialogOpen(true)}>
         <IconArrowRotateCounterClockwise />
       </Button>
       <AlertDialog open={open} onOpenChange={setDialogOpen}>
         <AlertDialog.Content>
           <AlertDialog.Header>
-            <AlertDialog.Title>Recreate sandbox?</AlertDialog.Title>
+            <AlertDialog.Title>{verb} sandbox?</AlertDialog.Title>
             <AlertDialog.Description>
-              This destroys the current sandbox. The next message boots a fresh one from the template.
+              {canRestart
+                ? 'This reboots the sandbox. Files are kept, including uncommitted changes. Running processes, like dev servers, stop.'
+                : 'This deletes the sandbox and every file in it. The next message starts a fresh one from the template.'}
             </AlertDialog.Description>
           </AlertDialog.Header>
-          <AlertDialog.Body className="flex flex-col gap-1">
-            {warning ? <Txt variant="body-sm">{warning}</Txt> : null}
+          <AlertDialog.Body className="flex flex-col gap-2">
+            {canRestart ? (
+              <Field orientation="horizontal">
+                <Checkbox
+                  checked={recreateChecked}
+                  disabled={mutation.isPending}
+                  onCheckedChange={value => setRecreateChecked(value === true)}
+                />
+                <FieldLabel size="smaller">Destroy and recreate it instead</FieldLabel>
+              </Field>
+            ) : null}
+            {recreate ? (
+              <div className="flex flex-col gap-1">
+                {canRestart ? (
+                  <Txt variant="body-sm">
+                    This deletes the sandbox and every file in it. The next message starts a fresh one from the
+                    template.
+                  </Txt>
+                ) : null}
+                {warning ? <Txt variant="body-sm">{warning}</Txt> : null}
+              </div>
+            ) : null}
             <Txt variant="body-sm">A running agent will be stopped.</Txt>
-            {recreate.error ? (
+            {mutation.error ? (
               <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
-                {recreate.error.message}
+                {mutation.error.message}
               </Txt>
             ) : null}
           </AlertDialog.Body>
           <AlertDialog.Footer>
-            <AlertDialog.Cancel disabled={recreate.isPending}>Cancel</AlertDialog.Cancel>
-            <Button variant="destructive" size="md" onClick={() => recreate.mutate()} loading={recreate.isPending}>
-              Recreate
+            <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
+            <Button
+              variant={recreate ? 'destructive' : 'default'}
+              size="md"
+              onClick={() => mutation.mutate({ recreate })}
+              loading={mutation.isPending}
+            >
+              {recreate ? 'Recreate' : 'Restart'}
             </Button>
           </AlertDialog.Footer>
         </AlertDialog.Content>

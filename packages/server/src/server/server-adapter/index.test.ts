@@ -1207,15 +1207,17 @@ describe('Knowledge route FGA metadata', () => {
     expect(result).toMatchObject({ status: 403 });
   });
 
-  it('checks the link-count and page-link routes against the knowledge key and refuses a denied caller with 403', async () => {
+  it('checks the link-count, page-link and item-link routes against the knowledge key and refuses a denied caller with 403', async () => {
     const { checkRouteFGA } = await import('./index');
     const linkRoutes = KNOWLEDGE_ROUTES.filter(
       route =>
         route.path === '/knowledge/:knowledgeKey/link-counts' ||
-        route.path === '/knowledge/:knowledgeKey/pages/:pageId/links',
+        route.path === '/knowledge/:knowledgeKey/pages/:pageId/links' ||
+        route.path === '/knowledge/:knowledgeKey/pages/:pageId/item-links',
     );
     expect(linkRoutes.map(route => route.path).sort()).toEqual([
       '/knowledge/:knowledgeKey/link-counts',
+      '/knowledge/:knowledgeKey/pages/:pageId/item-links',
       '/knowledge/:knowledgeKey/pages/:pageId/links',
     ]);
 

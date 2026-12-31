@@ -17,6 +17,8 @@ import {
   knowledgeEventsResponseSchema,
   knowledgeGraphQuerySchema,
   knowledgeGraphResponseSchema,
+  knowledgeItemLinksQuerySchema,
+  knowledgeItemLinksResponseSchema,
   knowledgePagePathParams,
   knowledgePageQuerySchema,
   knowledgePageResponseSchema,
@@ -83,6 +85,10 @@ async function callerReadScope(
     // A principal that matches no declared scope type: the app's mapping disagrees with its declarations.
     if (error instanceof Error && error.name === 'KnowledgeDeclarationError') {
       throw new HTTPException(500, { message: error.message, cause: error });
+    }
+    // The caller holds scopes that must stay apart (two clients, two users of one agent): refuse the request.
+    if (error instanceof Error && error.name === 'KnowledgeExclusiveScopeError') {
+      throw new HTTPException(403, { message: error.message, cause: error });
     }
     throw error;
   }
@@ -165,6 +171,23 @@ async function graphGrants(
   return grants.map(grant => {
     const principalLabel = instance.scopeLabel?.(grant.principal);
     return principalLabel ? { ...grant, principalLabel } : grant;
+  });
+}
+
+/** The declared `none` rules between the graph's scopes. A core without them sends none. */
+async function graphDenials(
+  instance: Knowledge,
+  store: KnowledgeStorage,
+  pages: readonly coreKnowledge.KnowledgePage[],
+  read: KnowledgeReadScope,
+): Promise<Array<coreKnowledge.KnowledgeGraphScopeDenial & { principalLabel?: string }> | undefined> {
+  const readDenials = (coreKnowledge as Partial<typeof coreKnowledge>).readKnowledgeScopeDenials;
+  const scopeDenials = (instance as Partial<Knowledge>).scopeDenials?.bind(instance);
+  if (!readDenials || !scopeDenials) return undefined;
+  const denials = await readDenials(store, { pages, read, denialsFor: scopeDenials });
+  return denials.map(denial => {
+    const principalLabel = instance.scopeLabel?.(denial.principal);
+    return principalLabel ? { ...denial, principalLabel } : denial;
   });
 }
 
@@ -300,7 +323,7 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   responseSchema: knowledgePageResponseSchema,
   summary: 'Get a Knowledge page',
   description:
-    'Returns one page with its ancestors, a page of its notes, its pin, the pages its notes reference and notes elsewhere that mention it; 404 when it does not exist',
+    'Returns one page with its optional schema, type and properties, its ancestors, a page of its notes, its pin, the pages its notes reference and notes elsewhere that mention it; 404 when it does not exist',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, pageId, noteCursor, noteLimit }) => {
@@ -319,7 +342,7 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
       return {
         ...view,
         ...(sequence ? { sequence } : {}),
-        page: label(view.page),
+        page: { ...label(view.page) },
         ancestors: view.ancestors.map(label),
         related: view.related.map(label),
       };
@@ -398,7 +421,7 @@ export const GET_KNOWLEDGE_GRAPH_ROUTE = createRoute({
   responseSchema: knowledgeGraphResponseSchema,
   summary: 'Get a bounded Knowledge page graph',
   description:
-    'Returns pages under rootId (or every root scope) breadth-first with parent and mention edges, bounded; truncated is true when a limit stopped it. grants lists the declared access grants onto the scopes shown, from principal scopes the caller can read. 404 when rootId does not exist.',
+    'Returns pages under rootId (or every root scope) breadth-first with parent and mention edges, bounded; truncated is true when a limit stopped it. grants lists the declared access grants onto the scopes shown, from principal scopes the caller can read; denials lists the declared none rules the same way. 404 when rootId does not exist.',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, rootId, maxPages }) => {
@@ -411,10 +434,12 @@ export const GET_KNOWLEDGE_GRAPH_ROUTE = createRoute({
       });
       if (!graph) throw new HTTPException(404, { message: 'Knowledge page not found' });
       const grants = await graphGrants(instance, store, graph.pages, read);
+      const denials = await graphDenials(instance, store, graph.pages, read);
       return {
         ...graph,
         pages: graph.pages.map(page => withDisplayLabel(instance, page)),
         ...(grants ? { grants } : {}),
+        ...(denials?.length ? { denials } : {}),
       };
     } catch (error) {
       return handleError(error, 'Error reading Knowledge graph');
@@ -493,6 +518,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
     type,
     untyped,
     includeDeleted,
+    itemId,
     q,
     cursor,
     limit,
@@ -504,6 +530,11 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
       const page = await store.getPage({ id: pageId, read });
       const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
       if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      if (itemId) {
+        const item = await sequences.getItem({ sequenceId: page.id, id: itemId, read });
+        if (!item || item.deletedAt) throw new HTTPException(404, { message: 'Knowledge item not found' });
+        return { items: await readableStamps(store, [item], read), nextCursor: null };
+      }
       if (sequence.orderBy === 'position' && (since || until)) {
         throw new HTTPException(400, { message: 'A position sequence has no date range; leave out since and until.' });
       }
@@ -536,6 +567,61 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
       return { items: await readableStamps(store, result.items, read), nextCursor: result.nextCursor };
     } catch (error) {
       return handleError(error, 'Error reading Knowledge sequence');
+    }
+  },
+});
+
+/** At most this many other-end items get a title in one item-links read, so the read stays bounded. */
+const MAX_ITEM_LINK_END_TITLES = 40;
+
+export const GET_KNOWLEDGE_ITEM_LINKS_ROUTE = createRoute({
+  method: 'GET',
+  path: '/knowledge/:knowledgeKey/pages/:pageId/item-links',
+  responseType: 'json',
+  pathParamSchema: knowledgePagePathParams,
+  queryParamSchema: knowledgeItemLinksQuerySchema,
+  responseSchema: knowledgeItemLinksResponseSchema,
+  summary: "Read the links in and out of a timeline's items",
+  description:
+    "Returns, for up to 20 items on one timeline page, the [[page@item]] and [[page]] links into and out of each item, the limit split between the items per direction with at least 1 each, with more set when an item has more (this route has no cursor). A link counts only while the caller can read both ends, item stamps included; an item the caller can't see is left out. pages are the readable pages at the other ends; endItems give the title and type of up to 40 items at the other ends. 404 when the page is not a timeline the caller can read; 501 when the store has no link index.",
+  tags: ['Knowledge'],
+  requiresAuth: true,
+  handler: async ({ mastra, requestContext, knowledgeKey, pageId, itemId, limit }) => {
+    try {
+      const { instance, store, read } = await resolveStore(mastra, requestContext, knowledgeKey);
+      const readItemLinks = (coreKnowledge as Partial<typeof coreKnowledge>).readKnowledgeItemLinks;
+      const sequences = store.sequences;
+      if (!readItemLinks || !sequences) {
+        throw new HTTPException(501, { message: 'This Knowledge store has no item link index.' });
+      }
+      const page = await store.getPage({ id: pageId, read });
+      const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
+      if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      const links = await readItemLinks(store, { pageId: page.id, itemIds: itemId, read, limit });
+      if (!links) throw new HTTPException(501, { message: 'This Knowledge store has no item link index.' });
+      const asked = new Set(itemId);
+      const endKeys = new Map<string, { pageId: string; itemId: string }>();
+      for (const item of links.items) {
+        for (const end of [...item.in.edges.map(edge => edge.from), ...item.out.edges.map(edge => edge.to)]) {
+          if (!end.itemId || (end.pageId === page.id && asked.has(end.itemId))) continue;
+          endKeys.set(`${end.pageId}\u0000${end.itemId}`, { pageId: end.pageId, itemId: end.itemId });
+        }
+      }
+      const endItems = (
+        await Promise.all(
+          [...endKeys.values()].slice(0, MAX_ITEM_LINK_END_TITLES).map(async end => {
+            const item = await sequences.getItem({ sequenceId: end.pageId, id: end.itemId, read });
+            return item && !item.deletedAt ? { ...end, title: item.title, type: item.type } : null;
+          }),
+        )
+      ).filter(end => end !== null);
+      return {
+        items: links.items,
+        pages: links.pages.map(other => ({ ...withDisplayLabel(instance, other) })),
+        endItems,
+      };
+    } catch (error) {
+      return handleError(error, 'Error reading Knowledge item links');
     }
   },
 });

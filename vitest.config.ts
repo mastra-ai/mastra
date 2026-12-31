@@ -37,6 +37,7 @@ const PROJECT_GLOBS = [
   'workspaces/*/vitest.config.ts',
   'agent-sdks/*/vitest.config.ts',
   'mastracode/*/vitest.config.ts',
+  'docs/vitest.config.ts',
 ];
 
 /**

@@ -12,7 +12,7 @@ export class CheckpointError extends Error {
   }
 }
 
-/** Used when the tool runs without a Mastra instance and no `cache` was passed. */
+/** Used when the tool runs without a Mastra instance and no `checkpoints.cache` was passed. */
 let localCache: MastraServerCache | undefined;
 
 /** The cache checkpoints live in: the explicit one, the Mastra instance's server cache, or a local one. */
@@ -92,8 +92,10 @@ export function createCheckpointStore({
   key: string;
   ttls: CheckpointTtls;
   /**
-   * Written with every checkpoint; see {@link LoadedCheckpoint.invocation}. When not known, the
-   * one of the checkpoint loaded last is kept.
+   * Written with every checkpoint; see {@link LoadedCheckpoint.invocation}. A loaded checkpoint's is
+   * kept when it is higher or this one isn't known: a run that reads only part of the conversation
+   * counts fewer invocations, and saving that count would make the full conversation's later read
+   * discard the checkpoint as stale and rerun finished calls.
    */
   invocation?: number;
 }) {
@@ -113,7 +115,9 @@ export function createCheckpointStore({
       ) {
         throw new CheckpointError(`Code Mode checkpoint ${key} is malformed; refusing to resume from it.`);
       }
-      if (invocation === undefined && typeof record.invocation === 'number') invocation = record.invocation;
+      if (typeof record.invocation === 'number' && (invocation === undefined || record.invocation > invocation)) {
+        invocation = record.invocation;
+      }
       return {
         phase: record.phase as CheckpointPhase,
         bytes: new Uint8Array(Buffer.from(record.state, 'base64')),

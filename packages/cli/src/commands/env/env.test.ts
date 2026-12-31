@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { API_TOKEN_REJECTED_MESSAGE } from '../auth/client.js';
 import { isActiveDeployStatus, latestDeployByEnvironment } from './env.js';
 import type { EnvironmentDeploy } from './platform-api.js';
-import { deleteEnvironment, restartEnvironment, restoreEnvironment } from './platform-api.js';
+import { deleteEnvironment, fetchEnvironmentList, restartEnvironment, restoreEnvironment } from './platform-api.js';
 
 function deploy(overrides: Partial<EnvironmentDeploy>): EnvironmentDeploy {
   return {
@@ -125,6 +126,39 @@ describe('restartEnvironment', () => {
     await expect(restartEnvironment('tok', 'org-1', 'proj-1', 'env-1')).rejects.toThrow(
       'Session expired. Run: mastra auth login',
     );
+  });
+});
+
+describe('fetchEnvironmentList 401', () => {
+  const mockFetch = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', mockFetch);
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', 'http://localhost:9999');
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('reports a rejected MASTRA_API_TOKEN when that token was sent', async () => {
+    const error = await fetchEnvironmentList('sk_env_token', 'org-1', 'proj-1').catch(e => e as Error);
+
+    expect(mockFetch.mock.calls[0]![1].headers.Authorization).toBe('Bearer sk_env_token');
+    expect(error.message).toBe(API_TOKEN_REJECTED_MESSAGE);
+    expect(error.message).not.toContain('sk_env_token');
+    expect(error.message).not.toContain('mastra auth login');
+  });
+
+  it('keeps the session message when a different token was sent', async () => {
+    await expect(fetchEnvironmentList('session-token', 'org-1', 'proj-1')).rejects.toThrow(
+      'Session expired. Run: mastra auth login',
+    );
+    expect(mockFetch.mock.calls[0]![1].headers.Authorization).toBe('Bearer session-token');
   });
 });
 

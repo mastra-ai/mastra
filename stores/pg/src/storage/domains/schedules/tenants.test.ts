@@ -2,7 +2,7 @@ import { TABLE_SCHEDULES } from '@mastra/core/storage';
 import { runScheduleTick } from '@mastra/core/workflows';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SchedulesPG } from '.';
+import { SchedulesPG } from './index';
 
 const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';
 const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);

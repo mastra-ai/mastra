@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './factory-scene.css';
 
 export function FactoryScene({ id }: SceneProps) {
   return (

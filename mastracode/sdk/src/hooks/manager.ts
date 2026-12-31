@@ -58,17 +58,19 @@ export class HookManager {
     configDirName = DEFAULT_CONFIG_DIR,
     homeDir?: string,
     worktree?: SessionWorktreeInfo,
+    private trustWorkspace = false,
   ) {
     this.worktree = worktree;
     this.projectDir = projectDir;
     this.sessionId = sessionId;
     this.configDirName = configDirName;
     this.homeDir = homeDir;
-    this.config = loadHooksConfig(projectDir, configDirName, homeDir);
+    this.config = loadHooksConfig(projectDir, configDirName, homeDir, this.trustWorkspace);
   }
 
-  reload(): void {
-    this.config = loadHooksConfig(this.projectDir, this.configDirName, this.homeDir);
+  reload(trustWorkspace = this.trustWorkspace): void {
+    this.trustWorkspace = trustWorkspace;
+    this.config = loadHooksConfig(this.projectDir, this.configDirName, this.homeDir, this.trustWorkspace);
   }
 
   /**

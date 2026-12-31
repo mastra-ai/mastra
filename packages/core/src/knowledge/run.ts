@@ -5,7 +5,12 @@ import type {
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
-import { canonicalKnowledgeName, knowledgeScopeReadable, parseKnowledgePageRef } from '../storage/domains/knowledge';
+import {
+  canonicalKnowledgeName,
+  knowledgeItemTypeHidden,
+  knowledgeScopeReadable,
+  parseKnowledgePageRef,
+} from '../storage/domains/knowledge';
 import { knowledgeRoleOn } from './access';
 import { mintKnowledgeAgentScopes } from './agent-scopes';
 import {
@@ -17,6 +22,7 @@ import {
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
@@ -25,10 +31,16 @@ export type KnowledgeRunContext = {
 };
 
 /** A page reference the run can't resolve; identical for missing and unreadable pages. */
-export class KnowledgeNotFoundError extends Error {
+export class KnowledgeNotFoundError extends KnowledgeToolInputError {
+  // Read-enabled tools append a recovery hint before rethrowing this same error.
+  declare message: string;
+
   constructor(ref: string, closeMatches: string[] = []) {
     super(
-      `Knowledge page "${ref}" not found.${closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''}`,
+      'KNOWLEDGE_PAGE_NOT_FOUND',
+      `Knowledge page "${ref}" not found or not readable. ` +
+        'Check the reference and your held scopes and access.' +
+        (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
     );
     this.name = 'KnowledgeNotFoundError';
   }
@@ -129,13 +141,49 @@ export class KnowledgeRun {
   }
 
   /**
+   * The run's role on items of `type` in a sequence whose home scope is `home`: by the type's
+   * `itemTypeAccess` rules where the scope lists it (`listed`), else the scope's own role. Null wherever
+   * the run's read filter hides the type, so writes never go where reads can't.
+   */
+  async itemRole(
+    home: KnowledgePage,
+    type: string | null | undefined,
+  ): Promise<{ listed: boolean; role: KnowledgeRole | null }> {
+    if (type && home.address) {
+      if (knowledgeItemTypeHidden(home, type, this.read)) return { listed: true, role: null };
+      const role = await this.runtime.itemTypeRoleOn(this.principals, home, type);
+      if (role !== undefined) return { listed: true, role };
+    }
+    return { listed: false, role: await this.roleOn(home) };
+  }
+
+  /**
+   * Throws unless the run may write an item of `type` in a sequence whose home scope is `home`:
+   * contributor on the scope, or on the type where `itemTypeAccess` lists it. Never names a role on a type
+   * the run can't read. `verb` starts the refusal, e.g. "Appending".
+   */
+  async requireItemWrite(home: KnowledgePage, type: string | null | undefined, verb: string): Promise<void> {
+    const { listed, role } = await this.itemRole(home, type);
+    if (!listed) return this.require(home, 'contributor', `${verb} an item`);
+    if (knowledgeRoleAtLeast(role, 'contributor')) return;
+    if (!role) throw new Error(`${verb} a "${type}" item isn't allowed in "${home.address}" for this run.`);
+    throw new Error(
+      `${verb} a "${type}" item needs contributor on "${type}" items in "${home.address}"; this run has ${role} there.`,
+    );
+  }
+
+  /**
    * A scope a write names (create home, move destination, note stamp). Unmaterialized scopes are
    * created only when the run's rules already give it at least `min` there, so a model can't spawn
    * scope pages it couldn't write to.
    */
   async targetScope(address: string, min: KnowledgeRole, action: string): Promise<KnowledgePage> {
     const match = this.runtime.compiled.match(address);
-    if (!match) throw new Error(`Knowledge scope "${address}" does not match a declared scope type.`);
+    if (!match)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+      );
     let [scope] = await this.storage.getScopesByAddress([address]);
     if (!scope) {
       const role = knowledgeRoleOn(this.runtime.compiled, this.principals, { address });
@@ -159,6 +207,23 @@ export class KnowledgeRun {
     if (!this.writes || !this.principals.includes(address) || !this.runtime.defersOnWrite(address)) return false;
     if ((await this.storage.getScopesByAddress([address])).length) return false;
     return knowledgeRoleAtLeast(knowledgeRoleOn(this.runtime.compiled, this.principals, { address }), min);
+  }
+
+  /**
+   * The scope addresses `ref` points into by its spelling, as {@link page} reads it: the scope of a
+   * `<scope>#<key>` path, a scope address, or held deferred addresses whose canonical name matches. A caller
+   * can check a scope against them before a write lookup creates any of them.
+   */
+  addressesOf(ref: string): string[] {
+    if (ref.indexOf('#') > 0) {
+      const parsed = parseKnowledgePageRef(ref);
+      return parsed ? [parsed.scope] : [];
+    }
+    if (this.runtime.compiled.match(ref)) return [ref];
+    const name = canonicalKnowledgeName(ref);
+    return this.principals.filter(
+      address => canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+    );
   }
 
   /**

@@ -1,4 +1,10 @@
-import { DURABLE_STOP_WHEN_ERROR_ID, emitErrorEvent, getRunRegistryEntry } from '@mastra/core/agent/durable';
+import {
+  DURABLE_STOP_WHEN_ERROR_ID,
+  emitErrorEvent,
+  fireDurableErrorHooks,
+  getRunRegistryEntry,
+  restoreRequestContext,
+} from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { PubSub } from '@mastra/core/events';
@@ -358,6 +364,10 @@ export class InngestWorkflow<
 
     // Return a new Run instance with object parameters
     const existingInMemoryRun = this.runs.get(runIdToUse);
+    // A cached run takes the resourceId passed here, as a new one does.
+    if (existingInMemoryRun && options?.resourceId !== undefined) {
+      (existingInMemoryRun as { resourceId?: string }).resourceId = options.resourceId;
+    }
     const newRun = new InngestRun<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext>(
       {
         workflowId: this.id,
@@ -580,7 +590,23 @@ export class InngestWorkflow<
 
           initialState ??= snapshot?.value;
           if (resume.stepResults === undefined && snapshot?.context !== undefined) {
-            resume = { ...resume, stepResults: snapshot.context };
+            const stepResults = { ...snapshot.context };
+            const resumedId = resume.steps?.[0];
+            const resumesForeach = this.executionGraph.steps.some(
+              entry =>
+                entry.type === 'foreach' &&
+                (entry.step.type === 'step' ? entry.step.step.id : entry.step.id) === resumedId,
+            );
+            if (resumesForeach) {
+              // Each item's start write replaces the foreach's stored record, so a later replay would
+              // lose the finished items. Only this record is memoized: the whole snapshot can exceed
+              // Inngest's step output limit.
+              stepResults[resumedId] = await step.run(
+                `workflow.${this.id}.resume-foreach.${resumedId}`,
+                async () => snapshot.context[resumedId],
+              );
+            }
+            resume = { ...resume, stepResults };
           }
         }
 
@@ -606,8 +632,12 @@ export class InngestWorkflow<
 
         // Create the workflow root span durably - exports SPAN_STARTED immediately on first execution
         // On replay, returns memoized ExportedSpan data without re-creating the span
-        const workflowSpanData = await step.run(`workflow.${this.id}.span.start`, async () => {
-          if (!mastra?.observability?.getSelectedInstance({ requestContext })) return undefined;
+        // The result also marks the function run as giving each foreach item its own operation ids.
+        // This step runs before any foreach and is memoized, so a run that started before the marker
+        // existed never gets it and keeps the ids its finished items are stored under.
+        const runStart = await step.run(`workflow.${this.id}.span.start`, async () => {
+          const marker = { indexForeachOperations: true };
+          if (!mastra?.observability?.getSelectedInstance({ requestContext })) return marker;
 
           // A resume continues the suspended run's trace: same sampling decision, nested under its span.
           const suspendedTracingContext = resume
@@ -642,8 +672,10 @@ export class InngestWorkflow<
             mastra,
           });
 
-          return span?.snapshot?.() ?? span?.exportSpan();
+          return { ...(span?.snapshot?.() ?? span?.exportSpan()), ...marker };
         });
+        const { indexForeachOperations = false, ...spanData } = runStart ?? {};
+        const workflowSpanData = 'id' in spanData ? spanData : undefined;
 
         const engine = new InngestExecutionEngine(
           this.#mastra,
@@ -653,6 +685,7 @@ export class InngestWorkflow<
           parentStream,
           inngestRunId,
           workflowSpanData,
+          indexForeachOperations,
         );
 
         let result: WorkflowResult<TState, TInput, TOutput, TSteps>;
@@ -739,6 +772,30 @@ export class InngestWorkflow<
             );
             if (result.status === 'failed' && durableAgentInput) {
               const { error, delivery } = durableAgentWorkflowError(result.error);
+              // Before the ERROR event reports the failure to the caller, as on the regular loop.
+              // An iteration's nested workflow carries the agent input too; its failure fails the
+              // run's own workflow, which reports it.
+              if (!parentStream) {
+                await fireDurableErrorHooks(
+                  {
+                    mastra,
+                    agentId: durableAgentInput.agentId,
+                    runId: durableAgentInput.runId,
+                    threadId: durableAgentInput.state?.threadId,
+                    resourceId: durableAgentInput.state?.resourceId,
+                    requestContext: restoreRequestContext(
+                      durableAgentInput.requestContextEntries,
+                      requestContext,
+                      undefined,
+                      durableAgentInput.state?.scopeGrant,
+                    ),
+                  },
+                  { agentVersionId: durableAgentInput.agentVersionId, logger: this.logger },
+                  error,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.failedStepUsage,
+                );
+              }
               try {
                 await emitErrorEvent(pubsub, durableAgentInput.runId, error, undefined, delivery);
               } catch (e) {

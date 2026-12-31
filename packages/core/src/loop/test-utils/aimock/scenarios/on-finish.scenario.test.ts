@@ -1,4 +1,5 @@
 import { stepCountIs } from '@internal/ai-sdk-v5';
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../../events/event-emitter';
@@ -128,6 +129,66 @@ describeForAllEngines(
       expect(resultSteps![0].toolResults).toEqual([]);
       expect(finish!.toolCalls).toEqual([]);
       expect(resultSteps![0].toolCalls).toEqual([]);
+    });
+
+    // Durable engines build their onFinish payload in the durable stream adapter, not MastraModelOutput.
+    it.skipIf(isDurableEngineVariant(engine))('onFinish receives the sources and files the model emitted', async () => {
+      let finish: MastraOnFinishCallbackArgs | undefined;
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: new ReadableStream({
+            start(controller) {
+              for (const part of [
+                { type: 'stream-start', warnings: [] },
+                { type: 'source', sourceType: 'url', id: 'src-1', url: 'https://example.com/a', title: 'Source A' },
+                { type: 'file', mediaType: 'text/plain', data: 'SGVsbG8=' },
+                { type: 'text-start', id: 'text' },
+                { type: 'text-delta', id: 'text', delta: 'Cited answer.' },
+                { type: 'text-end', id: 'text' },
+                {
+                  type: 'finish',
+                  finishReason: 'stop',
+                  usage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 },
+                },
+              ]) {
+                controller.enqueue(part);
+              }
+              controller.close();
+            },
+          }),
+        }),
+      });
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Answer with a citation.',
+        stopWhen: stepCountIs(1),
+        model: () => model,
+        onFinish: (result: MastraOnFinishCallbackArgs) => {
+          finish = result;
+        },
+        fixtures: () => {},
+      });
+
+      expect(finish?.text).toBe('Cited answer.');
+      expect(finish!.sources).toEqual([
+        expect.objectContaining({
+          type: 'source',
+          payload: expect.objectContaining({
+            id: 'src-1',
+            sourceType: 'url',
+            url: 'https://example.com/a',
+            title: 'Source A',
+          }),
+        }),
+      ]);
+      expect(finish!.files).toEqual([
+        expect.objectContaining({
+          type: 'file',
+          payload: expect.objectContaining({ data: 'SGVsbG8=', mimeType: 'text/plain' }),
+        }),
+      ]);
     });
 
     // The public callback must expose tool-result chunks on every engine (#27428).

@@ -32,7 +32,9 @@ class BuildingSandbox extends FactorySandbox<Settings> {
   readonly gets: string[] = [];
   readonly builds: FactorySandboxBuilds<Settings> = {
     start: async () => ({ buildId: 'build-1', status: 'building', templateId: 'tpl-1' }),
-    get: async (_ctx, _settings, buildId) => {
+    get: async (_ctx, _settings, buildId, options) => {
+      // A log read (for repository results) doesn't count as a status poll.
+      if (options?.logsOffset !== undefined) return { buildId, status: 'ready', logs: [] };
       this.gets.push(buildId);
       const status = this.statuses.length > 1 ? this.statuses.shift()! : this.statuses[0]!;
       return { buildId, status, templateId: 'tpl-1', ...(status === 'failed' ? { error: this.failedError } : {}) };

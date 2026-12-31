@@ -1,5 +1,6 @@
 import { PlatformApiError, PlatformClient } from './client.js';
 import type { PlatformClientOptions } from './client.js';
+import { experimentalComputerEnabled } from './experimental.js';
 
 export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -8,6 +9,7 @@ export type SandboxTemplateMethod =
   | 'cpuCount'
   | 'memoryMB'
   | 'docker'
+  | 'desktop'
   | 'runCmd'
   | 'setWorkdir'
   | 'setEnvs'
@@ -86,6 +88,15 @@ export interface SandboxTemplateBuilder {
    * recommends at least 2,048 MB of memory for Docker.
    */
   docker(): SandboxTemplateBuilder;
+  /**
+   * Boot a Linux desktop in the E2B template for `PlatformSandbox`'s
+   * `computer: true`: an X display, window manager, accessibility bus and a
+   * noVNC viewer, supervised by systemd and restarted if any part exits. E2B
+   * only; Railway rejects it. Part of the template identity.
+   *
+   * @experimental Throws unless `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  desktop(): SandboxTemplateBuilder;
   /** Start or reuse this template's provider build without provisioning a sandbox. */
   build(options?: SandboxTemplateBuildOptions): Promise<SandboxTemplateBuildResult>;
   runCmd(command: string | string[]): SandboxTemplateBuilder;
@@ -144,6 +155,13 @@ class SerializableSandboxTemplateBuilder implements SandboxTemplateBuilder {
 
   docker(): SandboxTemplateBuilder {
     return this.#append('docker', [true]);
+  }
+
+  desktop(): SandboxTemplateBuilder {
+    if (!experimentalComputerEnabled()) {
+      throw new Error('Template().desktop() is experimental: set MASTRA_EXPERIMENTAL_COMPUTER=true to use it');
+    }
+    return this.#append('desktop', [true]);
   }
 
   async build(options: SandboxTemplateBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
@@ -252,6 +270,7 @@ function assertSerializedSize(operations: readonly SandboxTemplateOperation[], f
 export function Template(): SandboxTemplateBuilder {
   return new SerializableSandboxTemplateBuilder();
 }
+Template.getBuildStatus = getBuildStatus;
 
 function isSandboxTemplateBuilder(value: unknown): value is SerializableSandboxTemplateBuilder {
   return value instanceof SerializableSandboxTemplateBuilder;
@@ -290,36 +309,50 @@ async function buildSandboxTemplate(
   return (await response.json()) as SandboxTemplateBuildResult;
 }
 
+export interface SandboxTemplateBuildLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+}
+
 export interface SandboxTemplateBuildStatus {
   templateId: string;
   status: 'pending' | 'building' | 'ready' | 'failed';
   updatedAt: string;
   error?: string;
+  /** The build step that failed, when the provider reports one. Absent for timeouts and cancellations. */
+  failedStep?: string;
+  /** Log lines from `logsOffset` on, masked. Present only when `logsOffset` was passed. */
+  logEntries?: SandboxTemplateBuildLogEntry[];
+}
+
+export interface GetSandboxTemplateBuildStatusOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Also return the build's log from this entry on. Add the number of entries
+   * returned to read only newer lines next time.
+   */
+  logsOffset?: number;
 }
 
 /**
  * Reads one template build's status by id, in the environment it was started
- * in. Takes no definition, so a status check never starts or retries a build.
- * `undefined` when the environment has no such build.
+ * in, like E2B's `Template.getBuildStatus`. Takes no definition, so a status
+ * check never starts or retries a build. Throws `PlatformApiError` (status 404)
+ * when the environment has no such build.
  */
-export async function getSandboxTemplateBuild(
-  templateId: string,
-  options: SandboxTemplateBuildOptions = {},
-): Promise<SandboxTemplateBuildStatus | undefined> {
+async function getBuildStatus(
+  build: { templateId: string },
+  options: GetSandboxTemplateBuildStatusOptions = {},
+): Promise<SandboxTemplateBuildStatus> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
     throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
   }
   const client = new PlatformClient(options);
-  try {
-    const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
-      query: { environmentId },
-    });
-    return (await response.json()) as SandboxTemplateBuildStatus;
-  } catch (error) {
-    if (error instanceof PlatformApiError && error.status === 404) return undefined;
-    throw error;
-  }
+  const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
+    query: { environmentId, logsOffset: options.logsOffset },
+  });
+  return (await response.json()) as SandboxTemplateBuildStatus;
 }
 
 function validateResourceValue(value: unknown, name: string): number {
@@ -360,7 +393,7 @@ function validateStringRecord(value: unknown, name: string, entryName: string): 
 
 function validateBooleanOptions(value: unknown, keys: readonly string[]): Record<string, boolean> {
   assertPlainObject(value, 'options');
-  const options = value as Record<string, unknown>;
+  const options = value;
   const unknownKey = Object.keys(options).find(key => !keys.includes(key));
   if (unknownKey) throw new TypeError(`Unsupported option: ${unknownKey}`);
 

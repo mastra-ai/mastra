@@ -220,6 +220,31 @@ describe('readKnowledgePage', () => {
     expect(await readKnowledgePage(store, { pageId: roadmap.id, read: supportOnly })).toBeNull();
   });
 
+  it('returns null for a deleted page, by id or by ref, as for one that never existed', async () => {
+    const { store, policy } = await seed();
+    await store.deletePage({ id: policy.id, expectedVersion: policy.version, deletedBy: 'host' });
+    expect(await readKnowledgePage(store, { pageId: policy.id, read: 'all' })).toBeNull();
+    expect(await readKnowledgePage(store, { pageId: policy.id, read: supportOnly })).toBeNull();
+    expect(await readKnowledgePageGraph(store, { rootId: policy.id, read: 'all' })).toBeNull();
+    expect(await readKnowledgePageLinks(store, { pageId: policy.id, read: 'all' })).toEqual({
+      edges: [],
+      pages: [],
+      truncated: false,
+    });
+    expect((await listKnowledgeTreeChildren(store, { parentId: policy.id, read: 'all' })).pages).toEqual([]);
+  });
+
+  it('leaves a deleted page out of the pages a live page relates to or links to', async () => {
+    const { store, billing, roadmap } = await seed();
+    await store.deletePage({ id: roadmap.id, expectedVersion: roadmap.version, deletedBy: 'host' });
+    const view = await readKnowledgePage(store, { pageId: billing.id, read: 'all' });
+    expect(names(view?.related ?? [])).not.toContain('Roadmap');
+    const links = await readKnowledgePageLinks(store, { pageId: billing.id, read: 'all' });
+    expect(names(links.pages)).not.toContain('Roadmap');
+    const graph = await readKnowledgePageGraph(store, { rootId: billing.id, read: 'all' });
+    expect(JSON.stringify(graph)).not.toContain(roadmap.id);
+  });
+
   it('hides a note that mentions a page the caller cannot read', async () => {
     const { store, billing } = await seed();
     const owner = await readKnowledgePage(store, { pageId: billing.id, read: 'all' });
@@ -262,6 +287,15 @@ describe('readKnowledgePage by reference', () => {
     const view = await readKnowledgePage(store, { pageId: 'team:acme:support#policies/guides/disputes', read: 'all' });
     expect(view?.page.id).toBe(disputes.id);
     expect(names(view?.ancestors ?? [])).toEqual(['Acme', 'Support', 'Policies', 'Guides']);
+  });
+
+  it('finds nothing for a deleted page by its ref, and still opens its parent', async () => {
+    const { store, disputes } = await keyed();
+    await store.deletePage({ id: disputes.id, expectedVersion: disputes.version, deletedBy: 'host' });
+    expect(
+      await readKnowledgePage(store, { pageId: 'team:acme:support#policies/guides/disputes', read: 'all' }),
+    ).toBeNull();
+    expect(await readKnowledgePage(store, { pageId: 'team:acme:support#policies/guides', read: 'all' })).not.toBeNull();
   });
 
   it('finds nothing the caller cannot read, nor a ref that names no page', async () => {
@@ -470,6 +504,51 @@ describe('page link readers', () => {
       pages: [],
       truncated: false,
     });
+  });
+
+  it('lists a timeline whose items link the page, but not through items the reader cannot see', async () => {
+    const storage = new InMemoryKnowledgeStorage();
+    const { scope: acme } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: host,
+    });
+    const { scope: eng } = await storage.materializeScope({
+      address: 'team:acme:eng',
+      declaration: 'team:$orgId:$teamId',
+      name: 'Engineering',
+      parentId: acme.id,
+      provenance: host,
+    });
+    const incidents = await storage.createPage({ parentId: acme.id, name: 'Incidents', provenance: host });
+    const runbook = await storage.createPage({ parentId: acme.id, name: 'Runbook', provenance: host });
+    const plan = await storage.createPage({ parentId: acme.id, name: 'Plan', provenance: host });
+    await storage.sequences.markSequence({ pageId: incidents.id });
+    const item = (externalId: string, toPageId: string, ref: string, stampScopeIds?: string[]) =>
+      storage.sequences.upsertItem({
+        resolvedSchema: null,
+        sequenceId: incidents.id,
+        externalId,
+        occurredAt: new Date('2026-12-01T09:00:00Z'),
+        body: `see [[${ref}]]`,
+        writtenBy: 'importer:slack',
+        bodyLinks: [{ ref, toPageId, count: 1 }],
+        ...(stampScopeIds ? { stampScopeIds } : {}),
+      });
+    await item('open', runbook.id, 'Runbook');
+    await item('eng-only', plan.id, 'Plan', [eng.id]);
+    const orgReader: KnowledgeReadScope = { addresses: ['org:acme'], prefixes: [], children: [] };
+    const engReader: KnowledgeReadScope = { addresses: ['org:acme', 'team:acme:eng'], prefixes: [], children: [] };
+
+    const toRunbook = await readKnowledgePageLinks(storage, { pageId: runbook.id, read: orgReader });
+    expect(toRunbook?.edges).toEqual([{ fromPageId: incidents.id, toPageId: runbook.id, kind: 'body', count: 1 }]);
+    expect(toRunbook?.pages.map(page => page.id)).toEqual([incidents.id]);
+
+    const fromIncidents = async (read: KnowledgeReadScope) =>
+      (await readKnowledgePageLinks(storage, { pageId: incidents.id, read }))?.edges.map(edge => edge.toPageId).sort();
+    expect(await fromIncidents(orgReader)).toEqual([runbook.id]);
+    expect(await fromIncidents(engReader)).toEqual([runbook.id, plan.id].sort());
   });
 
   it('answers null when the store has no link index', async () => {

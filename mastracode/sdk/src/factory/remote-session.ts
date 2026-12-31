@@ -9,6 +9,7 @@ import type {
   AgentControllerThread,
   PermissionRules,
   Session,
+  ToolCategory,
 } from '@mastra/core/agent-controller';
 import { defaultDisplayState } from '@mastra/core/agent-controller';
 
@@ -66,12 +67,26 @@ function toThread(
 }
 
 /**
+ * Reads a thread's messages oldest first, as a session's thread reads return them.
+ * With a limit the route returns that page oldest first already. Without one its default
+ * order is newest first, so the whole thread is asked for in ascending order.
+ */
+async function listThreadMessages(remote: RemoteHandle, threadId: string, limit: number | undefined) {
+  if (limit !== undefined) return remote.listMessages(threadId, limit);
+  const { messages } = await remote.listMessages(threadId, {
+    perPage: false,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  });
+  return messages;
+}
+
+/**
  * Stands in for an in-process `Session` while the agent, tools, and storage
  * run inside a Factory. Reads are served from state mirrored off the session's
  * event stream; every action is forwarded to the Factory over HTTP.
  *
  * Only the surface the TUI drives is implemented. Anything else resolves to a
- * no-op so local-only features (thread locks, grants) degrade instead of crash.
+ * no-op so local-only features (thread locks) degrade instead of crash.
  */
 const FACTORY_BRANCHING_UNAVAILABLE = 'Thread branching is not available when connected to a Factory session';
 
@@ -90,6 +105,7 @@ export class RemoteSession {
   #displayState: AgentControllerDisplayState = defaultDisplayState();
   #modes: RemoteMode[] = [];
   #permissionRules: PermissionRules = { categories: {}, tools: {} };
+  #grants: { categories: ToolCategory[]; tools: string[] } = { categories: [], tools: [] };
   #pendingUserIds: string[] = [];
   readonly #userIdMap = new Map<string, string>();
 
@@ -108,7 +124,10 @@ export class RemoteSession {
       reconnect: true,
       onEvent: event => this.#receive(hydrateEvent(event)),
       // The server does not replay missed events; resync after a drop.
-      onReconnect: () => void this.#hydrate().catch(() => {}),
+      onReconnect: () => {
+        void this.#hydrate().catch(() => {});
+        this.#refreshPermissionsSoon();
+      },
     });
     this.#unsubscribe = subscription.unsubscribe;
   }
@@ -139,12 +158,23 @@ export class RemoteSession {
     } as AgentControllerDisplayState;
   }
 
+  #permissionsRead = 0;
+
   async #refreshPermissions(): Promise<void> {
+    const read = ++this.#permissionsRead;
     const rules = await this.#remote.getPermissions();
+    // Re-reads can overlap; an older response must not replace a newer one.
+    if (read !== this.#permissionsRead) return;
     this.#permissionRules = {
       categories: (rules.categories ?? {}) as PermissionRules['categories'],
       tools: rules.tools ?? {},
     };
+    this.#grants = { categories: rules.grants?.categories ?? [], tools: rules.grants?.tools ?? [] };
+  }
+
+  /** Grants follow the current thread and change server-side; re-read them in the background. */
+  #refreshPermissionsSoon(): void {
+    void this.#refreshPermissions().catch(() => {});
   }
 
   /** Surface a failed remote command in the transcript instead of dropping it. */
@@ -186,12 +216,16 @@ export class RemoteSession {
         break;
       case 'thread_changed':
         this.#threadId = e.threadId;
+        this.#refreshPermissionsSoon();
         break;
       case 'thread_created':
         this.#threadId = e.thread.id;
+        this.#refreshPermissionsSoon();
         break;
       case 'state_changed':
         this.#state = { ...this.#state, ...e.state };
+        // Turning Auto-approve off clears the thread's "Always allow" grants.
+        if ('yolo' in e.state) this.#refreshPermissionsSoon();
         break;
       case 'display_state_changed':
         this.#displayState = e.displayState;
@@ -287,9 +321,9 @@ export class RemoteSession {
         if (this.#threadId === threadId) this.#threadId = null;
       },
       listMessages: ({ threadId, limit }: { threadId: string; limit?: number }) =>
-        remote().listMessages(threadId, limit),
+        listThreadMessages(remote(), threadId, limit),
       listActiveMessages: async ({ limit }: { limit?: number } = {}) =>
-        this.#threadId ? remote().listMessages(this.#threadId, limit) : [],
+        this.#threadId ? listThreadMessages(remote(), this.#threadId, limit) : [],
       firstUserMessage: async () => null,
       firstUserMessages: async () => new Map(),
       // Thread settings live in the Factory; local overrides are not persisted.
@@ -408,7 +442,14 @@ export class RemoteSession {
   }
 
   getGrants() {
-    return { categories: [], tools: [] };
+    return this.#grants;
+  }
+
+  async revokeCategoryGrant(category: ToolCategory): Promise<boolean> {
+    const { revoked } = await this.#remote.revokeCategoryGrant(category);
+    // The revoke already happened; a failed re-read only leaves the mirror stale.
+    await this.#refreshPermissions().catch(() => {});
+    return revoked;
   }
 
   async sendMessage({ content, files }: { content: string; files?: Files }) {
@@ -461,6 +502,8 @@ export class RemoteSession {
       });
       if (ack && 'accepted' in ack && ack.accepted === false) {
         this.#emitError(`Tool approval was not applied: ${(ack as { reason?: string }).reason ?? 'rejected'}`);
+      } else if (decision === 'always_allow_category') {
+        this.#refreshPermissionsSoon();
       }
     })().catch(error =>
       this.#emitError(`Tool approval failed: ${error instanceof Error ? error.message : String(error)}`),

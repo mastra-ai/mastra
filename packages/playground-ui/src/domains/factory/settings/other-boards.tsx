@@ -1,8 +1,7 @@
 import type { InstalledBoardInfo, IntakeRouteInfo } from '@mastra/client-js';
-import { boardName, phaseName } from '..';
-import type { FlowRuleLine, OtherBoardMove } from '..';
-
 import { OtherBoards as SharedOtherBoards } from '../canvas';
+import { boardName, phaseName } from '../index';
+import type { FlowRuleLine, OtherBoardMove } from '../index';
 import { useBoardSettingsHost } from './board-settings-host';
 import type { Emphasis, RuleLine } from './canvas-model';
 import { flowIncomingRule, flowRuleLine } from './flow-lines';
@@ -46,7 +45,7 @@ export function BoardSettingsOtherBoards({
     return {
       line: chip(line),
       href: host.configHref(key, phaseKey ?? undefined),
-      stage: phaseKey && target ? { key: phaseKey, boardId: key, kind: phase?.kind ?? 'resting' } : undefined,
+      stage: phaseKey && target ? { kind: phase?.kind ?? 'resting', icon: phase?.icon } : undefined,
       phaseName: phaseName(target, line.rule.target.phaseKey),
       boardName: target ? boardName(target) : key,
     };

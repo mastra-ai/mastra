@@ -7,9 +7,9 @@ import {
   emptyRow,
   isGroup,
   newKey,
-} from '..';
+} from '../index';
 
-import type { Group, Item, Row } from '..';
+import type { Group, Item, Row } from '../index';
 import { narrowSuggestions } from './source-options';
 import type { FilterBarField } from '@/ds/components/FilterBar';
 

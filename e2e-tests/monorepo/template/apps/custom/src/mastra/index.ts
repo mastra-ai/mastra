@@ -32,7 +32,6 @@ export const mastra = new Mastra({
   mcpServers: { calculator: calculatorMcpServer },
   server: {
     port: process.env.MASTRA_PORT ? parseInt(process.env.MASTRA_PORT) : 3000,
-    drain: process.env.MASTRA_E2E_SERVER_DRAIN === 'step' ? 'step' : undefined,
     apiRoutes: [
       testRoute,
       createRouteRoute,
@@ -59,3 +58,11 @@ export const mastra = new Mastra({
   }),
   logger: new ConsoleLogger({ level: 'info' }),
 });
+
+// A worker process serves no API routes, so its shutdown test starts the run through stdin.
+if (process.env.E2E_RUN_ON_STDIN === 'true') {
+  process.stdin.once('data', async () => {
+    const run = await mastra.getWorkflow('shutdownDrainWorkflow').createRun();
+    await run.start({ inputData: {} });
+  });
+}

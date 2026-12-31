@@ -50,6 +50,68 @@ function setup() {
 }
 
 describe('durable thread continuation', () => {
+  // A local run parks on an approval; another process registers a resume, then discards it before running. A
+  // subscriber in the parked run's process that read the parked stream in between withheld its prompt as answered,
+  // and must show it again: the stream was already read here, so it cannot be queued again as is. (#32529)
+  for (const outcome of ['discarded', 'resumed'] as const) {
+    it(`${outcome === 'discarded' ? 'restores' : 'keeps hiding'} a local parked prompt when another process ${outcome === 'discarded' ? 'discards' : 'runs'} its resume (#32529)`, async () => {
+      const h = setup();
+      const topic = agentThreadStreamTopic(h.options.memory.resource, h.options.memory.thread);
+      const emit = (data: Record<string, unknown>) =>
+        h.publishOriginal(topic, { type: 'agent.thread-stream', runId: h.runId, data } as any);
+      const first = h.makeStream();
+      await first.ready;
+      // A storage ownership claim orders the halves; B claims a later generation.
+      await h.runtime.registerRun(h.agent, first.output, h.options, h.pubsub, {
+        continuation: 'across-suspension',
+        generation: 2,
+      });
+      const subscription = await h.runtime.subscribeToThread(
+        h.agent,
+        { threadId: h.options.memory.thread, resourceId: h.options.memory.resource, withRunStatus: true },
+        h.pubsub,
+      );
+      await h.chunk('tool-call-approval', { toolCallId: 'call-1', toolName: 'one', args: {} });
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(1));
+      await emit({
+        type: 'run-registered',
+        runId: h.runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      // A resume that runs starts its stream as soon as its registration is published.
+      if (outcome !== 'discarded') {
+        await emit({
+          type: 'stream-part',
+          runId: h.runId,
+          streamId: 'b-1',
+          sourceId: 'b',
+          part: { type: 'start', payload: {} },
+        });
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // The subscriber reads only now, after the other process registered but before its outcome.
+      const parts: any[] = [];
+      const reading = (async () => {
+        for await (const part of subscription.stream) parts.push(part);
+      })();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (outcome === 'discarded') {
+        await emit({ type: 'run-discarded', runId: h.runId, streamId: 'b-1' });
+      } else {
+        await emit({ type: 'run-completed', runId: h.runId, streamId: 'b-1', status: 'success', persisted: true });
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const prompts = parts.filter(part => part.type === 'tool-call-approval').map(part => part.payload.toolCallId);
+      expect(prompts).toEqual(outcome === 'discarded' ? ['call-1'] : []);
+      subscription.unsubscribe();
+      await reading;
+    });
+  }
+
   it('delivers every sibling suspension prompt to a remote subscriber', async () => {
     const h = setup();
     const subscriberRuntime = new AgentThreadStreamRuntime();

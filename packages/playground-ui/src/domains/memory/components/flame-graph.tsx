@@ -11,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import type { ScatterPointItem } from 'recharts';
 
 import { Button } from '../../../ds/components/Button';
 import { Txt } from '../../../ds/components/Txt';
@@ -213,15 +214,12 @@ function EventRow({ label, data, color, height = 32, domain, zoomDomain }: Event
               data={data}
               fill={color}
               isAnimationActive={false}
-              shape={(props: Record<string, unknown>) => {
-                const cx = props.cx as number;
-                return (
-                  <g>
-                    <rect x={cx - 6} y={0} width={12} height={height} fill="transparent" />
-                    <rect x={cx - 1.5} y={0} width={3} height={height} fill={color} />
-                  </g>
-                );
-              }}
+              shape={({ cx = 0 }: ScatterPointItem) => (
+                <g>
+                  <rect x={cx - 6} y={0} width={12} height={height} fill="transparent" />
+                  <rect x={cx - 1.5} y={0} width={3} height={height} fill={color} />
+                </g>
+              )}
             />
           </ScatterChart>
         </ResponsiveContainer>

@@ -3,7 +3,7 @@ import { isWorkflowStepConflictError } from '@mastra/core/storage';
 import type { WorkflowsStorage, WorkflowRunHeader } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { exportSchemas, PostgresStore } from '../..';
+import { exportSchemas, PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 type Graph = WorkflowRunHeader['serializedStepGraph'];

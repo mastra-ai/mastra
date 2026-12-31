@@ -311,7 +311,8 @@ describe('durable experiment workflow', () => {
         runId: started.experimentId,
         pagination: { page: 0, perPage: 10 },
       });
-      expect(rows.map(row => row.score)).toEqual([1, 1, 1]);
+      // The failed item gets no score.
+      expect(rows.map(row => row.score)).toEqual([1, 1]);
     });
 
     it('stores the item metadata on each row, as the in-process runner does', async () => {

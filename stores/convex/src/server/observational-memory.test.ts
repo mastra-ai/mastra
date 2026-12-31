@@ -930,6 +930,31 @@ describe('observational memory lifecycle (supersededBy)', () => {
       });
     });
 
+    const cursor = { lastObservedAt: '2026-01-01T00:00:00.000Z', messageIds: ['observed'] };
+    it.each([
+      [
+        'adds the metadata the caller sends to the stored metadata',
+        JSON.stringify({ cursor }),
+        { existing: true, cursor },
+      ],
+      ['keeps the stored metadata when the caller sends none', null, { existing: true }],
+    ])('%s', async (_name, metadata, expected) => {
+      const stored = headDoc({ metadata: JSON.stringify({ existing: true }) });
+      const { ctx, docs } = createFakeOMDb([stored]);
+
+      const result = await run(ctx, {
+        op: 'omCreateReflectionGeneration',
+        currentRecord: { ...snapshotOf(stored), metadata },
+        newId: 'g1',
+        reflection: 'reflected',
+        tokenCount: 4,
+        now: NOW,
+      });
+
+      expect(JSON.parse(result.result.metadata)).toEqual(expected);
+      expect(JSON.parse(byId(docs, 'g1').metadata)).toEqual(expected);
+    });
+
     it('creates nothing when the stored text was rewritten since the snapshot', async () => {
       const { ctx, docs, inserted } = createFakeOMDb([headDoc({ activeObservations: 'rewritten' })]);
 

@@ -1,4 +1,4 @@
-import { analytics, origin } from '../..';
+import { analytics, origin } from '../../index';
 import { logger } from '../../utils/logger';
 import { dev } from '../dev/dev';
 

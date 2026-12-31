@@ -9,21 +9,37 @@ import {
   PaginationPrevious,
 } from '../Pagination/pagination';
 import { getPaginationRange } from '../Pagination/pagination-range';
+import { cn } from '@/lib/utils';
 
-export type TablePaginationProps = Omit<ComponentProps<'nav'>, 'children'> & {
-  page: number;
-  pageCount: number;
-  onPageChange: (page: number) => void;
-};
+// Without a total (`hasMore`), the pages run to the current one, plus the next while there are more.
+export type TablePaginationProps = Omit<ComponentProps<'nav'>, 'children'> &
+  ({ pageCount: number; hasMore?: never } | { hasMore: boolean; pageCount?: never }) & {
+    page: number;
+    onPageChange: (page: number) => void;
+    /** Off only for a short list in a panel, which shows Prev and Next. */
+    numbers?: boolean;
+    align?: 'center' | 'start';
+  };
 
-export function TablePagination({ page, pageCount, onPageChange, ...props }: TablePaginationProps) {
+export function TablePagination({
+  page,
+  pageCount: total,
+  hasMore,
+  onPageChange,
+  numbers = true,
+  align,
+  className,
+  ...props
+}: TablePaginationProps) {
+  const pageCount = total ?? page + (hasMore ? 2 : 1);
+  if (pageCount <= 1 && page === 0) return null;
   return (
-    <Pagination {...props}>
+    <Pagination className={cn(align === 'start' && 'justify-start', className)} {...props}>
       <PaginationContent>
         <PaginationItem>
           <PaginationPrevious disabled={page <= 0} onClick={() => onPageChange(page - 1)} />
         </PaginationItem>
-        {getPaginationRange(page, pageCount).map(item => {
+        {(numbers ? getPaginationRange(page, pageCount) : []).map(item => {
           if (item.kind === 'ellipsis') {
             return (
               <PaginationItem key={item.key}>

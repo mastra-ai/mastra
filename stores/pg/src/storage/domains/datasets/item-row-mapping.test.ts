@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { DatasetsPG } from '.';
+import { DatasetsPG } from './index';
 
 const row = {
   id: 'item-1',

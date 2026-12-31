@@ -92,7 +92,9 @@ export const Workflow = () => {
   } = useWorkflow({
     workflowId: workflowId!,
     requestContext: useEntityRequestContext('workflow', workflowId!)[0],
-    queryOptions: { enabled: Boolean(workflowId) },
+    // `WorkflowLayout` owns the request: refetching a failed one on mount would put the layout back to loading,
+    // unmount this page, and start over.
+    queryOptions: { enabled: Boolean(workflowId), retryOnMount: false },
   });
 
   if (error && is401UnauthorizedError(error)) {

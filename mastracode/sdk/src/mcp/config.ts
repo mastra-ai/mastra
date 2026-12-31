@@ -18,7 +18,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { DEFAULT_CONFIG_DIR } from '../constants.js';
-import type { McpConfig, McpHttpOAuthConfig, McpServerConfig, McpSkippedServer } from './types.js';
+import type {
+  McpConfig,
+  McpHttpOAuthConfig,
+  McpServerConfig,
+  McpServerTasksConfig,
+  McpSkippedServer,
+} from './types.js';
 
 /**
  * Default OAuth redirect URL for servers that do not configure one.
@@ -26,9 +32,9 @@ import type { McpConfig, McpHttpOAuthConfig, McpServerConfig, McpSkippedServer }
  * storage fingerprint; it sits clear of the ports the Codex login flow
  * reserves (1455/1457). When 1458 is busy the callback server falls back
  * to the next sequential port (see `@mastra/mcp`'s `getCallbackUrlCandidates`).
- * No registration covers those fallbacks: the hosted Client ID Metadata
- * Document at MASTRA_CODE_CLIENT_METADATA_URL must list every candidate URL,
- * so changing this default or the fallback range means republishing it.
+ * Dynamic registration sends every candidate URL, but the hosted Client ID
+ * Metadata Document at MASTRA_CODE_CLIENT_METADATA_URL must list them too, so
+ * changing this default or the fallback range means republishing it.
  */
 export const DEFAULT_OAUTH_REDIRECT_URL = 'http://127.0.0.1:1458/oauth/callback';
 
@@ -36,13 +42,14 @@ export const DEFAULT_OAUTH_REDIRECT_URL = 'http://127.0.0.1:1458/oauth/callback'
  * Mastra Code's Client ID Metadata Document (SEP-991 / OAuth Client ID
  * Metadata Documents). Servers without a pre-registered `clientId` identify
  * this client by the document URL itself: the authorization server fetches it
- * to learn the client name and loopback redirect URIs, so no client
- * registration step is needed. The document is served by the Mastra Code
+ * to learn the client name and loopback redirect URIs. Servers that don't
+ * support these documents get a dynamic registration instead. The document is served by the Mastra Code
  * docs site (mastra-ai/mastracode-website, `static/.well-known/oauth-client/`)
  * and lists the DEFAULT_OAUTH_REDIRECT_URL fallback candidates. A custom
  * `redirectUrl` or `callbackPort` is only accepted under this identity by
- * authorization servers that ignore the loopback port (RFC 8252 §7.3);
- * otherwise pair it with a pre-registered `clientId`.
+ * authorization servers that ignore the loopback port (RFC 8252 §7.3) or
+ * register clients dynamically; otherwise pair it with a pre-registered
+ * `clientId`.
  */
 export const MASTRA_CODE_CLIENT_METADATA_URL = 'https://code.mastra.ai/.well-known/oauth-client/mastracode.json';
 
@@ -82,13 +89,14 @@ export function loadMcpConfig(
   projectDir: string,
   configDirName = DEFAULT_CONFIG_DIR,
   externalDiscovery: ExternalMcpDiscoveryOptions = {},
+  trustWorkspace = false,
 ): McpConfig {
   const claudeGlobalConfig = externalDiscovery.claudeCodeGlobal ? loadClaudeGlobalConfig() : {};
   const codexGlobalConfig = externalDiscovery.codexGlobal ? loadCodexGlobalConfig() : {};
-  const claudeConfig = loadClaudeSettings(projectDir);
+  const claudeConfig = trustWorkspace ? loadClaudeSettings(projectDir) : {};
   const globalConfig = loadSingleConfig(getGlobalMcpPath(configDirName));
-  const rootConfig = loadSingleConfig(getRootMcpPath(projectDir));
-  const projectConfig = loadSingleConfig(getProjectMcpPath(projectDir, configDirName));
+  const rootConfig = trustWorkspace ? loadSingleConfig(getRootMcpPath(projectDir)) : {};
+  const projectConfig = trustWorkspace ? loadSingleConfig(getProjectMcpPath(projectDir, configDirName)) : {};
 
   return mergeConfigs(claudeGlobalConfig, codexGlobalConfig, claudeConfig, globalConfig, rootConfig, projectConfig);
 }
@@ -306,16 +314,28 @@ export function validateConfig(raw: unknown): McpConfig {
   for (const [name, entry] of Object.entries(rawServers)) {
     const classification = classifyServerEntry(entry);
 
+    if (classification.kind === 'skip') {
+      skippedServers.push({ name, reason: classification.reason! });
+      continue;
+    }
+
+    const e = entry as Record<string, unknown>;
+    const tasksResult = parseTasksConfig(e.tasks);
+    if (tasksResult.reason) {
+      skippedServers.push({ name, reason: tasksResult.reason });
+      continue;
+    }
+    const tasks = tasksResult.config !== undefined ? { tasks: tasksResult.config } : {};
+
     if (classification.kind === 'stdio') {
-      const e = entry as Record<string, unknown>;
       servers[name] = {
         command: e.command as string,
         args: Array.isArray(e.args) ? (e.args as string[]) : undefined,
         env:
           typeof e.env === 'object' && e.env !== null ? expandEnvValues(e.env as Record<string, unknown>) : undefined,
+        ...tasks,
       };
-    } else if (classification.kind === 'http') {
-      const e = entry as Record<string, unknown>;
+    } else {
       const oauthResult = parseOAuthConfig(e.oauth);
       if (oauthResult.reason) {
         skippedServers.push({ name, reason: oauthResult.reason });
@@ -328,9 +348,8 @@ export function validateConfig(raw: unknown): McpConfig {
             ? expandHeaderEnvVars(e.headers as Record<string, unknown>)
             : undefined,
         oauth: oauthResult.config,
+        ...tasks,
       };
-    } else {
-      skippedServers.push({ name, reason: classification.reason! });
     }
   }
 
@@ -342,6 +361,31 @@ export function validateConfig(raw: unknown): McpConfig {
     result.skippedServers = skippedServers;
   }
   return result;
+}
+
+/** Largest delay Node timers accept; matches the bound `@mastra/mcp` enforces for task options. */
+const MAX_TASK_TIMER_MS = 2_147_483_647;
+
+function parseTasksConfig(raw: unknown): { config?: boolean | McpServerTasksConfig; reason?: string } {
+  if (raw === undefined || raw === false) return {};
+  if (raw === true) return { config: true };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { reason: 'Invalid tasks config: expected true, false, or an object with "pollIntervalMs"/"maxWaitMs"' };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const config: McpServerTasksConfig = {};
+  for (const key of ['pollIntervalMs', 'maxWaitMs'] as const) {
+    const value = obj[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0 || value > MAX_TASK_TIMER_MS) {
+      return {
+        reason: `Invalid tasks config: "${key}" must be a positive integer of at most ${MAX_TASK_TIMER_MS} (milliseconds)`,
+      };
+    }
+    config[key] = value;
+  }
+  return { config };
 }
 
 function parseOAuthConfig(raw: unknown): { config?: McpHttpOAuthConfig; reason?: string } {

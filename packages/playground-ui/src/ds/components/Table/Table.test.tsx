@@ -5,10 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { createRef } from 'react';
 import type { ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Cell } from './Cells';
-import { Table, Thead, Th, Tbody, Row } from './Table';
+import { Table } from './Table';
 
 afterEach(() => {
   cleanup();
@@ -27,7 +25,7 @@ const secondCell = (element: Element) => {
 };
 
 const CreditTable = ({ onAction }: { onAction?: () => void }) => (
-  <Table variant="inset" aria-label="Credit history">
+  <Table aria-label="Credit history">
     <Table.Header>
       <Table.Row>
         <Table.Head>Type</Table.Head>
@@ -141,7 +139,7 @@ describe('Table', () => {
     const onRow = vi.fn();
     const onFollow = vi.fn((event: MouseEvent) => event.preventDefault());
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row onClick={onRow}>
             <Table.Cell>
@@ -171,7 +169,7 @@ describe('Table', () => {
     document.body.append(portal);
     const PortaledMenu = () => createPortal(<span>Menu item</span>, portal);
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -220,7 +218,7 @@ describe('Table', () => {
   it('renders the row link through a router link component', () => {
     const RouterLink = ({ to, ...props }: { to: string } & ComponentProps<'a'>) => <a href={to} {...props} />;
     render(
-      <Table variant="inset" aria-label="Projects">
+      <Table aria-label="Projects">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -235,79 +233,11 @@ describe('Table', () => {
   });
 });
 
-it('gives the rows of a small legacy table the shorter row height', () => {
-  const rowHeight = (size?: 'default' | 'small') =>
-    renderToStaticMarkup(
-      <Table size={size}>
-        <Tbody>
-          <Row>
-            <Cell>Item</Cell>
-          </Row>
-        </Tbody>
-      </Table>,
-    ).match(/\[&amp;&gt;tbody&gt;tr\]:(h-table-row[\w-]*)/)?.[1];
-
-  expect(rowHeight()).toBe('h-table-row');
-  expect(rowHeight('small')).toBe('h-table-row-small');
-});
-
-it('applies the inset variant to the existing named parts without nesting header rows', () => {
-  render(
-    <Table variant="inset" aria-label="Resources" columnDividers>
-      <Thead>
-        <Th>Agent</Th>
-        <Th>Resource</Th>
-      </Thead>
-      <Tbody>
-        <Row>
-          <Cell>support-agent</Cell>
-          <Cell>vCPU</Cell>
-        </Row>
-        <Row>
-          <Cell>research-workflows</Cell>
-          <Cell>Memory</Cell>
-        </Row>
-      </Tbody>
-    </Table>,
-  );
-  const table = screen.getByRole('table', { name: 'Resources' });
-  expect(table.querySelectorAll('thead > tr')).toHaveLength(1);
-  expect(table.querySelector('tr tr')).toBeNull();
-  const agent = screen.getByRole('cell', { name: 'support-agent' });
-  expect(agent.firstElementChild).toBeNull();
-  expect(screen.getByRole('cell', { name: 'Memory' })).toBeTruthy();
-});
-
-it('marks an inset header placed inside the panel, and only on inset tables', () => {
-  const { rerender } = render(
-    <Table variant="inset" aria-label="Usage by project">
-      <Table.Header placement="inside">
-        <Table.Row>
-          <Table.Head>Project</Table.Head>
-        </Table.Row>
-      </Table.Header>
-    </Table>,
-  );
-  const header = () => screen.getByRole('table', { name: 'Usage by project' }).querySelector('thead');
-  expect(header()?.dataset.placement).toBe('inside');
-
-  rerender(
-    <Table aria-label="Usage by project">
-      <Table.Header placement="inside">
-        <Table.Row>
-          <Table.Head>Project</Table.Head>
-        </Table.Row>
-      </Table.Header>
-    </Table>,
-  );
-  expect(header()?.dataset.placement).toBeUndefined();
-});
-
-it('forwards native table and cell refs in inset mode', () => {
+it('forwards native table and cell refs', () => {
   const tableRef = createRef<HTMLTableElement>();
   const cellRef = createRef<HTMLTableCellElement>();
   render(
-    <Table variant="inset" ref={tableRef} aria-label="Usage" style={{ width: 400 }}>
+    <Table ref={tableRef} aria-label="Usage" style={{ width: 400 }}>
       <Table.Body>
         <Table.Row>
           <Table.Cell ref={cellRef} colSpan={2}>
@@ -323,18 +253,20 @@ it('forwards native table and cell refs in inset mode', () => {
   expect(cellRef.current?.colSpan).toBe(2);
 });
 
-it('keeps legacy row actions reachable by keyboard', async () => {
+it('keeps a row with its own onClick reachable by keyboard', async () => {
   const user = userEvent.setup();
   const onClick = vi.fn();
   render(
-    <Table>
-      <Tbody>
-        <Row onClick={onClick}>
-          <Cell>Open agent</Cell>
-        </Row>
-      </Tbody>
+    <Table aria-label="Agents">
+      <Table.Body>
+        <Table.Row onClick={onClick}>
+          <Table.Cell>Open agent</Table.Cell>
+        </Table.Row>
+      </Table.Body>
     </Table>,
   );
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole('table', { name: 'Agents' }));
   await user.tab();
   expect(document.activeElement).toBe(screen.getByRole('row'));
   await user.keyboard('{Enter}');
@@ -382,16 +314,23 @@ describe('Table.Pagination', () => {
   it('keeps boundary buttons focusable but inert', async () => {
     const user = userEvent.setup();
     const onPageChange = vi.fn();
-    render(<Table.Pagination page={0} pageCount={1} onPageChange={onPageChange} />);
+    render(<Table.Pagination page={0} pageCount={2} onPageChange={onPageChange} />);
 
     const previous = screen.getByRole('button', { name: 'Prev' });
-    const next = screen.getByRole('button', { name: 'Next' });
     expect(previous.getAttribute('aria-disabled')).toBe('true');
-    expect(next.getAttribute('aria-disabled')).toBe('true');
     await user.tab();
     expect(document.activeElement).toBe(previous);
     await user.keyboard('{Enter}');
     expect(onPageChange).not.toHaveBeenCalled();
+  });
+
+  it('numbers a cursor list up to the next page, hides on one page, and drops numbers on request', () => {
+    const { rerender, container } = render(<Table.Pagination page={1} hasMore onPageChange={() => {}} />);
+    expect(pageLabels()).toEqual(['Prev', '1', '2', '3', 'Next']);
+    rerender(<Table.Pagination page={1} hasMore numbers={false} onPageChange={() => {}} />);
+    expect(pageLabels()).toEqual(['Prev', 'Next']);
+    rerender(<Table.Pagination page={0} hasMore={false} onPageChange={() => {}} />);
+    expect(container.innerHTML).toBe('');
   });
 
   it('renders outside the table as a named navigation landmark', () => {
@@ -411,7 +350,7 @@ describe('Table.SortButton', () => {
     const user = userEvent.setup();
     const onClick = vi.fn();
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Header>
           <Table.Row>
             <Table.Head align="end" aria-sort="descending">
@@ -437,7 +376,7 @@ describe('Table.RowButton', () => {
     const onOpen = vi.fn();
     const onRefund = vi.fn();
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -470,35 +409,18 @@ describe('Table.RowButton', () => {
   });
 });
 
-it('forwards the legacy row ref to the rendered tr', () => {
+it('forwards the row ref to the rendered tr', () => {
   const rowRef = createRef<HTMLTableRowElement>();
   render(
     <Table>
-      <Tbody>
-        <Row ref={rowRef}>
-          <Cell>Item</Cell>
-        </Row>
-      </Tbody>
+      <Table.Body>
+        <Table.Row ref={rowRef}>
+          <Table.Cell>Item</Table.Cell>
+        </Table.Row>
+      </Table.Body>
     </Table>,
   );
   expect(rowRef.current).toBe(screen.getByRole('row'));
-});
-
-it('maps start and end alignment to valid native attributes in the default variant', () => {
-  render(
-    <Table>
-      <Thead>
-        <Th align="end">Balance</Th>
-      </Thead>
-      <Tbody>
-        <Row>
-          <Cell align="end">$6.95</Cell>
-        </Row>
-      </Tbody>
-    </Table>,
-  );
-  expect(screen.getByRole('columnheader', { name: 'Balance' }).getAttribute('align')).toBe('right');
-  expect(screen.getByRole('cell', { name: '$6.95' }).getAttribute('align')).toBe('right');
 });
 
 it('names collapsed page ranges for screen readers', () => {
@@ -506,13 +428,13 @@ it('names collapsed page ranges for screen readers', () => {
   expect(screen.getAllByText('More pages')).toHaveLength(2);
 });
 
-describe('inset row click forwarding', () => {
+describe('row click forwarding', () => {
   it('runs an ancestor onClick once for a plain cell click and for a direct target click', () => {
     const onAncestor = vi.fn();
     const onOpen = vi.fn();
     render(
       <div onClick={onAncestor}>
-        <Table variant="inset" aria-label="Credits">
+        <Table aria-label="Credits">
           <Table.Body>
             <Table.Row>
               <Table.Cell>
@@ -535,7 +457,7 @@ describe('inset row click forwarding', () => {
   it('leaves every editable element alone, including plaintext-only', () => {
     const onOpen = vi.fn();
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -563,7 +485,7 @@ describe('inset row click forwarding', () => {
     const onOpen = vi.fn();
     const onItem = vi.fn();
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -593,7 +515,7 @@ describe('inset row click forwarding', () => {
   it("runs another row's onClick when a row target's handler clicks that row", () => {
     const onOther = vi.fn();
     render(
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row>
             <Table.Cell>
@@ -614,7 +536,7 @@ describe('inset row click forwarding', () => {
   it('runs the row onClick for a real click after cell clicks on a disabled row button', () => {
     const onRow = vi.fn();
     const credits = (disabled: boolean) => (
-      <Table variant="inset" aria-label="Credits">
+      <Table aria-label="Credits">
         <Table.Body>
           <Table.Row onClick={onRow}>
             <Table.Cell>

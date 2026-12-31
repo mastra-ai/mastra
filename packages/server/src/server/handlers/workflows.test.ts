@@ -347,6 +347,21 @@ describe('vNext Workflow Handlers', () => {
       });
     });
 
+    it('counts runs without loading their full state (#29433)', async () => {
+      await persistRun(mockMastra, 'test-workflow', 'run-1', 'running');
+      const store = (await mockMastra.getStorage()!.getStore('workflows'))!;
+      const listRuns = vi.spyOn(store, 'listWorkflowRuns');
+
+      await LIST_WORKFLOW_RUN_COUNTS_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+      } as any);
+
+      expect(listRuns.mock.calls.map(([args]) => [args?.status, args?.summary])).toEqual([
+        ['running', true],
+        ['suspended', true],
+      ]);
+    });
+
     it('maps run rows to the registry key when it differs from the workflow id', async () => {
       const camelMastra = new Mastra({
         logger: false,
@@ -1361,6 +1376,29 @@ describe('vNext Workflow Handlers', () => {
         workflowId: 'test-workflow',
       } as any);
       expect(full.runs[0]!.snapshot).toMatchObject({ status: 'success', context: expect.any(Object) });
+    });
+
+    it.each([
+      ['no page params', {}, { page: 0, perPage: 100 }],
+      ['page only', { page: 2 }, { page: 2, perPage: 100 }],
+      ['perPage only', { perPage: 5 }, { page: 0, perPage: 5 }],
+      ['limit only', { limit: 5 }, { page: 0, perPage: 5 }],
+      ['limit and offset', { limit: 20, offset: 40 }, { page: 2, perPage: 20 }],
+    ])('should always ask storage for one page of runs (%s)', async (_name, params, expected) => {
+      const listWorkflowRuns = vi.spyOn(mockWorkflow, 'listWorkflowRuns');
+
+      await LIST_WORKFLOW_RUNS_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        workflowId: 'test-workflow',
+        ...params,
+      } as any);
+
+      expect(listWorkflowRuns).toHaveBeenCalledWith(expect.objectContaining(expected));
+    });
+
+    it.each(['perPage', 'limit'])('should reject a %s above 100', key => {
+      expect(listWorkflowRunsQuerySchema.safeParse({ [key]: '100' }).success).toBe(true);
+      expect(listWorkflowRunsQuerySchema.safeParse({ [key]: '101' }).success).toBe(false);
     });
 
     it('should parse the summary query param without treating "false" as true', () => {

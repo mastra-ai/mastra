@@ -76,7 +76,7 @@ describe('Agent durable resumable streams option', () => {
       for (const workflowName of ['durable-agentic-loop', 'durable-agentic-execution']) {
         expect(await workflows!.loadWorkflowSnapshot({ workflowName, runId: output.runId })).toBeNull();
       }
-      await expect(agent.recover(output.runId)).rejects.toThrow('createDurableAgent');
+      await expect(agent.recover(output.runId)).rejects.toThrow('durable.executionEngine');
     },
   );
 

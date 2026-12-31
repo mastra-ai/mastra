@@ -35,7 +35,7 @@ const meta: Meta<typeof DataPanel> = {
           'height so `DataPanel.Content` can scroll.',
           '',
           'This is the pattern behind the observability trace / span / log detail views, shared by',
-          'both the local Studio and Cloud Studio. For a wide modal with a hidden close tab, see `Layout/SideDialog`.',
+          'both the local Studio and Cloud Studio. For a modal panel with a form or a picker, see `Drawer`.',
         ].join('\n'),
       },
     },
@@ -152,7 +152,7 @@ export const Inline: Story = {
 };
 
 /**
- * A header kept on one row (`wrap={false}`) and ruled even inside a wrapper (`divided`), a pill meta set flush,
+ * A header kept on one row (`wrap={false}`) and ruled even inside a wrapper (`divider="always"`), a pill meta set flush,
  * a destructive section heading, and a body laid out as blocks in line with the heading (`blocks`).
  */
 export const HeaderAndBodyOptions: Story = {
@@ -160,7 +160,7 @@ export const HeaderAndBodyOptions: Story = {
     <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-2">
       <DataPanel variant="inline" title="Tool weather-lookup">
         <div>
-          <DataPanel.Header wrap={false} divided>
+          <DataPanel.Header wrap={false} divider="always">
             <DataPanel.HeaderContent>
               <DataPanel.Heading>weather-lookup</DataPanel.Heading>
               <DataPanel.Metadata>

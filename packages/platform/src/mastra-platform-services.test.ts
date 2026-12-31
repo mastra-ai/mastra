@@ -283,7 +283,44 @@ function platformServices() {
   };
 }
 
-type E2BExecRunner = NonNullable<PlatformSandboxOptions['e2bExecRunner']>;
+type CommandsFactory = NonNullable<PlatformSandboxOptions['e2bCommandsFactory']>;
+
+/** A commands API that completes each command with `run`'s result, as E2B would. */
+function commandsFromRuns(
+  run: (
+    lease: Parameters<CommandsFactory>[0],
+    options: { command: string; env?: Record<string, string> },
+  ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+): CommandsFactory {
+  let nextPid = 100;
+  return lease => ({
+    async run(command, opts) {
+      const env = opts.envs && Object.keys(opts.envs).length > 0 ? opts.envs : undefined;
+      const result = run(lease, { command, ...(env && { env }) });
+      let exitCode: number | undefined;
+      return {
+        pid: nextPid++,
+        get exitCode() {
+          return exitCode;
+        },
+        async wait() {
+          const r = await result;
+          if (r.stdout) opts.onStdout?.(r.stdout);
+          if (r.stderr) opts.onStderr?.(r.stderr);
+          exitCode = r.exitCode;
+          if (r.exitCode !== 0) throw Object.assign(new Error(`exit status ${r.exitCode}`), { exitCode: r.exitCode });
+          return { exitCode: 0 };
+        },
+      };
+    },
+    list: async () => [],
+    connect: async pid => {
+      throw new Error(`process ${pid} not found`);
+    },
+    kill: async () => false,
+    sendStdin: async () => {},
+  });
+}
 
 /**
  * E2B, which the SDK reaches with the lease the proxy mints: runs `echo` commands and records each
@@ -291,11 +328,11 @@ type E2BExecRunner = NonNullable<PlatformSandboxOptions['e2bExecRunner']>;
  */
 function e2b() {
   const leases: string[] = [];
-  const run: E2BExecRunner = async (lease, { command }) => {
+  const run = commandsFromRuns(async (lease, { command }) => {
     leases.push(lease.jwt);
     const output = command.match(/echo (.*)$/)?.[1]?.replace(/'/g, '') ?? '';
-    return { exitCode: 0, stdout: `${output}\n`, stderr: '', truncated: false, timedOut: false };
-  };
+    return { exitCode: 0, stdout: `${output}\n`, stderr: '' };
+  });
   return { run, leases };
 }
 
@@ -438,7 +475,7 @@ describe('MastraPlatform services', () => {
   describe('sandboxes', () => {
     it('starts a sandbox in the environment and runs commands in it', async () => {
       const provider = e2b();
-      const sandbox = await platform().createSandbox({ environmentId: 'env_1', e2bExecRunner: provider.run });
+      const sandbox = await platform().createSandbox({ environmentId: 'env_1', e2bCommandsFactory: provider.run });
 
       expect(sandbox.status).toBe('running');
       expect(services.sandboxes.get(sandbox.sandboxId!)).toEqual({ environmentId: 'env_1' });
@@ -453,7 +490,7 @@ describe('MastraPlatform services', () => {
       const sandboxCount = services.sandboxes.size;
 
       const provider = e2b();
-      const again = await platform().createSandbox({ sandboxId: first.sandboxId, e2bExecRunner: provider.run });
+      const again = await platform().createSandbox({ sandboxId: first.sandboxId, e2bCommandsFactory: provider.run });
 
       expect(again.sandboxId).toBe(first.sandboxId);
       expect(services.sandboxes.size).toBe(sandboxCount);
@@ -465,7 +502,7 @@ describe('MastraPlatform services', () => {
       const sandboxCount = services.sandboxes.size;
 
       const provider = e2b();
-      const again = await platform().getSandbox(first.sandboxId!, { e2bExecRunner: provider.run });
+      const again = await platform().getSandbox(first.sandboxId!, { e2bCommandsFactory: provider.run });
 
       expect(again.sandboxId).toBe(first.sandboxId);
       expect(services.sandboxes.size).toBe(sandboxCount);

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../../e2e/ui/render';
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
-import type { SessionModelCatalog } from '../../../../../../hooks/useSessionModelCatalog';
+import type { SessionModelCatalog } from '@mastra/client-js';
 import type { SessionModelResponse, SessionModelTarget } from '../../../../../../hooks/useSessionModel';
 import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../../context/ChatModelsProvider';
@@ -237,7 +237,7 @@ async function openPacks(user: UserEvent) {
 function checkedModels(): string[] {
   return screen
     .getAllByRole('option')
-    .filter(option => option.lastElementChild?.tagName.toLowerCase() === 'svg')
+    .filter(option => option.getAttribute('aria-current') === 'true')
     .map(option => option.getAttribute('data-value') ?? '');
 }
 

@@ -226,6 +226,51 @@ describe('Knowledge sequence reads through the agent tools', () => {
     await expect(globex()('knowledge_read', { page: `${id}@${hit.ref.split('@')[1]}` })).rejects.toThrow();
   });
 
+  it("reads an item's links in and out, and the items linking a page, 20 at a time", async () => {
+    await sequence('org:acme', 'general');
+    const runbook = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' });
+    const append = (body: string) => acme()('knowledge_sequence', { op: 'append', in: 'general', body });
+    const root = (await append('deploy broke, see [[Runbook]]')).item;
+    for (let i = 0; i < 24; i++) await append(`also [[Runbook]] ${i}`);
+    for (let i = 0; i < 22; i++) await append(`about [[${root.ref}]] ${i}`);
+    await acme()('knowledge_page', {
+      op: 'write',
+      page: runbook.page.id,
+      body: `Read [[${root.ref}]] first.`,
+    });
+
+    // The page lists the timeline items that link it, 20 at a time.
+    const page = await acme()('knowledge_read', { page: 'Runbook' });
+    expect(page.linkedFromItems).toHaveLength(20);
+    expect(page.linkedFromItems).toContain(root.ref);
+    expect(page.linkedFromItemsCursor).toEqual(expect.any(String));
+    expect(page.more.join('\n')).toContain('linksCursor');
+    const rest = await acme()('knowledge_read', { page: 'Runbook', linksCursor: page.linkedFromItemsCursor });
+    expect(rest.linkedFromItems).toHaveLength(5);
+    expect(rest.linkedFromItemsCursor).toBeUndefined();
+    expect(rest.page.body).toBeUndefined();
+    expect(new Set([...page.linkedFromItems, ...rest.linkedFromItems]).size).toBe(25);
+
+    // The item shows its links both ways: in from 22 items and the Runbook body, out to Runbook.
+    const item = await acme()('knowledge_read', { page: root.ref });
+    expect(item.item.ref).toBe(root.ref);
+    expect(item.links.out).toEqual([runbook.page.ref]);
+    expect(item.links.outCursor).toBeUndefined();
+    expect(item.links.in).toHaveLength(20);
+    expect(item.links.inCursor).toEqual(expect.any(String));
+    const more = await acme()('knowledge_read', { page: root.ref, linksCursor: item.links.inCursor });
+    expect(more.links.in).toHaveLength(3);
+    expect(more.links.inCursor).toBeUndefined();
+    const linkers = [...item.links.in, ...more.links.in];
+    expect(new Set(linkers).size).toBe(23);
+    expect(linkers).toContain(runbook.page.ref);
+
+    // A cursor reads only the list it came from.
+    await expect(acme()('knowledge_read', { page: 'Runbook', linksCursor: item.links.inCursor })).rejects.toThrow(
+      /linksCursor/,
+    );
+  });
+
   it('reads a page whose whole name looks like an item ref when the sequence has no such item', async () => {
     await sequence('org:acme', 'general');
     const name = 'general@01JAAAAAAAAAAAAAAAAAAAAAAA';

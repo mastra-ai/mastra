@@ -51,7 +51,7 @@ listBranches(input: {
 }>
 ```
 
-`page` defaults to `0`, and `perPage` defaults to `100`. Set `perPage: false` with `page: 0` to return all direct children. Results are ordered by child `createdAt`, then child `id`.
+`page` defaults to `0`, and `perPage` defaults to `100`. Set `perPage: false` with `page: 0` to return all direct children. Results are ordered by child `createdAt`, oldest first. With `perPage: false`, children with the same `createdAt` are ordered by `id`. With paging, only PostgreSQL, MySQL, LibSQL, MongoDB, Spanner and in-memory storage break those ties by `id`; on other stores, children created in the same millisecond can be skipped or repeated across pages.
 
 Each `branches` entry has the same `{ thread, branch }` shape returned by [`branchThread()`](/reference/memory/branchThread). Pending children aren't included.
 

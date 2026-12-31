@@ -729,6 +729,23 @@ describe('signals of a running evented agent kept in memory storage', () => {
     expect((await savedMessages()).some(message => message.id === sent.signal.id)).toBe(false);
   });
 
+  it('stores and delivers a signal sent again after it was cancelled', async () => {
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup();
+    const { done } = await start();
+    const signal = createSignal({ type: 'user', contents: 'CANCELLED_THEN_RESENT' });
+    await agent.sendSignal(signal, scope).accepted;
+    await expect(agent.cancelQueuedMessages({ ...scope, signalIds: [signal.id] })).resolves.toEqual({
+      cancelledSignalIds: [signal.id],
+    });
+
+    await agent.sendSignal(signal, scope).accepted;
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toHaveLength(1);
+    toolGate.release();
+    await done;
+
+    expect(prompts.map(textOf).some(prompt => prompt.includes('CANCELLED_THEN_RESENT'))).toBe(true);
+  });
+
   it('keeps a signal sent right after a stop that clears the thread, and delivers it', async () => {
     const { agent, memoryStore, scope, prompts, toolGate, start, afterFollowUps } = setup();
     const { done } = await start();
@@ -2626,71 +2643,63 @@ describe('a run started on a thread whose run of the same agent is parked', () =
 });
 
 describe('messages another process queued behind a run in flight', () => {
-  // Rows queued behind a storage-backed run all become pending when it ends: the follow-up starts with the oldest and
-  // its first model request claims the rest. A run that keeps its signals in this process starts one turn per message.
+  // Each can be from someone else, so none may join the turn of another.
   it.each([
-    ['signals kept in memory storage', () => new ObservedMemory(), 1],
-    ['signals kept in this process', () => new NoPendingSignalsMemory(), 2],
-  ] as const)(
-    'runs them after the run, in %s, in the expected number of turns, each once',
-    async (_case, createMemoryStore, followUpTurns) => {
-      const memoryStore = createMemoryStore();
-      const { agent, scope, prompts, promptsReached, toolGate, start, afterFollowUps } = setup({ memoryStore });
-      const run = await start();
-      const runId = run.stream.runId;
-      const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
-      const forward = async (contents: string) => {
-        const signal = createSignal({ type: 'user', contents });
-        const admitted = gate();
-        await agent.getPubSub().subscribe(topic, event => {
-          const data = event.data as { type?: string; signalId?: string };
-          if (data?.type === 'user-message-admitted' && data.signalId === signal.id) admitted.release();
-        });
-        await agent.getPubSub().publish(topic, {
-          type: 'signal-enqueued',
-          runId,
-          data: { type: 'signal-enqueued', runId, signal, sourceId: 'other-process', queued: true },
-        });
-        await admitted.promise;
-        return signal;
-      };
-      const first = await forward('QUEUED_ELSEWHERE_FIRST');
-      const second = await forward('QUEUED_ELSEWHERE_SECOND');
-      toolGate.release();
-      await run.done;
-      // The run's two requests, then its follow-ups; the barrier is queued once the last follow-up started.
-      await promptsReached(2 + followUpTurns);
-      await afterFollowUps();
+    ['signals kept in memory storage', () => new ObservedMemory()],
+    ['signals kept in this process', () => new NoPendingSignalsMemory()],
+  ] as const)('runs them after the run, in %s, each in a turn of its own', async (_case, createMemoryStore) => {
+    const memoryStore = createMemoryStore();
+    const { agent, scope, prompts, promptsReached, toolGate, start, afterFollowUps } = setup({ memoryStore });
+    const run = await start();
+    const runId = run.stream.runId;
+    const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+    const forward = async (contents: string) => {
+      const signal = createSignal({ type: 'user', contents });
+      const admitted = gate();
+      await agent.getPubSub().subscribe(topic, event => {
+        const data = event.data as { type?: string; signalId?: string };
+        if (data?.type === 'user-message-admitted' && data.signalId === signal.id) admitted.release();
+      });
+      await agent.getPubSub().publish(topic, {
+        type: 'signal-enqueued',
+        runId,
+        data: { type: 'signal-enqueued', runId, signal, sourceId: 'other-process', queued: true },
+      });
+      await admitted.promise;
+      return signal;
+    };
+    const first = await forward('QUEUED_ELSEWHERE_FIRST');
+    const second = await forward('QUEUED_ELSEWHERE_SECOND');
+    toolGate.release();
+    await run.done;
+    // The run's two requests, then its follow-ups; the barrier is queued once the last follow-up started.
+    await promptsReached(4);
+    await afterFollowUps();
 
-      if (memoryStore instanceof ObservedMemory) {
-        expect(memoryStore.calls.filter(call => call.op === 'enqueue')).toEqual([
-          { op: 'enqueue', id: first.id, toRunId: runId },
-          { op: 'enqueue', id: second.id, toRunId: runId },
-        ]);
-      }
-      const counts = (prompt: unknown) => [
-        occurrences(prompt, 'QUEUED_ELSEWHERE_FIRST'),
-        occurrences(prompt, 'QUEUED_ELSEWHERE_SECOND'),
-      ];
-      // Neither reaches the run they waited for.
-      expect(prompts.slice(0, 2).map(counts)).toEqual([
-        [0, 0],
-        [0, 0],
+    if (memoryStore instanceof ObservedMemory) {
+      expect(memoryStore.calls.filter(call => call.op === 'enqueue')).toEqual([
+        { op: 'enqueue', id: first.id, toRunId: runId },
+        { op: 'enqueue', id: second.id, toRunId: runId },
       ]);
-      const followUps = prompts.slice(2).filter(prompt => !textOf(prompt).includes(BARRIER));
-      expect(followUps.map(counts)).toEqual(
-        followUpTurns === 1
-          ? [[1, 1]]
-          : [
-              [1, 0],
-              [1, 1],
-            ],
-      );
-      // A later turn has each once, as history.
-      const barrierPrompt = prompts.find(prompt => textOf(prompt).includes(BARRIER));
-      expect(counts(barrierPrompt)).toEqual([1, 1]);
-    },
-  );
+    }
+    const counts = (prompt: unknown) => [
+      occurrences(prompt, 'QUEUED_ELSEWHERE_FIRST'),
+      occurrences(prompt, 'QUEUED_ELSEWHERE_SECOND'),
+    ];
+    // Neither reaches the run they waited for.
+    expect(prompts.slice(0, 2).map(counts)).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    const followUps = prompts.slice(2).filter(prompt => !textOf(prompt).includes(BARRIER));
+    expect(followUps.map(counts)).toEqual([
+      [1, 0],
+      [1, 1],
+    ]);
+    // A later turn has each once, as history.
+    const barrierPrompt = prompts.find(prompt => textOf(prompt).includes(BARRIER));
+    expect(counts(barrierPrompt)).toEqual([1, 1]);
+  });
 });
 
 describe('a parked run resumed in another process', () => {

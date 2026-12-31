@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { getCallbackUrlCandidates } from '@mastra/mcp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadMcpConfig } from '../config.js';
@@ -18,7 +19,8 @@ const mcpMocks = vi.hoisted(() => {
 });
 
 // Mock @mastra/mcp before importing manager
-vi.mock('@mastra/mcp', () => {
+vi.mock('@mastra/mcp', async importOriginal => {
+  const { getCallbackUrlCandidates } = await importOriginal<typeof import('@mastra/mcp')>();
   /**
    * The real client calls `onServerSettled` once per server as discovery settles.
    * Emulate that from whatever aggregate result a test's listing mock returns, and
@@ -54,7 +56,7 @@ vi.mock('@mastra/mcp', () => {
       },
     });
   };
-  return { ...mcpMocks, MCPClient, MCP_DISCOVERY_TIMEOUT_CODE: 'MCP_DISCOVERY_TIMEOUT' };
+  return { ...mcpMocks, MCPClient, getCallbackUrlCandidates, MCP_DISCOVERY_TIMEOUT_CODE: 'MCP_DISCOVERY_TIMEOUT' };
 });
 
 // Mock config module to control what loadMcpConfig returns
@@ -179,6 +181,77 @@ describe('createMcpManager', () => {
       expect(serverDef.requestInit).toEqual({ headers: { Authorization: 'Bearer tok' } });
     });
 
+    it('passes tasks that fail on input, without an input-request handler, for an http server with tasks on', async () => {
+      setupConfig({ mcpServers: { remote: { url: 'https://mcp.example.com/mcp', tasks: { maxWaitMs: 60_000 } } } });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { remote: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['remote']!;
+      expect(serverDef.tasks).toEqual({ maxWaitMs: 60_000, suspendOnInput: false });
+      // A handler would also advertise elicitation, inviting input requests Mastra Code can't answer.
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
+    it('passes tasks for a stdio server with tasks on', async () => {
+      setupConfig({ mcpServers: { fs: { command: 'npx', tasks: true } } });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { fs: {} }, errors: {} });
+        this.disconnect = vi.fn();
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['fs']!;
+      expect(serverDef.tasks).toEqual({ suspendOnInput: false });
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
+    it('leaves tasks and inputRequests off when a server does not enable tasks', async () => {
+      setupConfig({
+        mcpServers: { fs: { command: 'npx' }, remote: { url: 'https://mcp.example.com/mcp' } },
+      });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { fs: {}, remote: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const servers = MockedMCPClient.mock.calls[0]![0]!.servers;
+      for (const name of ['fs', 'remote']) {
+        expect(servers[name]).not.toHaveProperty('tasks');
+        expect(servers[name]).not.toHaveProperty('inputRequests');
+      }
+    });
+
+    it('passes tasks for programmatically registered servers', async () => {
+      setupConfig({});
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { sdk: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test', undefined, {
+        sdk: { url: 'https://mcp.example.com/mcp', tasks: { pollIntervalMs: 1000 } },
+      });
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['sdk']!;
+      expect(serverDef.tasks).toEqual({ pollIntervalMs: 1000, suspendOnInput: false });
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
     it('builds http server def without headers', async () => {
       const httpConfig: McpHttpServerConfig = { url: 'https://mcp.example.com/mcp' };
       setupConfig({ mcpServers: { remote: httpConfig } });
@@ -225,7 +298,7 @@ describe('createMcpManager', () => {
         expect.objectContaining({
           redirectUrl: 'http://localhost:3000/oauth/callback',
           clientMetadata: {
-            redirect_uris: ['http://localhost:3000/oauth/callback'],
+            redirect_uris: expect.arrayContaining(['http://localhost:3000/oauth/callback']),
             client_name: 'Remote MCP',
             grant_types: ['authorization_code', 'refresh_token'],
             response_types: ['code'],
@@ -265,7 +338,7 @@ describe('createMcpManager', () => {
         expect.objectContaining({
           redirectUrl: 'http://localhost:3118/callback',
           clientMetadata: expect.objectContaining({
-            redirect_uris: ['http://localhost:3118/callback'],
+            redirect_uris: expect.arrayContaining(['http://localhost:3118/callback']),
           }),
         }),
       );
@@ -1246,12 +1319,17 @@ describe('createMcpManager', () => {
       expect(MockedMCPOAuthClientProvider).toHaveBeenCalledTimes(1);
       const options = MockedMCPOAuthClientProvider.mock.calls[0]![0]!;
       expect(options.redirectUrl).toBe('http://127.0.0.1:1458/oauth/callback');
-      expect(options.clientMetadata.redirect_uris).toEqual(['http://127.0.0.1:1458/oauth/callback']);
+      // Every port the callback server may fall back to is registered.
+      expect(options.clientMetadata.redirect_uris).toEqual(
+        getCallbackUrlCandidates('http://127.0.0.1:1458/oauth/callback').map(String),
+      );
       // No pre-registered client: the Client ID Metadata Document is the identity.
       expect(options.clientInformation).toBeUndefined();
       expect(options.clientMetadataUrl).toBe('https://code.mastra.ai/.well-known/oauth-client/mastracode.json');
       expect(options.clientMetadata.client_id).toBe('https://code.mastra.ai/.well-known/oauth-client/mastracode.json');
       expect(options.clientMetadata.client_name).toBe('Mastra Code');
+      // Dynamic registration must create a public client, not one with a secret.
+      expect(options.clientMetadata.token_endpoint_auth_method).toBe('none');
 
       // The provider is attached to the live server def so the client sees it
       const serverDef = (MockedMCPClient.mock.calls[0]![0]! as any).servers['api'];

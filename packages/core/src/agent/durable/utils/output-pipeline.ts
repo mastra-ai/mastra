@@ -6,6 +6,7 @@ import type { ProcessorState, ProcessorStreamWriter } from '../../../processors'
 import { ProcessorRunner } from '../../../processors/runner';
 import type { RequestContext } from '../../../request-context';
 import type { ChunkType } from '../../../stream/types';
+import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../../workflows/constants';
 import { restoreRequestContext } from '../../request-context-snapshot';
 import { emitChunkEvent } from '../../streams/events';
 import { isDurableAgentLike } from '../../types';
@@ -150,9 +151,6 @@ export async function resolveOutputPipeline(options: {
   return outputPipelineFromEntry(entry, agentName, logger);
 }
 
-/** Persisted statuses a durable agent run never leaves. */
-const ENDED_RUN_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
-
 /**
  * Whether the run's stored status says it is parked. A produced thread stream takes nothing of a parked run until it
  * resumes, so a background result that lands meanwhile stays off the thread. A missing status says nothing.
@@ -176,7 +174,7 @@ export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: st
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');
     const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-    return !!status && ENDED_RUN_STATUSES.has(status);
+    return !!status && TERMINAL_WORKFLOW_RUN_STATUSES.has(status);
   } catch {
     return false;
   }

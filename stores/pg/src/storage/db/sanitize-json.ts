@@ -25,9 +25,9 @@ export function toPgText(value: string): string {
   return repair(value);
 }
 
-/** Serialize JSON values without emitting Unicode sequences PostgreSQL rejects. */
-export function toPgJson(value: unknown): string {
-  const json = JSON.stringify(value);
+/** Serialize JSON values without emitting Unicode sequences PostgreSQL rejects. `replacer` is `JSON.stringify`'s. */
+export function toPgJson(value: unknown, replacer?: (key: string, value: any) => unknown): string {
+  const json = JSON.stringify(value, replacer);
   if (json === undefined || !/\\u(?:0000|[dD][89a-fA-F][0-9a-fA-F]{2})/.test(json)) return json;
   return JSON.stringify(repairJson(JSON.parse(json)));
 }

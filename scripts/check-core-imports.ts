@@ -145,7 +145,11 @@ function getPackagesToCheck() {
   }
 
   const packages: PackageInfo[] = [];
-  const defaultPackageRoots = [join(repoRoot, 'packages', 'server'), ...findPackageRoots(join(repoRoot, 'stores'))];
+  const defaultPackageRoots = [
+    join(repoRoot, 'packages', 'server'),
+    ...findPackageRoots(join(repoRoot, 'stores')),
+    ...findPackageRoots(join(repoRoot, 'pubsub')),
+  ];
 
   for (const packageRoot of defaultPackageRoots) {
     const packageInfo = getPackageInfo(packageRoot);
@@ -227,13 +231,18 @@ function extractTarball(tarball: string, tempDir: string) {
   return join(tempDir, 'package');
 }
 
-function packLocalCore(version: string, tempDir: string) {
-  if (corePackageJson.version !== version) {
+function packLocalCore(version: string, coreRange: string, tempDir: string) {
+  const localVersion = corePackageJson.version;
+  // Until the floor is released, the local prerelease of that same version is the closest to it.
+  const isPrereleaseOfFloor =
+    localVersion.startsWith(`${version}-`) && semver.satisfies(localVersion, resolveCoreSemverRange(coreRange));
+
+  if (localVersion !== version && !isPrereleaseOfFloor) {
     return undefined;
   }
 
   console.info(
-    `@mastra/core@${version} is not available from npm; packing local ${relative(repoRoot, corePackageRoot)} because its version matches`,
+    `@mastra/core@${version} is not available from npm; packing local ${relative(repoRoot, corePackageRoot)} (${localVersion}) because its version matches`,
   );
 
   if (!existsSync(join(corePackageRoot, 'dist'))) {
@@ -281,7 +290,7 @@ function extractCorePackage(packVersion: string, coreRange: string, tempDir: str
   let packedVersion = packVersion;
 
   if (pack.status !== 0) {
-    const localCoreRoot = packLocalCore(packVersion, tempDir);
+    const localCoreRoot = packLocalCore(packVersion, coreRange, tempDir);
 
     if (localCoreRoot) {
       return localCoreRoot;
@@ -473,7 +482,8 @@ function checkPackage(packageInfo: PackageInfo, floorCoreRoot: string, tempRoot:
   } else {
     console.error(`✗ ${packageInfo.name} @mastra/core value imports are not compatible with the peer dependency floor`);
     console.error(
-      `  Either avoid newer @mastra/core value imports or bump the peer dependency floor in ${relative(repoRoot, packageInfo.packageJsonPath)}`,
+      `  Either avoid newer @mastra/core value imports or bump the peer dependency floor in ${relative(repoRoot, packageInfo.packageJsonPath)}\n` +
+        '  The floor must be a stable version written like ">=1.92.0-0 <2.0.0-0", never an alpha',
     );
   }
 

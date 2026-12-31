@@ -3,7 +3,7 @@ import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
 /**
- * One step of a phase in the panel: Starts, Agent runs, Ends, Allowed moves, Outcomes. Step icons sit in the
+ * One step of a phase in the panel: Starts, Agent runs, Tools, Ends, Allowed moves, Outcomes. Step icons sit in the
  * header's icon column, each joined to the next by a line, and the step's settings line up with its title, so the
  * panel reads top to bottom in the order a card meets them.
  */

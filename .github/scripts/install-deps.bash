@@ -22,7 +22,9 @@ for package_json in $changed_files; do
     dir=$(dirname "$package_json")
     echo "Installing dependencies in $dir"
     cd "$dir"
-    pnpm install --no-frozen-lockfile
+    # Lockfile resolution needs no install scripts or pnpmfile hooks; --ignore-scripts alone
+    # still runs .pnpmfile.cjs, and the PAT push later runs on this runner.
+    pnpm install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile
     cd - > /dev/null
   fi
 done
@@ -38,6 +40,9 @@ fi
 lockfile_changes=$(git status --porcelain -- ':(glob)**/pnpm-lock.yaml')
 if [ -n "$lockfile_changes" ]; then
   git add -- ':(glob)**/pnpm-lock.yaml'
-  git commit -m "chore: update pnpm-lock.yaml files"
-  git push
+  git -c core.hooksPath=/dev/null commit -m "chore: update pnpm-lock.yaml files"
+  # The workflow pushes in a separate step that holds the token.
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "committed=true" >> "$GITHUB_OUTPUT"
+  fi
 fi

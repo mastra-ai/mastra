@@ -2,6 +2,7 @@ import { Agent } from '../agent';
 import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
+import type { RunHookEvent, RunHooks } from '../agent/run-hooks';
 import { isUserAuthoredMessage } from '../agent/signals';
 import type { ActiveThreadRun } from '../agent/thread-stream-runtime';
 import type { AgentInstructions, ToolsInput, ToolsetsInput } from '../agent/types';
@@ -41,8 +42,10 @@ import type {
   StorageListMessagesOutput,
 } from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
+import type { RequireToolApproval } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
+import { boundedStringify } from '../utils/safe-stringify';
 import type { Workspace } from '../workspace/workspace';
 
 import { SessionNotStartedError } from './errors';
@@ -54,6 +57,7 @@ import {
   RUN_MODE_ID_CONTEXT_KEY,
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
+  isSessionPreferenceKey,
   migratePersistedModelSelection,
   readPermissionRules,
   runModelPersistenceOperation,
@@ -80,14 +84,22 @@ import type {
   AgentControllerSessionCreatedListener,
   AgentControllerSessionCreatedOptions,
   AgentControllerSessionDeletedListener,
+  AgentControllerThinkingLevel,
   AgentControllerThread,
   ModelAuthStatus,
   TokenUsage,
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
-import type { ControllerRunBinding } from './worker-run-binding';
-import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
+import type { ControllerRunBinding, ControllerRunPins } from './worker-run-binding';
+import {
+  CONTROLLER_ENTRY_FOR_RUN,
+  CONTROLLER_RUN_BINDING_KEY,
+  CONTROLLER_RUN_HOOKS,
+  CONTROLLER_WAKE_OPTIONS,
+  controllerRunBindingSchema,
+  restoredWorkerControllerContexts,
+} from './worker-run-binding';
 
 type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
 
@@ -264,6 +276,10 @@ export function buildFableFallbackProviderOptions(
 
 /** How much of the tail a rename reads: enough to say where the thread went, bounded so a long thread costs no more than a short one. */
 const TITLE_WINDOW_MESSAGES = 20;
+/** Thread metadata key holding the ids of the latest step events counted in its token total. */
+const COUNTED_USAGE_EVENTS_KEY = 'mastra.agentController.countedUsageEvents';
+/** Redelivered step events arrive close to the original, so only the latest ids are kept. */
+const COUNTED_USAGE_EVENTS_LIMIT = 100;
 const THREAD_PAGE_FLOOR = 50;
 
 /**
@@ -298,7 +314,7 @@ export class AgentController<TState = {}> {
   private config: AgentControllerConfig<TState>;
   private initPromise: Promise<void> | undefined = undefined;
   readonly #metadataWriteQueues = new Map<string, Promise<void>>();
-  readonly #pendingTokenUsage = new Map<string, { usage: TokenUsage; total?: TokenUsage; revision: number }>();
+  readonly #pendingTokenUsage = new Map<string, { steps: Map<string, TokenUsage>; revision: number }>();
   private browser: DynamicArgument<MastraBrowser | undefined> = undefined;
   private workspace: DynamicArgument<Workspace | undefined> = undefined;
   private intervalTimers = new Map<string, { timer: NodeJS.Timeout; shutdown?: () => void | Promise<void> }>();
@@ -321,6 +337,7 @@ export class AgentController<TState = {}> {
   readonly #sessionCreatedListeners: Array<{
     listener: AgentControllerSessionCreatedListener<TState>;
     blocking: boolean;
+    workerRestore: boolean;
   }> = [];
   readonly #sessionDeletedListeners: AgentControllerSessionDeletedListener<TState>[] = [];
   /**
@@ -348,6 +365,8 @@ export class AgentController<TState = {}> {
     view: ReturnType<SessionState<TState>['retain']>;
     retained: boolean;
   }>('agent-controller.executionView');
+  /** The run each execution's controller entry reads its model and pins through; it becomes the run's binding. */
+  readonly #runPins = new WeakMap<object, ControllerRunPins>();
   readonly #executionViews = new WeakMap<
     object,
     {
@@ -429,12 +448,19 @@ export class AgentController<TState = {}> {
    * listener setup. A blocking listener must not call `createSession()` for
    * the same session id it is initializing: that lookup awaits the
    * in-flight creation that is awaiting the listener, which deadlocks.
+   *
+   * Pass `workerRestore: true` to also run the listener when a durable step
+   * rebuilds the session from the run binding. That session starts from
+   * `initialState` and is not live: use the option only for listeners that
+   * restore state from storage, never for ones that track or observe sessions.
+   * The listener's second argument is `{ restored: true }` for a rebuilt
+   * session and `{ restored: false }` for one `createSession()` built.
    */
   onSessionCreated(
     listener: AgentControllerSessionCreatedListener<TState>,
     options?: AgentControllerSessionCreatedOptions,
   ): () => void {
-    const entry = { listener, blocking: options?.blocking === true };
+    const entry = { listener, blocking: options?.blocking === true, workerRestore: options?.workerRestore === true };
     this.#sessionCreatedListeners.push(entry);
     return () => {
       const index = this.#sessionCreatedListeners.indexOf(entry);
@@ -444,14 +470,16 @@ export class AgentController<TState = {}> {
     };
   }
 
+  /** Runs every session-created listener for a live session `createSession()` built. */
   async #notifySessionCreated(session: Session<TState>): Promise<void> {
     const entries = [...this.#sessionCreatedListeners];
+    const info = { restored: false };
     // Blocking listeners complete sequentially, in registration order, before
     // fire-and-forget listeners can observe the session.
     for (const { listener, blocking } of entries) {
       if (!blocking) continue;
       try {
-        await listener(session);
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -459,10 +487,30 @@ export class AgentController<TState = {}> {
     for (const { listener, blocking } of entries) {
       if (blocking) continue;
       try {
-        const result = listener(session);
+        const result = listener(session, info);
         if (result && typeof result === 'object' && 'catch' in result) {
           (result as Promise<void>).catch(error => console.error('Error in session-created listener:', error));
         }
+      } catch (error) {
+        console.error('Error in session-created listener:', error);
+      }
+    }
+  }
+
+  /**
+   * Runs the `workerRestore` listeners for a session a durable step rebuilt.
+   * Other listeners stay create-only: they register live sessions or observe
+   * them, and a rebuilt session is never torn down through
+   * {@link onSessionDeleted}. Every listener is awaited in registration order,
+   * regardless of `blocking`, so the step reads the hydrated state, and
+   * receives `{ restored: true }` so it can skip work meant for live sessions.
+   */
+  async #notifyWorkerRestore(session: Session<TState>): Promise<void> {
+    const info = { restored: true };
+    for (const { listener, workerRestore } of [...this.#sessionCreatedListeners]) {
+      if (!workerRestore) continue;
+      try {
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -556,6 +604,19 @@ export class AgentController<TState = {}> {
       getAgents: () => this.backingAgents(),
       getRunScope: runId => this.getMastra()?.__getRunScope(runId),
       releaseSuspendedRun: async runId => {
+        // The parked stream never finishes, so its own cleanup never frees the run's
+        // state, which holds this session through the run's request context (#30743).
+        // Settled before the snapshot deletes below: closing a parked run's stored signals reads its snapshot.
+        const releases = await Promise.allSettled(
+          [...this.backingAgents()].map(agent => agent.__releaseEndedDurableRun(runId)),
+        );
+        for (const release of releases) {
+          if (release.status === 'rejected') {
+            this.getMastra()?.getLogger()?.warn(`[AgentController:${this.id}] Failed to release parked run ${runId}`, {
+              error: release.reason,
+            });
+          }
+        }
         const mastra = this.getMastra();
         if (!mastra) return;
         mastra.__unregisterInternalWorkflow(AGENTIC_LOOP_WORKFLOW_ID, runId);
@@ -579,7 +640,7 @@ export class AgentController<TState = {}> {
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
-      buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),
+      buildSharedRunOptions: (requestContext, run) => this.buildSharedRunOptions(session, requestContext, run),
       resolveModeActiveTools: (modeId, requestContext) => this.resolveModeActiveTools(session, modeId, requestContext),
       onSessionDeleted: listener =>
         this.onSessionDeleted(deleted => {
@@ -768,13 +829,18 @@ export class AgentController<TState = {}> {
               throw new Error(`Thread not found: ${threadId}`);
             }
             await session.thread.switch({ threadId, requestContext });
+          } else if (resumeOnly) {
+            // The thread was deleted after the resume was checked: resuming never creates one.
+            throw new SessionNotStartedError(effectiveResourceId);
           } else {
             await session.thread.create({ id: threadId, requestContext });
           }
         } else if (createInitialThread && !resumeOnly && session.thread.getId() === null) {
           await session.thread.create({ requestContext });
         }
-        // A deletion may have started during the thread-rebinding awaits.
+        // Another replica may have switched the thread's model since this session was cached.
+        await session.model.syncFromPersisted();
+        // A deletion may have started during the awaits above.
         pendingDeletion = this.#deletionsInProgress.get(registryKey);
         if (pendingDeletion) {
           await pendingDeletion;
@@ -851,22 +917,33 @@ export class AgentController<TState = {}> {
       await this.#requireRecoverableThread(effectiveResourceId, tags, initialState, overrides.threadId);
     }
     const defaultMode = this.#defaultMode;
+    // A dynamic workspace can hold this context past session creation (e.g. a
+    // remote sandbox pins its root on the first file operation). Once the
+    // session exists, route state through it so late writes are not lost on
+    // this pre-session copy.
+    let liveSession: Session<TState> | undefined;
+    const readState = (): Readonly<TState> =>
+      liveSession ? liveSession.state.get() : (initialState as Readonly<TState>);
+    const writeState = async (updates: Partial<TState>): Promise<void> => {
+      if (liveSession) await liveSession.state.set(updates);
+      else initialState = { ...initialState, ...updates };
+    };
+    const updateState = async <TResult>(
+      updater: AgentControllerRequestStateUpdater<TState, TResult>,
+    ): Promise<TResult> => {
+      if (liveSession) return liveSession.state.update(updater);
+      const result = await updater(initialState as Readonly<TState>);
+      // The session may have been created while the updater ran.
+      if (result.updates) await writeState(result.updates);
+      return result.result;
+    };
     requestContext.set('controller', {
       controllerId: this.id,
       harnessId: this.id,
       state: initialState,
-      getState: () => initialState,
-      setState: (updates: Partial<TState>) => {
-        initialState = { ...initialState, ...updates };
-      },
-      updateState: (updater: AgentControllerRequestStateUpdater<TState, unknown>) => {
-        return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-          if (result.updates) {
-            initialState = { ...initialState, ...result.updates };
-          }
-          return result.result;
-        });
-      },
+      getState: readState,
+      setState: writeState,
+      updateState,
       threadId: null,
       resourceId: effectiveResourceId,
       sessionId: id,
@@ -876,21 +953,7 @@ export class AgentController<TState = {}> {
         resourceId: effectiveResourceId,
         modeId: defaultMode.id,
         modelId: defaultMode.defaultModelId ?? '',
-        state: {
-          get: () => initialState as Readonly<TState>,
-          set: (updates: Partial<TState>) => {
-            initialState = { ...initialState, ...updates };
-            return Promise.resolve();
-          },
-          update: <TResult>(updater: AgentControllerRequestStateUpdater<TState, TResult>) => {
-            return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-              if (result.updates) {
-                initialState = { ...initialState, ...result.updates };
-              }
-              return result.result;
-            });
-          },
-        },
+        state: { get: readState, set: writeState, update: updateState },
       },
       getSubagentModelId: (params?: { agentType?: string }) => {
         const sub = this.config.subagents?.find(s => s.id === params?.agentType);
@@ -928,6 +991,7 @@ export class AgentController<TState = {}> {
         browser: browserToConnect,
       }),
     );
+    liveSession = session;
 
     if (overrides?.threadId) {
       const existingThread = await session.thread.getById({ threadId: overrides.threadId });
@@ -940,6 +1004,9 @@ export class AgentController<TState = {}> {
         session.thread.set({ threadId: existingThread.id });
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
+      } else if (overrides.resumeOnly) {
+        // The thread was deleted after #requireRecoverableThread checked it: resuming never creates one.
+        throw new SessionNotStartedError(effectiveResourceId);
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }
@@ -1039,6 +1106,8 @@ export class AgentController<TState = {}> {
       resourceId: session?.identity.getResourceId(),
       sessionId,
     });
+    // Another replica may have switched the thread's model since this session was cached.
+    await session?.model.syncFromPersisted();
     return session;
   }
 
@@ -1363,26 +1432,30 @@ export class AgentController<TState = {}> {
         throw error;
       }
     };
+    const listThreads: ThreadDataStore['listThreads'] = async ({ resourceId, includeForkedSubagents, metadata }) => {
+      const memory = await getConfiguredMemory();
+      if (!memory || typeof memory.listThreads !== 'function') {
+        return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
+      }
+      const result = await memory.listThreads({
+        filter: {
+          ...(resourceId === undefined ? {} : { resourceId }),
+          ...(metadata === undefined ? {} : { metadata }),
+        },
+        perPage: false,
+      });
+      return (
+        includeForkedSubagents
+          ? result.threads
+          : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
+      ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
+    };
     return {
-      listThreads: async ({ resourceId, includeForkedSubagents, metadata }) => {
-        const memory = await getConfiguredMemory();
-        if (!memory || typeof memory.listThreads !== 'function') {
-          return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
-        }
-        const result = await memory.listThreads({
-          filter: {
-            ...(resourceId === undefined ? {} : { resourceId }),
-            ...(metadata === undefined ? {} : { metadata }),
-          },
-          perPage: false,
-        });
-        return (
-          includeForkedSubagents
-            ? result.threads
-            : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
-        ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
-      },
+      listThreads,
+      controllerId: this.id,
       getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
+      // Without controller storage, thread rows live only in the configured memory.
+      listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),
       getById: async ({ threadId }) => {
         // Thread rows are controller state and persistThreadRow always writes
         // them to controller storage when it exists, so read them there, as
@@ -1472,6 +1545,15 @@ export class AgentController<TState = {}> {
         });
       },
       firstUserMessages: async ({ threadIds }) => {
+        // Storage first, like listMessages: session-created hooks call this before any caller
+        // context exists, and resolving the configured memory can require one.
+        if (this.#resolveStorage()) {
+          try {
+            return await this.queryFirstUserMessages({ threadIds });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+          }
+        }
         const memory = await getConfiguredMemory();
         if (!memory) return this.queryFirstUserMessages({ threadIds });
         const firstUserMessages = new Map<string, MastraDBMessage>();
@@ -1490,6 +1572,11 @@ export class AgentController<TState = {}> {
       setMetadata: ({ threadId, key, value }) => this.writeThreadMetadataValue({ threadId, key, value }),
       deleteMetadata: ({ threadId, key }) => this.removeThreadMetadataValue({ threadId, key }),
       setMetadataValues: ({ threadId, values }) => this.writeThreadMetadataValues(threadId, values),
+      getStorageMetadata: async ({ threadId }) => {
+        if (!this.#resolveStorage()) return undefined;
+        const thread = await (await this.getMemoryStorage()).getThreadById({ threadId });
+        return thread ? ((thread.metadata as Record<string, unknown> | undefined) ?? {}) : null;
+      },
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
@@ -1595,7 +1682,8 @@ export class AgentController<TState = {}> {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<void> {
-    if (!this.#resolveStorage()) return;
+    const storage = this.#resolveStorage();
+    if (!storage) return;
     // Delete through memory first: Memory.deleteThread reads the row to find
     // the resourceId it needs for observational-memory cleanup, and if the
     // controller row goes first a failure here leaves nothing to retry against.
@@ -1603,10 +1691,16 @@ export class AgentController<TState = {}> {
     // asked to delete a row it has: a thread made with create() exists only in
     // controller storage, and when both resolve to the same store the first
     // delete already removed it.
+    // Agents write tasks and goals to this store. Memory.deleteThread runs first
+    // when configured: it can reject the delete (e.g. a thread with child
+    // branches), and state must survive that. Without Memory, nothing can reject,
+    // so state is cleared before the controller row goes and a failure here
+    // leaves the thread in place to retry.
     if (this.config.memory) {
       const memory = await this.resolveMemory(session, requestContext);
       if (await memory.getThreadById({ threadId })) await memory.deleteThread(threadId);
     }
+    await (await storage.getStore('threadState'))?.deleteAllStates({ threadId });
     const memoryStorage = await this.getMemoryStorage();
     if (await memoryStorage.getThreadById({ threadId })) await memoryStorage.deleteThread({ threadId });
   }
@@ -1836,6 +1930,7 @@ export class AgentController<TState = {}> {
         const thread = await memoryStorage.getThreadById({ threadId });
         if (!thread) throw new Error(`Thread ${threadId} not found`);
         const settings = typeof values === 'function' ? values(thread.metadata ?? {}) : values;
+        if (Object.keys(settings).length === 0) return;
         const metadata = { ...thread.metadata, ...settings };
         for (const key of Object.keys(settings)) {
           if (settings[key] === undefined) delete metadata[key];
@@ -1901,32 +1996,41 @@ export class AgentController<TState = {}> {
 
   /**
    * Switch the model of a resource's stored thread without creating a session.
-   * A live session bound to that thread switches immediately; otherwise the
-   * selection is persisted and applies when a session next loads the thread.
-   * Returns whether the switch reached a live session.
+   * A live session bound to that thread takes the selection immediately; otherwise
+   * it is persisted and applies when a session next loads the thread. Either way
+   * it applies from the thread's next run: a run in progress finishes on the model
+   * it started with. Returns whether the switch reached a live session.
+   *
+   * `metadata` is saved in the same write as the selection, and an `undefined` value removes its key.
    */
   async setThreadModel({
     resourceId,
     threadId,
     modelId,
+    thinkingLevel,
+    metadata,
   }: {
     resourceId: string;
     threadId: string;
     modelId: string;
+    thinkingLevel?: AgentControllerThinkingLevel;
+    metadata?: Record<string, unknown>;
   }): Promise<{ live: boolean }> {
     const thread = await this.queryThreadById({ threadId });
     if (!thread || thread.resourceId !== resourceId) throw new Error('Thread not found for session.');
     for (const pending of this.#sessionsById.values()) {
       const live = await pending.catch(() => undefined);
       if (live?.identity.getResourceId() === resourceId && live.thread.getId() === threadId) {
-        await live.model.switch(modelId);
+        await live.model.switch(modelId, { thinkingLevel, metadata });
         return { live: true };
       }
     }
     await runModelPersistenceOperation(threadId, () =>
       this.writeThreadMetadataValues(threadId, {
+        ...metadata,
         currentModelId: modelId,
         [MODEL_PERSISTENCE_VERSION_KEY]: MODEL_PERSISTENCE_VERSION,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       }),
     );
     return { live: false };
@@ -2327,8 +2431,8 @@ export class AgentController<TState = {}> {
    * `buildAgentMessageStreamOptions` so the agent's own instructions are
    * never mutated.
    */
-  private resolveCurrentModeInstructions(session: Session<TState>): string | undefined {
-    const mode = session.mode.resolve();
+  private resolveCurrentModeInstructions(session: Session<TState>, modeId?: string): string | undefined {
+    const mode = modeId ? session.mode.resolveId(modeId) : session.mode.resolve();
     const combined = [this.#instructions ?? '', mode?.instructions ?? ''].filter(Boolean).join('\n');
     return combined || undefined;
   }
@@ -2384,7 +2488,21 @@ export class AgentController<TState = {}> {
   async getCurrentModelAuthStatus(session: Session<TState>): Promise<ModelAuthStatus> {
     const modelId = session.model.get();
     if (!modelId) return { hasAuth: true };
+    return this.#resolveModelAuthStatus(modelId);
+  }
 
+  /**
+   * Check if a model's provider has authentication configured (API key, stored
+   * credential or OAuth), through the same {@link GatewayManager} auth chain the
+   * model router uses at run time. Does not need the model catalog, so it also
+   * answers when catalog discovery fails. Gateway-chain failures return
+   * `hasAuth: false`.
+   */
+  async getModelAuthStatus(modelId: string): Promise<ModelAuthStatus> {
+    return this.#resolveModelAuthStatus(modelId);
+  }
+
+  async #resolveModelAuthStatus(modelId: string): Promise<ModelAuthStatus> {
     // hasAuth returns false for expected missing-auth/missing-gateway cases.
     // It rethrows unexpected gateway failures (token exchange errors, network
     // bugs) — catch those here so the UI auth-status endpoint stays stable
@@ -2725,6 +2843,23 @@ export class AgentController<TState = {}> {
     // thread) may have persisted a different model; the per-instance cache would
     // otherwise run with a stale selection. No-op when already in sync.
     await session.model.syncFromPersisted();
+    // Saved with the run, so another server can rebuild it. It also holds the run's own copy of the
+    // model and of what the host pins: the request context reads and writes this object, so the
+    // model this server resolves and the one another server resolves for a later step are the same.
+    const binding: ControllerRunBinding = {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+      pins: {},
+    };
+    // These options can wait in a queue behind another run. The run takes the model selected when
+    // it starts, not the one selected when it was queued, so nothing read while they are built
+    // fixes it.
+    let handedOut = false;
     const requestContext = await this.buildRequestContext(session, requestContextInput, {
       abortSignal,
       resourceId,
@@ -2732,6 +2867,8 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       modeId,
       execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
     });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
@@ -2753,15 +2890,8 @@ export class AgentController<TState = {}> {
     }
 
     const streamOptions: Record<string, unknown> = {
-      ...this.buildSharedRunOptions(session, requestContext),
-      memory: {
-        thread: runThreadId,
-        resource: resourceId,
-        // Titling outlives the run, so the thread it named is the one captured here,
-        // not whichever thread the session happens to hold when the model answers.
-        onTitleGenerated: (title: string) =>
-          session.emit({ type: 'thread_title_updated', threadId: runThreadId, title }),
-      },
+      ...this.buildSharedRunOptions(session, requestContext, { agentId: this.getCurrentAgent(session).id, modeId }),
+      memory: { thread: runThreadId, resource: resourceId },
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {
@@ -2794,15 +2924,6 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
-      controllerId: this.id,
-      agentId: this.getCurrentAgent(session).id,
-      sessionId: session.identity.getId(),
-      ownerId: session.identity.getOwnerId(),
-      resourceId,
-      threadId: runThreadId,
-      modeId,
-    } satisfies ControllerRunBinding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2813,6 +2934,73 @@ export class AgentController<TState = {}> {
       streamOptions.activeTools = activeTools;
     }
 
+    handedOut = true;
+    return streamOptions;
+  }
+
+  /**
+   * Stream options for a turn that core starts from an earlier run's request context. They follow
+   * that run's thread, which the session may have left since, in the mode the thread has now
+   * unless that mode has a different agent.
+   */
+  private async buildWakeStreamOptions(
+    session: Session<TState>,
+    earlierRunContext: RequestContext,
+  ): Promise<Record<string, unknown>> {
+    const {
+      modelId: _modelId,
+      runId: _runId,
+      ...identity
+    } = controllerRunBindingSchema.parse(earlierRunContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
+    const { agentId, threadId, resourceId } = identity;
+    // Another process may have saved a different model on the thread, as for a normal turn.
+    await session.model.syncFromPersisted();
+    const binding: ControllerRunBinding = { ...identity, pins: {} };
+    // Without the earlier run's controller entry, a thread the session has left is read again rather than
+    // taken from that run's view, which keeps the model the thread had then.
+    const wakeContext = new RequestContext(earlierRunContext.entries());
+    const earlierController = wakeContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    wakeContext.delete('controller');
+    // As in `buildAgentMessageStreamOptions`: the turn may be queued, so building it fixes no model.
+    let handedOut = false;
+    const requestContext = await this.buildRequestContext(session, wakeContext, {
+      resourceId,
+      threadId,
+      ...(earlierController?.threadOwnerId && { threadOwnerId: earlierController.threadOwnerId }),
+      execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
+    });
+    const threadModeId = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session.modeId;
+    const agentForMode = (id: string) => {
+      const mode = this.config.modes.find(candidate => candidate.id === id);
+      return mode && this.getAgentForMode(mode);
+    };
+    // The turn runs on the earlier run's agent, so it can't take a mode that belongs to another one.
+    const modeId = agentForMode(threadModeId)?.id === agentId ? threadModeId : identity.modeId;
+    binding.modeId = modeId;
+    requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, modeId);
+    const modeInstructions = this.config.agent && this.resolveCurrentModeInstructions(session, modeId);
+    const instructions =
+      modeInstructions &&
+      [
+        this.instructionsToString(
+          await (agentForMode(modeId) ?? this.config.agent!).getInstructions({ requestContext }),
+        ),
+        modeInstructions,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    const activeTools = this.resolveModeActiveTools(session, modeId, requestContext);
+    const streamOptions = {
+      ...this.buildSharedRunOptions(session, requestContext, { agentId, modeId }),
+      memory: { thread: threadId, resource: resourceId },
+      requestContext,
+      toolsets: await this.buildToolsets(session, requestContext),
+      ...(instructions && { instructions }),
+      ...(activeTools !== undefined && { activeTools }),
+    };
+    handedOut = true;
     return streamOptions;
   }
 
@@ -2828,12 +3016,12 @@ export class AgentController<TState = {}> {
   }
 
   /**
-   * Options that every harness-driven agent run must carry — the initial stream
-   * AND every `resumeStream`. Centralized so the two paths can't drift: a
-   * missing `maxSteps` on resume silently caps the resumed run at the agent's
-   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   * Whether a tool call waits for a person. Evaluated per call, so a tool the
+   * session already allows runs without pausing for an approval the session
+   * would answer itself. `deny` still reaches the approval gate, where the run
+   * engine declines it.
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  private buildApprovalPolicy(session: Session<TState>, requestContext?: RequestContext): RequireToolApproval {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const isYolo = (session.state.get() as Record<string, unknown>).yolo === true;
     // Channel sessions on adapters that can't render approval buttons must
@@ -2842,20 +3030,47 @@ export class AgentController<TState = {}> {
     // session state so the controller's `stateSchema` never sees it.
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
+    if (isYolo || channelAutoApprove) return false;
+    return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
+  }
+
+  /**
+   * Options that every harness-driven agent run must carry — the initial stream
+   * AND every `resumeStream`. Centralized so the two paths can't drift: a
+   * missing `maxSteps` on resume silently caps the resumed run at the agent's
+   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   *
+   * Given the run's agent, it also binds the run to this controller in the
+   * request context, so this controller's run hooks record the run's usage and
+   * title in whichever process runs it.
+   */
+  private buildSharedRunOptions(
+    session: Session<TState>,
+    requestContext?: RequestContext,
+    run?: { agentId: string; modeId?: string },
+  ): SharedRunOptions {
+    const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    if (requestContext && context?.threadId && run) {
+      // Written onto the object the run reads its model and pins through, so the saved binding keeps them.
+      const binding: ControllerRunBinding = Object.assign(this.#runPins.get(context) ?? {}, {
+        controllerId: this.id,
+        agentId: run.agentId,
+        sessionId: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        resourceId: context.resourceId,
+        threadId: context.threadId,
+        modeId: run.modeId ?? context.session.modeId,
+      });
+      requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
+    }
     const shared: SharedRunOptions = {
       maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
-      // Evaluated per call, so a tool the session already allows runs without
-      // pausing for an approval the session would answer itself. `deny` still
-      // reaches the approval gate, where the run engine declines it.
-      requireToolApproval:
-        isYolo || channelAutoApprove
-          ? false
-          : ({ toolName }: { toolName: string }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+      requireToolApproval: this.buildApprovalPolicy(session, requestContext),
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
-      onStepFinish: this.createUsageRecorder(context?.threadId ?? session.thread.getId()),
+      onStepFinish: this.createRawUsageRecorder(context?.threadId ?? session.thread.getId()),
     };
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
@@ -3151,31 +3366,57 @@ export class AgentController<TState = {}> {
     runId: string | undefined,
   ): Promise<RequestContext> {
     const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
-    const thread = await this.queryThreadById({ threadId });
     const mode = this.config.modes.find(candidate => candidate.id === modeId);
-    if (!thread || thread.resourceId !== resourceId || !mode || this.getAgentForMode(mode).id !== binding.agentId) {
+    if (!mode || this.getAgentForMode(mode).id !== binding.agentId) {
       throw new Error('Cannot restore controller context for this durable run');
     }
     const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
-    const session =
+    const reused =
       previous?.session.identity.getId() === sessionId &&
       previous.view.resourceId === resourceId &&
-      previous.view.threadId === threadId
-        ? previous.session
-        : this.#wireSession(
-            new Session({
-              id: sessionId,
-              resourceId,
-              ownerId,
-              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
-            }),
-          );
+      previous.view.threadId === threadId;
+    // The thread is read only when this process first builds the view. A reused view was built for
+    // the same thread and resource after this check, or by the live path after its own, so reading
+    // on every restore repeated a check that had passed. Deleting the session's current thread stops
+    // the run with an abort, which does not depend on this read. A thread row removed without that
+    // stop, for example by calling memory directly, no longer ends the run at its next step.
+    let threadMetadata: Record<string, unknown> | undefined;
+    if (!reused) {
+      const thread = await this.queryThreadById({ threadId });
+      if (!thread || thread.resourceId !== resourceId) {
+        throw new Error('Cannot restore controller context for this durable run');
+      }
+      threadMetadata = thread.metadata as Record<string, unknown> | undefined;
+    }
+    const session = reused
+      ? previous.session
+      : this.#wireSession(
+          new Session({
+            id: sessionId,
+            resourceId,
+            ownerId,
+            state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+          }),
+        );
+    // The run's scope keeps the session for later steps in this process while it is held. A reused
+    // session was already hydrated when this process first rebuilt it, or is the live session
+    // itself. Hydration runs before buildRequestContext because the controller entry snapshots
+    // state when it is built.
+    if (!reused) {
+      // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
+      // editing directly; otherwise the view would report the defaults.
+      await session.thread.restoreSessionPreferences();
+      // The thread's "Always allow" grants decide approval here as they do on the starting host.
+      session.__restoreCategoryGrants(threadId, threadMetadata, session.__grantReadMark());
+      await this.#notifyWorkerRestore(session);
+    }
     const restored = await this.buildRequestContext(session, requestContext, {
       resourceId,
       threadId,
       modeId,
       runId,
       abortSignal,
+      run: binding,
     });
     const context = restored.get('controller') as AgentControllerRequestContext<TState>;
     restoredWorkerControllerContexts.add(context);
@@ -3187,6 +3428,13 @@ export class AgentController<TState = {}> {
     const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const execution = context && this.#executionViews.get(context);
     if (execution) return this.buildToolsets(execution.session, requestContext);
+  }
+
+  /** @internal Rebuild the approval policy for a worker step from the rebuilt session's saved settings. */
+  __restoreWorkerApprovalPolicy(requestContext: RequestContext): RequireToolApproval | undefined {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildApprovalPolicy(execution.session, requestContext);
   }
 
   /**
@@ -3204,8 +3452,15 @@ export class AgentController<TState = {}> {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, read and written in place. */
+      run?: ControllerRunPins;
+      /** Whether a read of the model fixes it for a run that has none yet. */
+      fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
+    // A run starts or resumes with what was saved since this host last read it, such as Auto-approve
+    // or an "Always allow" changed on another host while this one kept the session loaded.
+    if (scope?.execution) await session.thread.refreshSessionPreferences({ threadId: scope.threadId });
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;
@@ -3230,9 +3485,21 @@ export class AgentController<TState = {}> {
         throw new Error('Source thread is missing or belongs to another resource');
       return thread.metadata ?? {};
     };
-    const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
+    const persistSetting = async ({
+      key,
+      value,
+      changedKeys,
+    }: {
+      key: string;
+      value: unknown;
+      changedKeys?: readonly string[];
+    }) => {
       if (!threadId) return;
       await readMetadata();
+      // Session-wide preferences are saved as this session's snapshot, never as bare keys.
+      if (isSessionPreferenceKey(key)) {
+        return session.thread.saveSessionPreferences({ threadId, changedKeys: changedKeys ?? [key] });
+      }
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;
@@ -3270,6 +3537,60 @@ export class AgentController<TState = {}> {
         ? scope.threadOwnerId
         : (inheritedControllerContext?.threadOwnerId ??
           (typeof persistedThreadOwnerId === 'string' ? persistedThreadOwnerId : undefined));
+    // A context built for a run reads the model the run started with, not the session's or the
+    // thread's current selection: a switch made during the run applies from the next run. The same
+    // value reaches the server that started the run, one that rebuilds it and one that resumes it.
+    /** The parts of the controller entry that read and write one run's model and pins. */
+    const runParts = (
+      run: ControllerRunPins | undefined,
+      fixRunModelOnRead?: () => boolean,
+    ): Pick<AgentControllerRequestContext<TState>, 'session' | 'runPins'> => {
+      const runPins = run?.pins;
+      const runSession: AgentControllerRequestContext<TState>['session'] = {
+        id: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        get modeId() {
+          return view.selection().modeId;
+        },
+        get modelId() {
+          const selected = view.selection().modelId;
+          if (!run) return selected;
+          // The run starts when its model is first read, by the agent's model function. That read
+          // fixes the model, before the binding is saved with the run.
+          if (!run.modelId && selected && fixRunModelOnRead?.()) run.modelId = selected;
+          return run.modelId || selected;
+        },
+        state: {
+          get: view.get,
+          set: view.set,
+          update: view.update,
+        },
+      };
+      if (run && fixRunModelOnRead) {
+        // The binding is saved with the run when the run is prepared. Reading the model then
+        // fixes it for a run whose agent has not read it by that point, such as one with a static
+        // model, so another server still finds the model the run started with.
+        Object.defineProperty(run, 'toJSON', {
+          configurable: true,
+          value: () => (void runSession.modelId, { ...run }),
+        });
+      }
+      return {
+        session: runSession,
+        ...(runPins && {
+          runPins: {
+            get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
+            set: (key, value) => {
+              // Stored as its JSON copy, which is what another server reads. A value with no JSON
+              // form would also drop the whole binding from the saved run, so it is refused here.
+              const json = boundedStringify(value);
+              if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
+              runPins[key] = JSON.parse(json);
+            },
+          },
+        }),
+      };
+    };
     const controllerContext: AgentControllerRequestContext<TState> = {
       controllerId: this.id,
       harnessId: this.id,
@@ -3284,21 +3605,6 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       resourceId,
       sessionId: session.identity.getId(),
-      session: {
-        id: session.identity.getId(),
-        ownerId: session.identity.getOwnerId(),
-        get modeId() {
-          return view.selection().modeId;
-        },
-        get modelId() {
-          return view.selection().modelId;
-        },
-        state: {
-          get: view.get,
-          set: view.set,
-          update: view.update,
-        },
-      },
       abortSignal: scope?.abortSignal ?? (view.isActive() ? session.run.getAbortSignal() : undefined),
       emitEvent: view.emit,
       getSubagentModelId: params => {
@@ -3307,9 +3613,22 @@ export class AgentController<TState = {}> {
         if (typeof perType === 'string') return perType;
         return typeof state.subagentModelId === 'string' ? state.subagentModelId : null;
       },
+      ...runParts(scope?.run, scope?.fixRunModelOnRead),
     };
+    // A run that starts from this run's request context reads through an entry of its own; see
+    // `claimControllerRunContext`. Enumerable, so the copies core makes of an entry keep it.
+    Object.assign(controllerContext, {
+      [CONTROLLER_ENTRY_FOR_RUN]: (entry: AgentControllerRequestContext<TState>, run: ControllerRunBinding) => {
+        const own = { ...entry, ...runParts(run, () => true) };
+        this.#executionViews.set(own, executionView);
+        return own;
+      },
+      [CONTROLLER_RUN_HOOKS]: () => this.__getRunHooks(),
+      [CONTROLLER_WAKE_OPTIONS]: (wakeContext: RequestContext) => this.buildWakeStreamOptions(session, wakeContext),
+    });
 
     this.#executionViews.set(controllerContext, executionView);
+    if (scope?.run) this.#runPins.set(controllerContext, scope.run);
     requestContext.set('controller', controllerContext);
     if (threadOwnerId !== undefined) requestContext.setRaw(THREAD_OWNER_ID_CONTEXT_KEY, threadOwnerId);
     if (scope?.modeId) requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, scope.modeId);
@@ -3374,42 +3693,113 @@ export class AgentController<TState = {}> {
   // ===========================================================================
 
   /**
-   * Execution-side usage recorder for one run. Stream subscribers only project
-   * usage for display; the run that spends the tokens folds each step into its
-   * thread's persisted total exactly once.
+   * Run hooks that keep the books of the runs this controller starts: each
+   * step's usage is added to the thread's total, and a generated title is
+   * announced to the session. Run hooks fire in whichever process runs a step,
+   * so a durable run that moves to another process is still counted.
+   * @internal
    */
-  private createUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
+  __getRunHooks(): RunHooks {
+    return this.#runHooks;
+  }
+
+  readonly #runHooks: RunHooks = {
+    onStepFinish: async event => {
+      const binding = this.#boundRun(event);
+      if (binding) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
+    },
+    // A model step that failed is reported only here, with the tokens it used.
+    onError: async event => {
+      const binding = this.#boundRun(event);
+      if (binding && event.usage) await this.recordStepUsage(binding.threadId, event.eventId, event.usage);
+    },
+    onTitleGenerated: async event => {
+      const binding = this.#boundRun(event);
+      if (!binding) return;
+      const session = await this.#sessionsById.get(binding.sessionId)?.catch(() => undefined);
+      // A session id isn't unique across resources: tell only the session that started the run.
+      if (session?.identity.getResourceId() !== binding.resourceId) return;
+      if (session.identity.getOwnerId() !== binding.ownerId) return;
+      session.emit({ type: 'thread_title_updated', threadId: event.threadId, title: event.title });
+    },
+  };
+
+  /**
+   * The binding of a run this controller started. Other runs that inherit its
+   * request context, such as sub-agent runs, are not bound to it.
+   */
+  #boundRun(event: RunHookEvent): ControllerRunBinding | undefined {
+    const parsed = controllerRunBindingSchema.safeParse(event.requestContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
+    if (!parsed.success) return undefined;
+    const binding = parsed.data;
+    return binding.controllerId === this.id && binding.agentId === event.agentId && binding.threadId === event.threadId
+      ? binding
+      : undefined;
+  }
+
+  /**
+   * Keeps the last step's raw provider usage on the thread's total, in the process that started
+   * the run. Run hook usage has no raw provider usage, so the run hooks count the tokens and this
+   * adds the raw usage to the total they saved.
+   */
+  private createRawUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
     return async step => {
-      const usage = toStepTokenUsage(step.usage);
-      if (!threadId || !usage || !this.#resolveStorage()) return;
-      let pending = this.#pendingTokenUsage.get(threadId);
-      if (!pending) {
-        pending = { usage: createEmptyTokenUsage(), revision: 0 };
-        this.#pendingTokenUsage.set(threadId, pending);
-      }
-      pending.usage = addTokenUsage(pending.usage, usage);
-      if (pending.total) pending.total = addTokenUsage(pending.total, usage);
-      pending.revision++;
-      const measurement = pending;
-      let savedRevision = 0;
+      const raw = toStepTokenUsage(step.usage)?.raw;
+      if (!threadId || raw === undefined || !this.#resolveStorage()) return;
       try {
-        await this.writeThreadMetadataValues(threadId, metadata => {
-          // Retain the owner's target total until acknowledged. Retrying the same
-          // total also handles a write that committed before reporting failure.
-          measurement.total ??= addTokenUsage(
-            { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) },
-            measurement.usage,
-          );
-          savedRevision = measurement.revision;
-          return { tokenUsage: { ...measurement.total } };
-        });
-        if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
-          this.#pendingTokenUsage.delete(threadId);
-        }
+        await this.writeThreadMetadataValues(threadId, metadata =>
+          metadata.tokenUsage ? { tokenUsage: { ...(metadata.tokenUsage as TokenUsage), raw } } : {},
+        );
       } catch {
-        // The next execution step retries this thread's outstanding measurements.
+        // The next step saves its own raw usage.
       }
     };
+  }
+
+  /**
+   * Execution-side usage recording. Stream subscribers only project usage for
+   * display; the run that spends the tokens folds each step into its thread's
+   * persisted total exactly once. A step's event can arrive again, on this or
+   * another process, so the ids of the events counted are saved with the total.
+   */
+  private async recordStepUsage(threadId: string, eventId: string, stepUsage: unknown): Promise<void> {
+    const usage = toStepTokenUsage(stepUsage);
+    if (!usage || !this.#resolveStorage()) return;
+    let pending = this.#pendingTokenUsage.get(threadId);
+    if (!pending) {
+      pending = { steps: new Map(), revision: 0 };
+      this.#pendingTokenUsage.set(threadId, pending);
+    }
+    // An event still pending wasn't saved yet: delivering it again retries the save without counting it twice.
+    if (!pending.steps.has(eventId)) {
+      pending.steps.set(eventId, usage);
+      pending.revision++;
+    }
+    const measurement = pending;
+    let savedRevision = 0;
+    try {
+      await this.writeThreadMetadataValues(threadId, metadata => {
+        // Built from the saved total on every attempt, so a retry keeps usage other processes saved meanwhile.
+        // The saved event ids skip a step a write that failed after committing already counted.
+        const saved = metadata[COUNTED_USAGE_EVENTS_KEY];
+        const counted = Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : [];
+        let total: TokenUsage = { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) };
+        for (const [id, step] of measurement.steps) {
+          if (counted.includes(id)) continue;
+          total = addTokenUsage(total, step);
+          counted.push(id);
+        }
+        savedRevision = measurement.revision;
+        // Every id of this batch stays saved, so a step evicted from the last 100 can't be counted again while pending.
+        const keep = Math.max(COUNTED_USAGE_EVENTS_LIMIT, measurement.steps.size);
+        return { tokenUsage: total, [COUNTED_USAGE_EVENTS_KEY]: counted.slice(-keep) };
+      });
+      if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
+        this.#pendingTokenUsage.delete(threadId);
+      }
+    } catch {
+      // The next execution step retries this thread's outstanding measurements.
+    }
   }
 
   // ===========================================================================

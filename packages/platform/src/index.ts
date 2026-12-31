@@ -57,7 +57,19 @@ export type {
 } from './gateway/index';
 export { PlatformDatasets } from './datasets/platform-datasets';
 export { PlatformDataset } from './datasets/platform-dataset';
+export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './datasets/storage/errors';
+export type { PlatformObservabilityReader } from './observability/reader';
 export { PlatformAgent } from './agents/platform-agent';
+export { PlatformAgentTeamClient } from './agents/team';
+export type {
+  PlatformAgentRelationshipNote,
+  PlatformAgentRelationships,
+  PlatformAgentTeam,
+  PlatformAgentTeamAgent,
+  PlatformAgentTeamDeployedAgent,
+  PlatformAgentTeamManagedAgent,
+  PlatformAgentTeamSettings,
+} from './agents/team';
 export type {
   CreatePlatformAgentInput,
   UpdatePlatformAgentInput,

@@ -82,6 +82,8 @@ async function run(
   return { result, events };
 }
 
+const callEvents = (events: CodeModeProgressEvent[]) => events.map(event => event.data);
+
 describe('nested tool errors', () => {
   it('lets the program catch a failing tool and keep going', async () => {
     const { result } = await run(`
@@ -143,7 +145,7 @@ describe('concurrency and limits', () => {
     expect(unlimited.maxActive()).toBe(4);
 
     const limited = inventoryTools();
-    const { result } = await run(code, { maxConcurrentCalls: 2 }, limited.tools);
+    const { result } = await run(code, { limits: { maxConcurrentCalls: 2 } }, limited.tools);
     expect(result.result).toEqual([1, 2, 3, 4]);
     expect(limited.maxActive()).toBe(2);
   });
@@ -157,7 +159,7 @@ describe('concurrency and limits', () => {
       }
       return 'finished'
     `,
-      { maxCalls: 2 },
+      { limits: { maxCalls: 2 } },
       tools,
     );
     expect(result.success).toBe(false);
@@ -183,12 +185,7 @@ describe('concurrency and limits', () => {
       ['hang', 'error', 'AbortError'],
     ]);
     // The row the client saw start also ends.
-    expect(events.filter(e => e.type === 'code-mode-call').map(e => (e as { status: string }).status)).toEqual([
-      'running',
-      'success',
-      'running',
-      'error',
-    ]);
+    expect(callEvents(events).map(e => e.status)).toEqual(['running', 'success', 'running', 'error']);
   });
 
   it('reports calls still running when the program throws as interrupted', async () => {
@@ -209,14 +206,14 @@ describe('concurrency and limits', () => {
   });
 
   it('stops a program stuck in a loop after timeoutMs of interpreter time', async () => {
-    const { result } = await run(`while (true) {}`, { timeoutMs: 200 });
+    const { result } = await run(`while (true) {}`, { limits: { timeoutMs: 200 } });
     expect(result).toMatchObject({ success: false, error: { name: 'TimeoutExceeded' } });
   });
 
   // psychoscript counts the time a run spends waiting on host calls as active time.
   it('ends a program waiting on a hung tool at timeoutMs and reports the call as timed out', async () => {
     const { tools, ran } = inventoryTools();
-    const { result } = await run(`return await tools.hang({})`, { timeoutMs: 150 }, tools);
+    const { result } = await run(`return await tools.hang({})`, { limits: { timeoutMs: 150 } }, tools);
     expect(result).toMatchObject({ success: false, error: { name: 'TimeoutExceeded' } });
     expect(result.toolCalls?.map(call => [call.tool, call.status, call.error?.name])).toEqual([
       ['hang', 'error', 'TimeoutError'],
@@ -226,53 +223,71 @@ describe('concurrency and limits', () => {
 
   it('fails the program when a nested result is over maxResultBytes', async () => {
     const { result } = await run(`try { await tools.bigReport({ size: 5000 }) } catch {} return 'kept going'`, {
-      maxResultBytes: 1000,
+      limits: { maxResultBytes: 1000 },
     });
     expect(result.success).toBe(false);
     expect(result.error?.message).toContain('maxResultBytes');
   });
 
-  it('truncates a large return value to maxOutputBytes', async () => {
-    const { result } = await run(`return 'y'.repeat(10000)`, { maxOutputBytes: 100 });
+  it("cuts a return value over maxOutputBytes to psychoscript's notice, and leaves the logs no room", async () => {
+    const { result } = await run(`console.log('before'); return 'y'.repeat(10000)`, {
+      limits: { maxOutputBytes: 100 },
+    });
     expect(result.success).toBe(true);
-    expect(typeof result.result).toBe('string');
-    expect((result.result as string).endsWith(TRUNCATION_MARKER)).toBe(true);
-    expect(Buffer.byteLength(result.result as string)).toBeLessThanOrEqual(100);
+    expect(result.result).toMatch(
+      /^"y+ \[result truncated: 10002 bytes exceeds the 100-byte output limit; return a smaller value\]$/,
+    );
+    expect(result.logs).toEqual(['[logs truncated: showing 0 of 1 lines]']);
   });
 
-  it('caps logs and streams only the kept lines', async () => {
-    const { result, events } = await run(`for (let i = 0; i < 50; i++) console.log('line', i); return 1`, {
-      maxLogLines: 5,
+  it('keeps the log lines that fit in maxOutputBytes after the return value', async () => {
+    const { result } = await run(`for (let i = 0; i < 50; i++) console.log('line', i); return 'ok'`, {
+      limits: { maxOutputBytes: 40 },
     });
-    expect(result.logs).toEqual(['line 0', 'line 1', 'line 2', 'line 3', '[code mode logs truncated]']);
-    expect(events.filter(e => e.type === 'code-mode-log')).toHaveLength(5);
+    // `"ok"` takes 4 bytes; each line costs its bytes plus one.
+    expect(result).toMatchObject({ success: true, result: 'ok' });
+    expect(result.logs).toEqual([
+      'line 0',
+      'line 1',
+      'line 2',
+      'line 3',
+      'line 4',
+      '[logs truncated: showing 5 of 50 lines]',
+    ]);
+  });
+
+  it("returns the program's console output as psychoscript formats it", async () => {
+    const { result } = await run(`
+      console.log('plain', 1, { a: [1, 'x'] });
+      console.info('info');
+      console.debug('debug');
+      console.warn('careful');
+      console.error('broken');
+      return 1;
+    `);
+    expect(result.logs).toEqual(['plain 1 {"a":[1,"x"]}', 'info', '[debug] debug', '[warn] careful', '[error] broken']);
+  });
+
+  it('keeps the logs of a program that fails', async () => {
+    const { result } = await run(`console.log('step 1'); throw new Error('stop')`);
+    expect(result).toMatchObject({ success: false, logs: ['step 1'] });
+  });
+
+  it('fails a return value nested deeper than maxValueDepth', async () => {
+    const code = `return [[[[1]]]]`;
+    expect((await run(code)).result).toMatchObject({ success: true, result: [[[[1]]]] });
+    expect((await run(code, { limits: { maxValueDepth: 2 } })).result).toMatchObject({ success: false });
   });
 
   it('truncates large inputs and outputs in progress events and toolCalls', async () => {
     const { result, events } = await run(`return (await tools.bigReport({ size: 2000 })).text.length`, {
-      maxEventValueBytes: 200,
+      limits: { maxEventValueBytes: 200 },
     });
     expect(result.result).toBe(2000);
-    const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'success') as { output: unknown };
+    const ended = callEvents(events).find(e => e.status === 'success') as { output: unknown };
     expect(typeof ended.output).toBe('string');
     expect((ended.output as string).endsWith(TRUNCATION_MARKER)).toBe(true);
     expect(result.toolCalls?.[0]?.output).toBe(ended.output);
-  });
-
-  it('counts the calls left out of toolCalls by maxToolCallsBytes', async () => {
-    const code = `
-      for (const sku of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) await tools.getStock({ sku });
-      return 'done'
-    `;
-    const all = await run(code);
-    expect(all.result.toolCalls).toHaveLength(8);
-    expect(all.result).not.toHaveProperty('toolCallsOmitted');
-
-    const capped = await run(code, { maxToolCallsBytes: 400 });
-    const kept = capped.result.toolCalls ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length + capped.result.toolCallsOmitted!).toBe(8);
-    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(400);
   });
 
   it('keeps a truncated value within maxEventValueBytes as JSON, escapes included', async () => {
@@ -283,37 +298,13 @@ describe('concurrency and limits', () => {
       execute: async () => ({ text: '"\\'.repeat(500) }),
     });
     for (const maxEventValueBytes of [100, 5]) {
-      const { result, events } = await run(`await tools.quotes({}); return 1`, { maxEventValueBytes }, {
+      const { result, events } = await run(`await tools.quotes({}); return 1`, { limits: { maxEventValueBytes } }, {
         quotes,
       } as never);
-      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'success') as { output?: unknown };
+      const ended = callEvents(events).find(e => e.status === 'success') as { output?: unknown };
       for (const output of [ended.output, result.toolCalls?.[0]?.output]) {
         expect(Buffer.byteLength(JSON.stringify(output ?? ''))).toBeLessThanOrEqual(maxEventValueBytes);
       }
-    }
-  });
-
-  it('keeps streamed log lines within maxEventValueBytes as JSON, escapes included', async () => {
-    const line = '"\\'.repeat(300);
-    const code = `console.log(${JSON.stringify(line)}); return 1`;
-    for (const maxEventValueBytes of [100, 5]) {
-      const { result, events } = await run(code, { maxEventValueBytes });
-      const [logged] = events.filter(e => e.type === 'code-mode-log') as Array<{ message: string }>;
-      expect(Buffer.byteLength(JSON.stringify(logged!.message))).toBeLessThanOrEqual(maxEventValueBytes);
-      // Cut from the line itself, not from its JSON text.
-      expect(line.startsWith(logged!.message.replace(TRUNCATION_MARKER, ''))).toBe(true);
-      // The marker fits in 100 bytes, not in 5.
-      expect(logged!.message.endsWith(TRUNCATION_MARKER)).toBe(maxEventValueBytes === 100);
-      // The result's logs keep the full line; only the streamed event is capped.
-      expect(result.logs).toEqual([line]);
-    }
-  });
-
-  it('streams no event for a log line when not even an empty message fits maxEventValueBytes', async () => {
-    for (const maxEventValueBytes of [1, 0]) {
-      const { result, events } = await run(`console.log('"hi"'); return 1`, { maxEventValueBytes });
-      expect(events.filter(e => e.type === 'code-mode-log')).toEqual([]);
-      expect(result.logs).toEqual(['"hi"']);
     }
   });
 
@@ -330,12 +321,12 @@ describe('concurrency and limits', () => {
     for (const maxEventValueBytes of [100, 5]) {
       const { result, events } = await run(
         `try { await tools.failing({}) } catch {} return 1`,
-        { maxEventValueBytes },
+        { limits: { maxEventValueBytes } },
         {
           failing,
         } as never,
       );
-      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'error') as {
+      const ended = callEvents(events).find(e => e.status === 'error') as {
         error: { message: string };
       };
       for (const capped of [ended.error.message, result.toolCalls?.[0]?.error?.message ?? '']) {
@@ -350,12 +341,12 @@ describe('concurrency and limits', () => {
     for (const maxEventValueBytes of [1, 0]) {
       const { result, events } = await run(
         `try { await tools.failing({}) } catch {} return 1`,
-        { maxEventValueBytes },
+        { limits: { maxEventValueBytes } },
         {
           failing,
         } as never,
       );
-      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'error');
+      const ended = callEvents(events).find(e => e.status === 'error');
       expect(ended).toBeDefined();
       expect(ended).not.toHaveProperty('error');
       expect(result.toolCalls?.[0]).toMatchObject({ tool: 'failing', status: 'error' });
@@ -363,31 +354,22 @@ describe('concurrency and limits', () => {
     }
   });
 
-  it('keeps toolCalls within maxToolCallsBytes when calls fail with long errors', async () => {
-    const loud = createTool({
-      id: 'loud',
-      description: 'Fails with a long message',
-      inputSchema: z.object({ n: z.number() }),
-      execute: async () => {
-        throw new Error('x'.repeat(5000));
-      },
-    });
-    const { result } = await run(
-      `for (let n = 0; n < 5; n++) { try { await tools.loud({ n }) } catch {} } return 'done'`,
-      { maxToolCallsBytes: 300 },
-      { loud } as never,
-    );
-    const kept = result.toolCalls ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length + (result.toolCallsOmitted ?? 0)).toBe(5);
-    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(300);
-    expect(kept[0]).toMatchObject({ tool: 'loud', status: 'error', error: { message: TRUNCATION_MARKER } });
-  });
-
   it('rejects invalid limits before anything runs', () => {
     const base = { tools: {} };
-    expect(() => createPsychoscriptTool({ ...base, maxCalls: 0 })).toThrow(/maxCalls/);
-    expect(() => createPsychoscriptTool({ ...base, timeoutMs: 1.5 })).toThrow(/timeoutMs/);
+    expect(() => createPsychoscriptTool({ ...base, limits: { maxCalls: 0 } })).toThrow(/"limits\.maxCalls"/);
+    expect(() => createPsychoscriptTool({ ...base, limits: { timeoutMs: 1.5 } })).toThrow(/"limits\.timeoutMs"/);
+    expect(() => createPsychoscriptTool({ ...base, limits: { maxValueDepth: 0 } })).toThrow(/"limits\.maxValueDepth"/);
+    expect(() => createPsychoscriptTool({ ...base, limits: { maxValueDepth: 257 } })).toThrow(/at most 256/);
+    expect(() => createPsychoscriptTool({ ...base, checkpoints: { intervalMs: 0 } })).toThrow(
+      /"checkpoints\.intervalMs"/,
+    );
+    expect(() => createPsychoscriptTool({ ...base, isolation: 'thread' as never })).toThrow(/isolation/);
+    expect(() =>
+      createPsychoscriptTool({ ...base, isolation: 'in-process', workerOptions: { memoryLimitMb: 64 } }),
+    ).toThrow(/workerOptions/);
+    expect(() => createPsychoscriptTool({ ...base, isolation: 'worker', workerOptions: { memoryLimitMb: 0 } })).toThrow(
+      /workerOptions\.memoryLimitMb/,
+    );
   });
 });
 

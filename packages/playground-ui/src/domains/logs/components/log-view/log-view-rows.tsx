@@ -1,12 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useImperativeHandle, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { LogViewLine } from '../../types';
 import type { LogViewListProps } from '../log-view-list';
 import { LogViewPageEdge, LogViewPageError, LogViewPageLoading } from './log-view-page-edge';
 import { LogViewRow } from './log-view-row';
+import { Button } from '@/ds/components/Button';
 import { useDataListKeyboard } from '@/ds/components/DataList';
 import { LogStream } from '@/ds/components/LogStream';
 import { Txt } from '@/ds/components/Txt';
+import { IconArrowDown } from '@/ds/icons/central/IconArrowDown';
 
 const ROW_HEIGHT = 24;
 const OVERSCAN = 8;
@@ -14,6 +16,11 @@ const OVERSCAN = 8;
 /** Whether a settled page load failed: React Query's `fetchNextPage` resolves with `isError` instead of rejecting. */
 function reportsError(result: unknown): boolean {
   return typeof result === 'object' && result !== null && 'isError' in result && result.isError === true;
+}
+
+/** Whether the element is scrolled to within a row of its bottom. */
+function isAtBottom(element: HTMLElement): boolean {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= ROW_HEIGHT;
 }
 
 /** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
@@ -37,7 +44,9 @@ export function LogViewRows<T extends LogViewLine>({
   order = 'newest-first',
   wrap = true,
   timeFractionDigits,
+  timeSince,
   onFetchNextPage,
+  scrollToBottom = false,
   ref,
 }: LogViewRowsProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +81,22 @@ export function LogViewRows<T extends LogViewLine>({
     },
   }));
 
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  // Rechecked when lines arrive or the list resizes, since both can move the bottom without a scroll event.
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!scrollToBottom || !element) return;
+    const update = () => setAwayFromBottom(!isAtBottom(element));
+    update();
+    element.addEventListener('scroll', update, { passive: true });
+    const resized = new ResizeObserver(update);
+    resized.observe(element);
+    return () => {
+      element.removeEventListener('scroll', update);
+      resized.disconnect();
+    };
+  }, [scrollToBottom, logs.length]);
+
   const [isFetchingNextPage, setFetchingNextPage] = useState(false);
   // After a failed page the edge waits for the reader (Retry, or scrolling away and back) instead of
   // asking again on its own while it stays in view.
@@ -100,8 +125,14 @@ export function LogViewRows<T extends LogViewLine>({
     </LogViewPageEdge>
   );
 
-  return (
-    <LogStream scrollRef={scrollRef} wrap={wrap} fractionDigits={timeFractionDigits} className="flex-1">
+  const stream = (
+    <LogStream
+      scrollRef={scrollRef}
+      wrap={wrap}
+      fractionDigits={timeFractionDigits}
+      since={timeSince}
+      className="flex-1"
+    >
       <LogStream.Header>
         <LogStream.HeaderCell>Time</LogStream.HeaderCell>
         <LogStream.HeaderCell>Level</LogStream.HeaderCell>
@@ -128,6 +159,7 @@ export function LogViewRows<T extends LogViewLine>({
             featured={id === featuredLogId}
             wrap={wrap}
             timeFractionDigits={timeFractionDigits}
+            timeSince={timeSince}
             measureRef={virtualizer.measureElement}
             keyboardProps={getRowProps(item.index)}
             onLogClick={onLogClick}
@@ -137,5 +169,23 @@ export function LogViewRows<T extends LogViewLine>({
       <LogStream.Spacer height={paddingBottom} />
       {!pagesAbove && pageEdge}
     </LogStream>
+  );
+
+  if (!scrollToBottom) return stream;
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {stream}
+      {awayFromBottom && logs.length > 0 && (
+        <Button
+          size="icon-md"
+          tooltip="Scroll to bottom"
+          className="absolute right-4 bottom-4"
+          onClick={() => virtualizer.scrollToIndex(logs.length - 1, { align: 'end' })}
+        >
+          <IconArrowDown />
+        </Button>
+      )}
+    </div>
   );
 }

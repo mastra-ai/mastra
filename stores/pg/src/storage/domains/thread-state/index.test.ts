@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 import { ThreadStatePG } from './index';
 
@@ -104,6 +104,18 @@ describe('ThreadStatePG', () => {
 
     expect(await threadState.getState({ threadId: 'thread-1', type: 'task' })).toBeUndefined();
     expect(await threadState.getState({ threadId: 'thread-1', type: 'goal' })).toEqual({ objective: 'ship' });
+  });
+
+  it('deletes every type of one thread and leaves other threads', async () => {
+    for (const threadId of ['thread-1', 'thread-2']) {
+      for (const type of ['task', 'goal', 'workspace-reads'])
+        await threadState.setState({ threadId, type, value: { type } });
+    }
+    await threadState.deleteAllStates({ threadId: 'thread-1' });
+    for (const type of ['task', 'goal', 'workspace-reads']) {
+      expect(await threadState.getState({ threadId: 'thread-1', type })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'thread-2', type })).toEqual({ type });
+    }
   });
 
   it('deleting an unset slot is a no-op', async () => {

@@ -9,24 +9,24 @@ afterEach(cleanup);
 
 describe('ComposerAttachment', () => {
   describe('when a keyboard menu action does not move focus', () => {
-    it('returns focus to the opener after an inline edit', async () => {
-      function InlineEdit() {
-        const [name, setName] = useState('notes.txt');
+    it('returns focus to the opener after the action', async () => {
+      function RenamingPreview() {
+        const [name, setName] = useState('notes.zip');
         return (
-          <ComposerAttachment name={name} onRemove={() => {}} onEdit={() => setName('revised.txt')}>
-            <TxtEntry name={name} data="Attached notes" />
+          <ComposerAttachment name={name} onRemove={() => {}} onPreview={() => setName('revised.zip')}>
+            <FileChipEntry name={name} />
           </ComposerAttachment>
         );
       }
-      render(<InlineEdit />);
-      const opener = screen.getByRole('button', { name: 'Edit notes.txt' });
+      render(<RenamingPreview />);
+      const opener = screen.getByRole('button', { name: 'Remove notes.zip' });
       opener.focus();
       fireEvent.keyDown(opener, { key: 'F10', shiftKey: true });
-      const edit = await screen.findByRole('menuitem', { name: 'Edit' });
-      act(() => edit.focus());
-      fireEvent.keyDown(edit, { key: 'Enter' });
+      const preview = await screen.findByRole('menuitem', { name: 'Preview' });
+      act(() => preview.focus());
+      fireEvent.keyDown(preview, { key: 'Enter' });
 
-      expect(screen.getByRole('button', { name: 'Preview revised.txt' })).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Remove revised.zip' })).not.toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(opener));
       expect(screen.queryByRole('menu')).toBeNull();
     });
@@ -38,20 +38,20 @@ describe('ComposerAttachment', () => {
         <>
           <input aria-label="Filename" />
           <ComposerAttachment
-            name="notes.txt"
+            name="notes.zip"
             onRemove={() => {}}
-            onEdit={() => screen.getByLabelText('Filename').focus()}
+            onPreview={() => screen.getByLabelText('Filename').focus()}
           >
-            <TxtEntry name="notes.txt" data="Attached notes" />
+            <FileChipEntry name="notes.zip" />
           </ComposerAttachment>
         </>,
       );
-      const opener = screen.getByRole('button', { name: 'Edit notes.txt' });
+      const opener = screen.getByRole('button', { name: 'Remove notes.zip' });
       opener.focus();
       fireEvent.keyDown(opener, { key: 'F10', shiftKey: true });
-      const edit = await screen.findByRole('menuitem', { name: 'Edit' });
-      act(() => edit.focus());
-      fireEvent.keyDown(edit, { key: 'Enter' });
+      const preview = await screen.findByRole('menuitem', { name: 'Preview' });
+      act(() => preview.focus());
+      fireEvent.keyDown(preview, { key: 'Enter' });
 
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
       expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Filename' }));
@@ -59,13 +59,13 @@ describe('ComposerAttachment', () => {
   });
 
   describe('when a focused action opens the context menu with a right click', () => {
-    it.each(['Remove', 'Edit'])('returns focus to %s on dismissal', async actionName => {
+    it('returns focus to Remove on dismissal', async () => {
       render(
-        <ComposerAttachment name="notes.txt" onRemove={() => {}} onEdit={() => {}}>
+        <ComposerAttachment name="notes.txt" onRemove={() => {}}>
           <TxtEntry name="notes.txt" data="Attached notes" />
         </ComposerAttachment>,
       );
-      const action = screen.getByRole('button', { name: `${actionName} notes.txt` });
+      const action = screen.getByRole('button', { name: 'Remove notes.txt' });
       action.focus();
       fireEvent.contextMenu(action);
       const menu = await screen.findByRole('menu');
@@ -168,14 +168,18 @@ describe('ComposerAttachment', () => {
     });
   });
 
-  describe('when an attachment is edited and then removed through its menu', () => {
+  describe('when an attachment changes and is then removed through its menu', () => {
     it('updates only the selected attachment and preserves the other file', async () => {
       function Draft() {
         const [name, setName] = useState<string | undefined>('notes.txt');
         return (
           <>
             {name && (
-              <ComposerAttachment name={name} onEdit={() => setName('revised.txt')} onRemove={() => setName(undefined)}>
+              <ComposerAttachment
+                name={name}
+                onPreview={() => setName('revised.txt')}
+                onRemove={() => setName(undefined)}
+              >
                 <TxtEntry name={name} data="Attached notes" />
               </ComposerAttachment>
             )}
@@ -188,7 +192,7 @@ describe('ComposerAttachment', () => {
       render(<Draft />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Actions for notes.txt' }));
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
       expect(screen.getByRole('button', { name: 'Preview revised.txt' })).not.toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Actions for revised.txt' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }));

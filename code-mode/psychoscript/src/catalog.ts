@@ -1,49 +1,14 @@
-import { isStandardSchemaWithJSON, standardSchemaToJSONSchema, toStandardSchema } from '@mastra/core/schema';
-import { jsonSchemaToTsString } from '@mastra/core/tools';
+// No @mastra/core imports here: the worker bundle includes this file (see `describe.ts`).
 
-type JsonSchema = Parameters<typeof jsonSchemaToTsString>[0];
-
-/** A tool the program can call, under the name the model calls it. */
-export interface CatalogEntry {
+/** What a program can find out about a tool without describing it. */
+export interface CatalogItem {
   name: string;
   description: string;
+}
+
+/** A tool the program can call, under the name the model calls it. */
+export interface CatalogEntry extends CatalogItem {
   tool: unknown;
-}
-
-const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
-/** How the program calls a tool: `tools.name` for identifiers, `tools["name"]` otherwise. */
-export function toolPath(name: string): string {
-  return IDENTIFIER.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
-}
-
-function isJsonSchemaObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) return false;
-  return ['type', 'properties', 'anyOf', 'oneOf', 'allOf', 'items', 'enum', 'const', '$schema'].some(
-    key => key in value,
-  );
-}
-
-/**
- * The JSON Schema of whatever a tool carries: an AI SDK `Schema` (converted tools' `parameters`),
- * a Standard Schema (Mastra tools), a Zod schema, or a plain JSON Schema (converted output schemas).
- */
-export function toJsonSchema(schema: unknown, io: 'input' | 'output'): JsonSchema {
-  if (schema === undefined || schema === null) return undefined;
-  try {
-    if (typeof schema === 'object' && 'jsonSchema' in schema) {
-      const json = (schema as { jsonSchema: unknown }).jsonSchema;
-      if (isJsonSchemaObject(json)) return json as JsonSchema;
-    }
-    if (isStandardSchemaWithJSON(schema)) return standardSchemaToJSONSchema(schema, { io }) as JsonSchema;
-    if (typeof schema === 'object' && '~standard' in schema) {
-      return standardSchemaToJSONSchema(toStandardSchema(schema as never), { io }) as JsonSchema;
-    }
-    if (isJsonSchemaObject(schema)) return schema as JsonSchema;
-  } catch {
-    // A schema that can't be converted is described as `unknown`.
-  }
-  return undefined;
 }
 
 export interface ToolDescription {
@@ -55,26 +20,19 @@ export interface ToolDescription {
   output: string;
 }
 
-export function describeTool(entry: CatalogEntry): ToolDescription {
-  const tool = entry.tool as {
-    parameters?: unknown;
-    inputSchema?: unknown;
-    outputSchema?: unknown;
-    toModelOutput?: unknown;
-  };
-  const input = jsonSchemaToTsString(toJsonSchema(tool.parameters ?? tool.inputSchema, 'input'));
-  // A program receives what `toModelOutput` makes of the result, which the output schema doesn't describe.
-  const output =
-    typeof tool.toModelOutput === 'function'
-      ? 'unknown'
-      : jsonSchemaToTsString(toJsonSchema(tool.outputSchema, 'output'));
-  return {
-    name: entry.name,
-    description: entry.description,
-    signature: `${toolPath(entry.name)}(input: ${input}): Promise<${output}>`,
-    input,
-    output,
-  };
+/** The tools a restored run may call: the ones it started with, kept in its metadata. */
+export function narrowCatalog<T extends CatalogItem>(entries: T[], metadata: unknown): T[] {
+  const saved = metadata as { v?: unknown; tools?: unknown } | null | undefined;
+  if (saved?.v !== 1 || !Array.isArray(saved.tools)) return entries;
+  const allowed = new Set(saved.tools);
+  return entries.filter(entry => allowed.has(entry.name));
+}
+
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** How the program calls a tool: `tools.name` for identifiers, `tools["name"]` otherwise. */
+export function toolPath(name: string): string {
+  return IDENTIFIER.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
 }
 
 const TOKEN_SPLIT = /[\s\-_.,;:!?()[\]{}'"/\\]+/;
@@ -99,7 +57,7 @@ export interface SearchResult {
  * Keyword search over tool names and descriptions. Name matches weigh more than description matches,
  * and a query naming a tool exactly ranks it first.
  */
-export function searchCatalog(entries: CatalogEntry[], query: string, limit: number): SearchResult[] {
+export function searchCatalog(entries: CatalogItem[], query: string, limit: number): SearchResult[] {
   const normalized = query.trim().toLowerCase();
   const tokens = tokenize(normalized);
   const scored = entries.map(entry => {
@@ -125,7 +83,7 @@ export function searchCatalog(entries: CatalogEntry[], query: string, limit: num
 }
 
 /** Up to three tool names close to a name that does not exist. */
-export function suggestNames(entries: CatalogEntry[], name: string): string[] {
+export function suggestNames(entries: CatalogItem[], name: string): string[] {
   const lower = name.toLowerCase();
   const close = entries
     .map(entry => entry.name)

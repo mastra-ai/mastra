@@ -6,10 +6,9 @@ import { describe, expect, it } from 'vitest';
 
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { server } from '../../../e2e/ui/msw-server';
-import { closePropertiesMenus, openPropertiesMenu } from '../../../e2e/ui/properties-menu';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
 import { createAppRoutes } from '../router';
-import { saveKanbanView } from './boardLayoutQueries';
+import { nameView, pickLayout, saveKanbanView } from './boardLayoutQueries';
 import { FACTORY_ID, OTHER_FACTORY_ID, REPO_ID, stubWorkBoard } from './workBoardStubs';
 
 function renderBoard(search = '') {
@@ -97,14 +96,10 @@ describe('Board empty-state actions', () => {
     renderBoard(search);
     const user = userEvent.setup();
     if (layout === 'board' && search) {
-      await screen.findByRole('button', { name: /^Board properties/ });
-      await openPropertiesMenu(user, 'Board properties');
-      await user.click(screen.getByRole('menuitem', { name: 'Save as view' }));
-      await openPropertiesMenu(user, 'Board properties');
-      expect(screen.getByRole('menuitem', { name: /^Intake source\s*Manual$/ })).toBeVisible();
-      await closePropertiesMenus(user);
-      await user.click(screen.getByRole('radio', { name: 'Board' }));
-      await user.click(screen.getByRole('button', { name: 'Save view' }));
+      await pickLayout(user, 'Board');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await nameView(user, 'By hand');
+      expect(await screen.findByRole('button', { name: 'Filter, 1 in this view' })).toBeVisible();
       await screen.findByRole('group', { name: 'Board columns' });
     } else if (layout === 'board') {
       await saveKanbanView(user);
@@ -123,11 +118,12 @@ describe('Board empty-state actions', () => {
     const user = userEvent.setup();
     const intake = await screen.findByTestId('board-column-intake');
 
+    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('also-missing');
     await user.click(await within(intake).findByRole('button', { name: 'Clear filters' }));
 
     expect(await screen.findByText('Created later')).toBeVisible();
     expect(screen.getByText('Moved recently')).toBeVisible();
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(router.state.location.search).toBe('?sort=created-newest');
     expect(within(intake).queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
   });
@@ -137,10 +133,10 @@ describe('Board empty-state actions', () => {
     renderBoard('?label=later');
     const user = userEvent.setup();
     await screen.findByText('Created later');
-    await openPropertiesMenu(user, 'Board properties');
-    await user.click(screen.getByRole('menuitem', { name: 'Save as view' }));
-    await user.click(await screen.findByRole('button', { name: 'Save view' }));
-    await screen.findByRole('button', { name: 'Untitled view', pressed: true });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await nameView(user, 'Later');
+    await screen.findByRole('button', { name: 'View: Later' });
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     await user.type(screen.getByRole('searchbox', { name: 'Search cards' }), 'missing');
 
     const intake = screen.getByTestId('board-column-intake');
@@ -148,9 +144,9 @@ describe('Board empty-state actions', () => {
 
     expect(await screen.findByText('Moved recently')).toBeVisible();
     expect(screen.getByText('Created later')).toBeVisible();
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
-    expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Undo changes/ }));
     await waitFor(() => expect(screen.queryByText('Moved recently')).not.toBeInTheDocument());
     expect(screen.getByText('Created later')).toBeVisible();
   });

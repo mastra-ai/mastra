@@ -3,11 +3,9 @@ import { builtinModules, createRequire } from 'node:module';
 import { glob as globby } from 'tinyglobby';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { statSync } from 'node:fs';
 import { createReplaceTypesState, replaceTypes } from './replace-types.js';
 import { embedTypes } from './embed-types.js';
 
-const rgxFrom = /(?<=from )['|"](.*)['|"]/gm;
 const importSpecifierRegex =
   /(?:import|export)\s+(?:type\s+)?(?:[^'\"]*?\s+from\s+)?['\"]([^'\"]+)['\"]|import\(\s*['\"]([^'\"]+)['\"]\s*\)/gm;
 const nodeBuiltinModules = new Set([...builtinModules, ...builtinModules.map(moduleName => `node:${moduleName}`)]);
@@ -172,47 +170,13 @@ export async function generateTypes(rootDir, bundledPackages = new Set(), { roll
     const replaceTypesState = createReplaceTypesState();
     for (const dtsFile of dtsFiles) {
       const fullPath = path.join(rootDir, dtsFile);
-      if (bundledPackages.size) {
-        try {
-          await replaceTypes(fullPath, rootDir, bundledPackages, replaceTypesState);
-        } catch (err) {
-          // eslint-disable-next-line no-console
-          console.log(`failed to embed types: ${fullPath}`, err);
-          throw err;
-        }
+      try {
+        await replaceTypes(fullPath, rootDir, bundledPackages, replaceTypesState);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.log(`failed to rewrite declaration imports: ${fullPath}`, err);
+        throw err;
       }
-      if (dtsFile.includes('/_types/') || dtsFile.includes('\\_types\\')) {
-        continue;
-      }
-
-      let modified = false;
-      let code = (await fs.readFile(fullPath)).toString();
-
-      code = code.replace(rgxFrom, (_, p) => {
-        if (!(p.startsWith('./') || p.startsWith('../')) || p.endsWith('.js') || /\.d\.(ts|mts|cts)$/.test(p)) {
-          return `'${p}'`;
-        }
-
-        modified = true;
-
-        // if the import is a directory, append /index.js to it, else just add .js
-        try {
-          // console.log('statfsSync', path.join(path.dirname(fullPath), p));
-          if (statSync(path.join(path.dirname(fullPath), p)).isDirectory()) {
-            return `'${p}/index.js'`;
-          }
-        } catch {
-          // do nothing
-        }
-
-        return `'${p}.js'`;
-      });
-
-      if (!modified) {
-        continue;
-      }
-
-      await fs.writeFile(fullPath, code);
     }
 
     await validateDeclarationRuntimeImports(rootDir, bundledPackages);

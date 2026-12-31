@@ -7,6 +7,7 @@ import type {
   ChannelProvider,
   StreamingConfig,
 } from '@mastra/core/channels';
+import { coreFeatures } from '@mastra/core/features';
 import type { Agent } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute, ApiRouteHandler } from '@mastra/core/server';
@@ -76,9 +77,8 @@ export function resolveDiscordAdapterConfig(
  * provider owns ({@link #startGatewayLoop} → `./gateway-loop`): one abortable
  * loop per installation, exponential backoff on failed connects, parked on a
  * revoked token. Core's `AgentChannels` loop is explicitly disabled
- * (`gateway: false` on the adapter entry) — it reconnects with no backoff and
- * cannot be stopped, which is how a failing IDENTIFY once tripped Discord's
- * 1000-connect abuse limit and got the bot token force-reset.
+ * (`gateway: false` on the adapter entry), because it only stops when Mastra
+ * shuts down, not on `disconnect()` or a credential rotation.
  *
  * Implemented (issues `mastra-discord-13x.2` + `.3`): the app-config +
  * guild-keyed install store, `connect()`/`disconnect()`, OAuth2 invite-URL
@@ -132,6 +132,11 @@ export class DiscordProvider implements ChannelProvider {
   #storeGeneration = 0;
 
   constructor(config: DiscordProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/discord.');
+    }
     this.#config = config;
     // The app is "configured" as soon as credentials are resolvable (config/env),
     // even before the first connect persists them. A bot token alone counts —
@@ -235,7 +240,7 @@ export class DiscordProvider implements ChannelProvider {
   /**
    * Restore state from storage: mark the provider configured when an app config
    * or any active installation exists, and rebuild an adapter + `AgentChannels`
-   * per active install so its Gateway loop (core-owned) starts. Idempotent.
+   * per active install so its Gateway loop starts. Idempotent.
    */
   async initialize(): Promise<void> {
     if (this.#initPromise) return this.#initPromise;
@@ -905,8 +910,8 @@ export class DiscordProvider implements ChannelProvider {
    * Create AgentChannels for an agent with the Discord adapter, preserving any
    * adapters/config the agent author already configured (mirrors `@mastra/slack`
    * / `@mastra/telegram`). The entry always carries `gateway: false`: core's
-   * built-in gateway loop reconnects with no backoff and no abort handle, so
-   * the provider owns the Gateway lifecycle instead ({@link #startGatewayLoop},
+   * built-in gateway loop only stops when Mastra shuts down, so the provider
+   * owns the Gateway lifecycle instead ({@link #startGatewayLoop},
    * gated on the provider-level `gateway` config).
    */
   #createAgentChannels(agent: Agent, adapter: DiscordAdapter): AgentChannels {
@@ -933,6 +938,7 @@ export class DiscordProvider implements ChannelProvider {
       chatOptions: cfg.chatOptions ?? existingConfig?.chatOptions,
       tools: cfg.tools ?? existingConfig?.tools,
       resolveResourceId: cfg.resolveResourceId ?? existingConfig?.resolveResourceId,
+      dispatchAgent: cfg.dispatchAgent ?? existingConfig?.dispatchAgent,
       waitUntil: cfg.waitUntil ?? existingConfig?.waitUntil,
       resolveWaitUntil: cfg.resolveWaitUntil ?? existingConfig?.resolveWaitUntil,
     });

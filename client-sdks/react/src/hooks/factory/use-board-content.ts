@@ -13,11 +13,15 @@ import type {
   WorkItemFilterOptionsResponse,
 } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
+import { useFactory } from './context';
 import { useAttentionReasons, useInterruptedPhases } from './use-attention-reasons';
 import { useBoardActivity, useCardSessions } from './use-board-activity';
 import { useBoardAgents, useBoardCatalog, useIntakeRoutesQuery } from './use-boards';
+import { useCanEditBoard, useEditBoardMutation } from './use-edit-board';
+import type { BoardLabelEdit } from './use-edit-board';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
 import {
   useBoardPhasesQuery,
@@ -26,6 +30,7 @@ import {
   useUpdateWorkItemMutation,
   useUpsertWorkItemMutation,
   useWorkItemFilterOptionsQuery,
+  workItemRunStateQueryOptions,
 } from './use-work-items';
 import type { BoardPhasesSnapshot } from './use-work-items';
 
@@ -83,6 +88,8 @@ export interface BoardContentWrites {
   dismissDecision: (decisionId: string) => Promise<unknown>;
   retryDecision: (decisionId: string) => Promise<unknown>;
   loadMore: (stage: string, listed: number) => Promise<unknown>;
+  /** Renames a phase or gives it another icon; absent for someone who can't edit the board. */
+  editPhase?: (phaseId: string, edit: BoardLabelEdit) => Promise<unknown>;
 }
 
 export interface BoardContentReads {
@@ -116,20 +123,23 @@ export function useBoardContent(
       ?.phases.filter(phase => phase.kind === 'working')
       .map(phase => phase.id),
   );
+  // Any card the board gave up on may run its phase again, as the server allows for every phase run it
+  // stopped retrying, failed decision or not. Running the phase again works on every such card, also one
+  // whose failure the board never retries, and continues a skill phase's work in the card's session.
+  const givenUpCandidates =
+    decisions.isCurrent && sessions.current && !phases.isPlaceholderData
+      ? (phases.data?.workItems ?? []).filter(
+          item =>
+            item.stages.some(stage => workingPhases.has(stage)) &&
+            Object.keys(item.sessions).length > 0 &&
+            !sessions.held.has(item.id),
+        )
+      : [];
   const interruptedPhases = useInterruptedPhases(
     factoryProjectId,
-    decisions.isCurrent && sessions.current && !phases.isPlaceholderData
-      ? (phases.data?.workItems ?? [])
-          .filter(
-            item =>
-              item.stages.some(stage => workingPhases.has(stage)) &&
-              Object.keys(item.sessions).length > 0 &&
-              !sessions.held.has(item.id) &&
-              decisions.effectByItem.get(item.id)?.status !== 'failed',
-          )
-          .map(item => item.id)
-      : [],
+    givenUpCandidates.map(item => item.id),
   );
+  const givenUpReasons = useGivenUpReasons(factoryProjectId, givenUpCandidates);
   const runQueue = useRunQueue(factoryProjectId);
   const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId);
   // Keyed by the people the filters name: read before they answer, the activity would download twice.
@@ -148,6 +158,8 @@ export function useBoardContent(
   const approve = useFactoryDecisionAction(factoryProjectId, 'approve');
   const dismiss = useFactoryDecisionAction(factoryProjectId, 'dismiss');
   const retry = useFactoryDecisionAction(factoryProjectId, 'retry');
+  const canEdit = useCanEditBoard(factoryProjectId, board);
+  const editBoard = useEditBoardMutation(factoryProjectId, board);
   const evaluatingStages = useMemo(
     () => new Map(transition.pendingTransitions.map(({ itemId, stage }) => [itemId, stage])),
     [transition.pendingTransitions],
@@ -174,7 +186,9 @@ export function useBoardContent(
       snapshotCurrent,
       sessions,
       decisions,
-      attentionReasons,
+      // A failed run's own reason wins over the reason the board gave up for.
+      attentionReasons:
+        givenUpReasons.size === 0 ? attentionReasons : new Map([...givenUpReasons, ...attentionReasons]),
       interruptedPhases,
       // Only with every read that says who holds a card answered does the board refuse a move itself.
       ownersKnown: snapshotCurrent && decisions.isCurrent && runQueue.isSuccess && sessions.current,
@@ -195,6 +209,7 @@ export function useBoardContent(
         if (viewAnswering) return nextAnswer();
         return request.deepen(stage, listed) ? nextAnswer() : Promise.resolve();
       },
+      editPhase: canEdit ? (phaseId, edit) => editBoard.mutateAsync({ phase: { id: phaseId, ...edit } }) : undefined,
     },
   };
 }
@@ -212,4 +227,25 @@ function useNextAnswer(answered: boolean, data: unknown): () => Promise<void> {
     for (const resolve of settled) resolve();
   }, [answered, data]);
   return () => new Promise<void>(resolve => waiting.current.push(resolve));
+}
+
+const NO_REASONS: ReadonlyMap<string, string> = new Map();
+
+/** Why the board gave up on each card's run in a phase the card holds, as the board run records it. */
+function useGivenUpReasons(factoryProjectId: string, items: readonly WorkItem[]): ReadonlyMap<string, string> {
+  const factory = useFactory(factoryProjectId);
+  return useQueries({
+    queries: items.map(item => workItemRunStateQueryOptions(factory, item.id)),
+    combine: results => {
+      if (items.length === 0) return NO_REASONS;
+      const reasons = new Map<string, string>();
+      items.forEach((item, index) => {
+        const runState = results[index]?.data;
+        if (runState?.state !== 'needs_attention' || !runState.reason) return;
+        if (runState.phase === undefined || !item.stages.includes(runState.phase)) return;
+        reasons.set(item.id, runState.reason);
+      });
+      return reasons;
+    },
+  });
 }

@@ -312,10 +312,11 @@ function mapMastraToLangfuseAttributes(
   }
 
   // mastra.metadata.langfuse holds a user-supplied object with two kinds of keys:
-  //   - the reserved `prompt` key, used for prompt linking, and
+  //   - the reserved `prompt` key, used for prompt linking,
+  //   - the reserved `skills` key, used for skill tracing, and
   //   - arbitrary custom keys the user wants as top-level, filterable trace metadata.
   // Langfuse only allows filtering/grouping traces by top-level metadata
-  // (langfuse.trace.metadata.*), so forward every non-prompt key there. These
+  // (langfuse.trace.metadata.*), so forward every other key there. These
   // attributes may be set on any span in the trace and land on the trace record.
   // @see https://langfuse.com/integrations/native/opentelemetry#property-mapping
   const langfuseMetadata = attributes['mastra.metadata.langfuse'];
@@ -333,11 +334,19 @@ function mapMastraToLangfuseAttributes(
           }
         }
 
+        // Skill tracing: mastra.metadata.langfuse.skills → langfuse.observation.skills_available
+        // Only a list of `{ name }` objects counts as skills. Any other value stays a custom key.
+        const hasSkills =
+          Array.isArray(parsed.skills) && parsed.skills.every((skill: any) => typeof skill?.name === 'string');
+        if (hasSkills) {
+          attributes['langfuse.observation.skills_available'] = JSON.stringify(parsed.skills);
+        }
+
         // Custom keys: mastra.metadata.langfuse.<key> → langfuse.trace.metadata.<key>
         // Reserved identity keys (agentId/agentName/workflowId/workflowName) are set
         // by the root-span block below, which runs after this loop and takes precedence.
         for (const [key, value] of Object.entries(parsed)) {
-          if (nested || key === 'prompt' || value === null || value === undefined) {
+          if (nested || key === 'prompt' || (key === 'skills' && hasSkills) || value === null || value === undefined) {
             continue;
           }
           const traceKey = `langfuse.trace.metadata.${key}`;
@@ -366,10 +375,9 @@ function mapMastraToLangfuseAttributes(
 
   // Exact provider-reported cost takes precedence over Langfuse's model-price inference.
   // Estimated costs remain unexported so Langfuse can apply its own pricing model.
-  const costContext =
-    span.type === SpanType.MODEL_GENERATION
-      ? (span.attributes as ModelGenerationAttributes | undefined)?.costContext
-      : undefined;
+  const generationAttributes: ModelGenerationAttributes | undefined =
+    span.type === SpanType.MODEL_GENERATION ? span.attributes : undefined;
+  const costContext = generationAttributes?.costContext;
   if (
     costContext?.costMetadata?.source === 'provider_reported' &&
     costContext.costUnit === 'USD' &&

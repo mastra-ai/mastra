@@ -402,6 +402,32 @@ export class ScoresStorageD1 extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const { page, perPage: perPageInput } = pagination;
       const perPage = normalizePerPage(perPageInput, 100);
@@ -410,11 +436,8 @@ export class ScoresStorageD1 extends ScoresStorage {
       const fullTableName = this.#db.getTableName(TABLE_SCORERS);
 
       // Get total count
-      const countQuery = createSqlBuilder()
-        .count()
-        .from(fullTableName)
-        .where('traceId = ?', traceId)
-        .andWhere('spanId = ?', spanId);
+      const countQuery = createSqlBuilder().count().from(fullTableName).where('traceId = ?', traceId);
+      if (spanId !== undefined) countQuery.andWhere('spanId = ?', spanId);
       applyTenancyFilters(countQuery, filters);
       const countResult = await this.#db.executeQuery(countQuery.build());
       const total = Array.isArray(countResult) ? Number(countResult?.[0]?.count ?? 0) : Number(countResult?.count ?? 0);
@@ -435,11 +458,8 @@ export class ScoresStorageD1 extends ScoresStorage {
       const limitValue = perPageInput === false ? total : perPage;
 
       // Get paginated results
-      const selectQuery = createSqlBuilder()
-        .select('*')
-        .from(fullTableName)
-        .where('traceId = ?', traceId)
-        .andWhere('spanId = ?', spanId);
+      const selectQuery = createSqlBuilder().select('*').from(fullTableName).where('traceId = ?', traceId);
+      if (spanId !== undefined) selectQuery.andWhere('spanId = ?', spanId);
       applyTenancyFilters(selectQuery, filters);
       selectQuery.orderBy('createdAt', 'DESC').limit(limitValue).offset(start);
 
@@ -459,7 +479,11 @@ export class ScoresStorageD1 extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('CLOUDFLARE_D1', 'GET_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'CLOUDFLARE_D1',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'GET_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
         },

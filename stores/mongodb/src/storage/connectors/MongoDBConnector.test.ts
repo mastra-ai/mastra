@@ -8,6 +8,7 @@ import { MongoDBConnector } from './MongoDBConnector';
 function stubbedConnector(hello: () => Promise<Record<string, unknown>>) {
   const command = vi.fn(hello);
   const client = {
+    options: { hosts: ['localhost:27017'] },
     connect: async () => {},
     db: () => ({ admin: () => ({ command }) }),
   } as unknown as MongoClient;

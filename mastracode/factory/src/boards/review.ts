@@ -1,3 +1,4 @@
+import { ICON_HUES } from '@internal/icons';
 import { compileBoardDefinition } from './define-board.js';
 
 /**
@@ -13,23 +14,30 @@ export const reviewBoard = compileBoardDefinition({
     intake: {
       name: 'Intake',
       kind: 'resting',
+      icon: { name: 'circle-arrow' },
       nextPhases: ['review', 'done', 'canceled'],
     },
     review: {
       name: 'Reviewing',
       kind: 'working',
+      icon: { name: 'merge-request', hue: ICON_HUES.green },
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_record_review_verdict', 'factory_review_source'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'review' },
+      ],
       nextPhases: ['intake', 'done', 'canceled'],
     },
     done: {
       name: 'Done',
       kind: 'terminal',
+      icon: { name: 'circle-check', hue: ICON_HUES.purple },
       nextPhases: ['review'],
     },
     canceled: {
       name: 'Canceled',
       kind: 'terminal',
+      icon: { name: 'circle-x', hue: ICON_HUES.red },
       nextPhases: ['review'],
     },
   },

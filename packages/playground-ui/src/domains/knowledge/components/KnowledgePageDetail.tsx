@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
@@ -17,11 +16,11 @@ import {
   KNOWLEDGE_PEEK_COUNTS,
   KNOWLEDGE_PEEK_PREVIEW,
 } from '../lib/pageLayout';
-import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeItemRef } from '../lib/pageRefs';
+import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBodyLink } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKeepLineBreaks, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import { KNOWLEDGE_LABEL_PROPERTY, KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -37,6 +36,7 @@ import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { DataKeysAndValues } from '@/ds/components/DataKeysAndValues';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import type { MarkdownComponents, MarkdownElementProps } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { RelativeTimestamp } from '@/ds/components/RelativeTimestamp';
 import { ScrollArea } from '@/ds/components/ScrollArea';
@@ -52,6 +52,7 @@ const ACTIVITY_LABELS: Record<KnowledgeActivityAction, string> = {
   'page-moved': 'Page moved',
   'page-merged': 'Page merged',
   'page-deleted': 'Page deleted',
+  'page-restored': 'Page restored',
   'note-added': 'Note added',
   'note-restamped': 'Note restamped',
   'note-removed': 'Note removed',
@@ -109,22 +110,29 @@ const BodyLinks = createContext<{
  * A `[[ref]]` from a page body: the page's name as a link when a loaded page answers to the ref, the ref
  * itself in a quiet style when none does. Every other `<span>` the markdown makes passes through.
  */
-function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
+function BodySpan({ node, ...props }: ComponentProps<'span'> & MarkdownElementProps) {
   const links = useContext(BodyLinks);
-  const ref = node?.properties[KNOWLEDGE_REF_PROPERTY];
-  if (typeof ref !== 'string' || !links) return <span {...props} />;
-  const page = links.index.resolve(ref);
-  const item = page ? undefined : resolveKnowledgeItemRef(links.index, ref);
-  const target = page ?? item?.page;
+  const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
+  if (typeof rawRef !== 'string' || !links) return <span {...props} />;
+  const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
+  const {
+    ref,
+    label,
+    page: target,
+    itemId,
+  } = resolveKnowledgeBodyLink(links.index, {
+    ref: rawRef,
+    label: typeof rawLabel === 'string' ? rawLabel : undefined,
+  });
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
         type="button"
         data-testid="knowledge-body-link"
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
-        onClick={() => links.onPageClick(target, item?.itemId)}
+        onClick={() => links.onPageClick(target, itemId)}
       >
-        {target.name}
+        {label ?? target.name}
       </button>
     </KnowledgeTooltip>
   ) : (
@@ -133,22 +141,21 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         data-testid="knowledge-body-link-unresolved"
         className="rounded border border-dashed border-border px-1 wrap-anywhere text-muted-foreground"
       >
-        {ref}
+        {label ?? ref}
       </span>
     </KnowledgeTooltip>
   );
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
-const LINE_BREAK_REMARK_PLUGINS = [remarkKnowledgeLinks, remarkKeepLineBreaks];
 
 type LinkedPage = { page: KnowledgePagePayload; count: number };
 export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
 
 function linkedPages(page: KnowledgePagePayload, index: KnowledgePageRefIndex) {
   const counts = new Map<string, { page: KnowledgePagePayload; count: number }>();
-  for (const ref of page.body ? bodyLinkRefs(page.body) : []) {
-    const target = index.resolve(ref) ?? resolveKnowledgeItemRef(index, ref)?.page;
+  for (const link of page.body ? bodyLinks(page.body) : []) {
+    const { page: target } = resolveKnowledgeBodyLink(index, link);
     if (!target || target.id === page.id) continue;
     counts.set(target.id, { page: target, count: (counts.get(target.id)?.count ?? 0) + 1 });
   }
@@ -171,28 +178,22 @@ export function PeekCount({ label, value }: { label: string; value: ReactNode })
     </div>
   );
 }
-const BODY_COMPONENTS: Components = { span: BodySpan };
+const BODY_COMPONENTS: MarkdownComponents = { span: BodySpan };
 
 /** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
 export function KnowledgeLinkedMarkdown({
   text,
   index,
   onPageClick,
-  keepLineBreaks = false,
 }: {
   text: string;
   index: KnowledgePageRefIndex;
   onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
-  /** Show single line breaks as written, as chat-like item text expects. */
-  keepLineBreaks?: boolean;
 }) {
   const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
   return (
     <BodyLinks.Provider value={links}>
-      <MarkdownRenderer
-        remarkPlugins={keepLineBreaks ? LINE_BREAK_REMARK_PLUGINS : BODY_REMARK_PLUGINS}
-        components={BODY_COMPONENTS}
-      >
+      <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
         {text}
       </MarkdownRenderer>
     </BodyLinks.Provider>
@@ -237,7 +238,7 @@ function PageLink({
   return (
     <button
       type="button"
-      className="text-left font-medium text-info-indicator hover:underline"
+      className="inline text-left font-medium wrap-anywhere text-info-indicator hover:underline"
       onClick={() => onPageClick(page)}
     >
       {page.name}
@@ -294,18 +295,21 @@ export function KnowledgeNoteItem({
     >
       {compact ? null : <AuthorMark author={note.provenance.author} />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <Txt as="span" variant="label" tone="ink">
-            {authorName(note.provenance.author)}
-          </Txt>
-          <Txt as="span" variant="caption" tone="muted">
-            <RelativeTimestamp value={note.updatedAt} />
-          </Txt>
-          {onPage ? (
-            <Txt as="span" variant="caption" tone="muted">
-              on <PageLink page={onPage} onPageClick={onPageClick} />
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <KnowledgeTooltip label={note.provenance.author}>
+            <Txt as="span" variant="label" tone="ink" truncate className="max-w-full min-w-0">
+              {authorName(note.provenance.author)}
             </Txt>
-          ) : null}
+          </KnowledgeTooltip>
+          <Txt as="span" variant="caption" tone="muted" className="min-w-0">
+            <RelativeTimestamp value={note.updatedAt} />
+            {onPage ? (
+              <>
+                {' '}
+                on <PageLink page={onPage} onPageClick={onPageClick} />
+              </>
+            ) : null}
+          </Txt>
         </div>
         <p className="text-body wrap-anywhere text-foreground">
           {parseRecordSegments(note.text).map((segment, index) => {

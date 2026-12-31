@@ -79,6 +79,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     }
   };
 
+  // Factory opens merge requests as the connection's own account.
+  const isFactoryAuthor: VersionControl['isFactoryAuthor'] = async ({ connection, login }) => {
+    const context = await deps.contextForConnection(connection);
+    const { username } = await context.api.getCurrentUser();
+    return username.trim().toLowerCase() === login.trim().toLowerCase();
+  };
+
   const createPullRequest: VersionControl['createPullRequest'] = async input => {
     const context = await deps.contextForConnection(input.connection);
     const title = input.draft && !/^(?:draft:|\[draft\])/i.test(input.title) ? `Draft: ${input.title}` : input.title;
@@ -558,6 +565,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     },
     listPullRequests,
     getPullRequest,
+    isFactoryAuthor,
     createPullRequest,
     updatePullRequest,
     closePullRequest,
@@ -597,6 +605,48 @@ const GITLAB_COMMIT_STATUS_STATE: Record<CommitCheckStatus, GitLabCommitStatusSt
   skipped: 'skipped',
 };
 
+/** The approval of the account behind the connection, if the merge request has it. */
+async function findOwnApproval(
+  api: GitLabApiClient,
+  sourceId: string,
+  mergeRequestIid: number,
+): Promise<GitLabUser | undefined> {
+  const currentUser = await api.getCurrentUser();
+  const approvals = await api.getMergeRequestApprovals(sourceId, mergeRequestIid);
+  return (approvals.approved_by ?? [])
+    .map(entry => entry.user)
+    .find(
+      user => (currentUser.id !== undefined && user.id === currentUser.id) || user.username === currentUser.username,
+    );
+}
+
+/**
+ * Posts the comment that explains an approval GitLab has already recorded. A failure says so and is safe to repeat: the
+ * next call keeps the approval and posts the comment only if it is not there.
+ */
+async function postApprovalNote(
+  api: GitLabApiClient,
+  sourceId: string,
+  mergeRequestIid: number,
+  body: string,
+): Promise<GitLabNote> {
+  const findNote = async () => {
+    const latest = await api.listMergeRequestNotes(sourceId, mergeRequestIid, { sort: 'desc' }).catch(() => []);
+    return latest.find(note => !note.system && note.body.trim() === body);
+  };
+  try {
+    return (await findNote()) ?? (await api.createMergeRequestNote(sourceId, mergeRequestIid, body));
+  } catch (error) {
+    // A lost response can hide a comment that was posted.
+    const posted = await findNote();
+    if (posted) return posted;
+    throw new GitLabApiError(
+      `GitLab recorded the approval but not its comment: ${error instanceof Error ? error.message : String(error)}. Call again with the same input: the approval is kept and only the comment is posted.`,
+      error instanceof GitLabApiError ? error.status : null,
+    );
+  }
+}
+
 async function submitReviewAction(
   deps: GitLabVersionControlDependencies,
   input: {
@@ -620,15 +670,16 @@ async function submitReviewAction(
   }
   if (input.event === 'approve') {
     const body = input.body?.trim();
-    await context.api.approveMergeRequest(input.sourceId, mergeRequestIid, input.commitId);
-    const comment = body
-      ? toPullRequestComment(
-          webBaseUrl(context),
-          input.sourceId,
-          mergeRequestIid,
-          await context.api.createMergeRequestNote(input.sourceId, mergeRequestIid, body),
-        )
-      : null;
+    try {
+      await context.api.approveMergeRequest(input.sourceId, mergeRequestIid, input.commitId);
+    } catch (error) {
+      // GitLab refuses a second approval, which a call repeated after its comment failed makes. A 409 is a moved head.
+      const movedHead = error instanceof GitLabApiError && error.status === 409;
+      if (movedHead || !(await findOwnApproval(context.api, input.sourceId, mergeRequestIid).catch(() => undefined)))
+        throw error;
+    }
+    const note = body ? await postApprovalNote(context.api, input.sourceId, mergeRequestIid, body) : undefined;
+    const comment = note ? toPullRequestComment(webBaseUrl(context), input.sourceId, mergeRequestIid, note) : null;
     return {
       id: String(mergeRequestIid) + ':approval',
       url: comment?.url ?? mergeRequestUrl(webBaseUrl(context), input.sourceId, mergeRequestIid),
@@ -839,6 +890,9 @@ function toPullRequest(mergeRequest: GitLabMergeRequest): PullRequest {
     baseBranch: mergeRequest.target_branch,
     headBranch: mergeRequest.source_branch,
     headSha: mergeRequest.sha,
+    ...(mergeRequest.source_project_id != null
+      ? { headRepositoryExternalId: String(mergeRequest.source_project_id) }
+      : {}),
     createdAt: mergeRequest.created_at,
     updatedAt: mergeRequest.updated_at,
   };

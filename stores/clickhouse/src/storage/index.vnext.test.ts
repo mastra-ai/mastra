@@ -6,8 +6,8 @@ import { ObservabilityStorageClickhouse } from './domains/observability';
 import { ObservabilityStorageClickhouseVNext } from './domains/observability/v-next';
 import { ScoresStorageClickhouse } from './domains/scores';
 import { WorkflowsStorageClickhouse } from './domains/workflows';
-import { ClickhouseStoreVNext } from '.';
-import type { ClickhouseConfig } from '.';
+import { ClickhouseStoreVNext } from './index';
+import type { ClickhouseConfig } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

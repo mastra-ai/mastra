@@ -1,6 +1,6 @@
 import { createVectorTestSuite } from '@internal/storage-test-utils';
 import { vi, describe, it, expect, beforeAll, afterAll, test } from 'vitest';
-import { S3Vectors } from './';
+import { S3Vectors } from './index';
 
 // ====== Vitest timeouts: keep generous but tests should run faster without manual waits ======
 vi.setConfig({ testTimeout: 300000, hookTimeout: 300000 });

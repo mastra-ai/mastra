@@ -5,7 +5,10 @@
  */
 
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
+
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import type { BoardRegistry } from '../boards/index.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 
@@ -26,6 +29,7 @@ import type {
 } from './attention-providers.js';
 import { DecisionAttentionProvider, failedDecisionAttentionSpec } from './attention-providers.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
+import type { RouteAuth } from './route.js';
 
 export { factoryDecisionType } from './attention-providers.js';
 
@@ -33,7 +37,9 @@ interface AttentionRouteDependencies {
   workItems: WorkItemsStorage;
   boards: BoardRegistry | ProjectBoardSource;
   liveSessions: Pick<LiveSessions, 'parked' | 'parkedIn'>;
-  resolveProject(context: unknown): Promise<AttentionScope | { response: Response }>;
+  /** The caller and the project in the `:id` param; throws the refusal otherwise. */
+  resolveProject(input: OperationInput, ctx: OperationContext): Promise<AttentionScope>;
+  auth: RouteAuth;
 }
 
 type AttentionCursorMap = Map<FactoryAttentionKind, AttentionStreamPosition | undefined>;
@@ -106,34 +112,29 @@ function mergeAttentionPages(
   };
 }
 
-function receiptRoute(
+function receiptOperation(
   dependencies: AttentionRouteDependencies,
-  verb: 'read' | 'archive' | 'restore',
+  key: 'attentionRead' | 'attentionArchive' | 'attentionRestore',
   action: FactoryAttentionReceiptAction,
-): ApiRoute {
-  const contract =
-    verb === 'read'
-      ? FACTORY_ROUTE_CONTRACTS.attentionRead
-      : verb === 'archive'
-        ? FACTORY_ROUTE_CONTRACTS.attentionArchive
-        : FACTORY_ROUTE_CONTRACTS.attentionRestore;
-  return registerApiRoute(contract.path, {
-    method: contract.method,
-    requiresAuth: false,
-    handler: async context => {
-      const resolved = await dependencies.resolveProject(context);
-      if ('response' in resolved) return resolved.response;
+): FactoryOperation {
+  const contract = FACTORY_ROUTE_CONTRACTS[key];
+  return defineOperation(key, {
+    // A viewer keeps their own inbox: marking an item read changes only their receipt.
+    access: 'read',
+    effect: 'change',
+    handle: async (input, ctx) => {
+      const resolved = await dependencies.resolveProject(input, ctx);
       const parsedPath = contract.pathSchema.safeParse({
         id: resolved.factoryProjectId,
-        kind: context.req.param('kind'),
-        sourceId: context.req.param('sourceId'),
-        occurrence: context.req.param('occurrence'),
+        kind: input.param('kind'),
+        sourceId: input.param('sourceId'),
+        occurrence: input.param('occurrence'),
       });
-      if (!parsedPath.success) return context.json({ error: 'invalid_attention_item' }, 422);
+      if (!parsedPath.success) return json({ error: 'invalid_attention_item' }, 422);
       const { kind, sourceId, occurrence } = parsedPath.data;
       const stillParked =
         kind !== 'agent-waiting' || dependencies.liveSessions.parked(sourceId)?.suspendedAt === occurrence;
-      if (!stillParked) return context.json({ error: 'attention_item_not_current' }, 409);
+      if (!stillParked) return json({ error: 'attention_item_not_current' }, 409);
       await dependencies.workItems.ensureReady();
       const receipt = await dependencies.workItems.setAttentionReceipt({
         orgId: resolved.orgId,
@@ -143,8 +144,8 @@ function receiptRoute(
         action,
         now: new Date(),
       });
-      if (!receipt) return context.json({ error: 'attention_item_not_current' }, 409);
-      return context.json({
+      if (!receipt) return json({ error: 'attention_item_not_current' }, 409);
+      return json({
         receipt: {
           key: factoryAttentionKey(resolved.factoryProjectId, receipt),
           state: receipt.state,
@@ -156,7 +157,7 @@ function receiptRoute(
   });
 }
 
-export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): ApiRoute[] {
+export function attentionOperations(dependencies: AttentionRouteDependencies): FactoryOperation[] {
   const { workItems, boards, liveSessions } = dependencies;
   const providers: AttentionProvider[] = [
     new DecisionAttentionProvider({ workItems, boards }, failedDecisionAttentionSpec),
@@ -165,22 +166,21 @@ export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): 
   ];
 
   return [
-    registerApiRoute(FACTORY_ROUTE_CONTRACTS.attentionList.path, {
-      method: FACTORY_ROUTE_CONTRACTS.attentionList.method,
-      requiresAuth: false,
-      handler: async context => {
-        const resolved = await dependencies.resolveProject(context);
-        if ('response' in resolved) return resolved.response;
+    defineOperation('attentionList', {
+      access: 'read',
+      effect: 'read',
+      handle: async (input, ctx) => {
+        const resolved = await dependencies.resolveProject(input, ctx);
         const query = FACTORY_ROUTE_CONTRACTS.attentionList.querySchema.safeParse({
-          view: context.req.query('view'),
-          kind: context.req.queries('kind'),
-          before: context.req.query('before'),
-          limit: context.req.query('limit'),
-          search: context.req.query('search'),
+          view: input.query('view'),
+          kind: input.queries('kind'),
+          before: input.query('before'),
+          limit: input.query('limit'),
+          search: input.query('search'),
         });
         if (!query.success) {
           const field = query.error.issues[0]?.path[0];
-          return context.json(
+          return json(
             {
               error:
                 field === 'kind'
@@ -224,7 +224,7 @@ export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): 
 
         const merged = mergeAttentionPages(pages, limit);
 
-        return context.json({
+        return json({
           items: merged.items,
           kinds: Object.fromEntries(
             summaries.map(summary => [
@@ -240,16 +240,15 @@ export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): 
         });
       },
     }),
-    registerApiRoute(FACTORY_ROUTE_CONTRACTS.attentionReadAll.path, {
-      method: FACTORY_ROUTE_CONTRACTS.attentionReadAll.method,
-      requiresAuth: false,
-      handler: async context => {
-        const resolved = await dependencies.resolveProject(context);
-        if ('response' in resolved) return resolved.response;
+    defineOperation('attentionReadAll', {
+      access: 'read',
+      effect: 'change',
+      handle: async (input, ctx) => {
+        const resolved = await dependencies.resolveProject(input, ctx);
         const query = FACTORY_ROUTE_CONTRACTS.attentionReadAll.querySchema.safeParse({
-          before: context.req.query('before'),
+          before: input.query('before'),
         });
-        if (!query.success) return context.json({ error: 'invalid_cursor' }, 400);
+        if (!query.success) return json({ error: 'invalid_cursor' }, 400);
         const { before } = query.data;
         await workItems.ensureReady();
 
@@ -264,15 +263,19 @@ export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): 
             if (result.continuation) nextCursors.set(provider.kind, result.continuation);
           }
         }
-        return context.json({
+        return json({
           ok: true,
           hasMore,
           ...(hasMore && nextCursors.size > 0 ? { nextCursor: encodeAttentionCursor(nextCursors) } : {}),
         });
       },
     }),
-    receiptRoute(dependencies, 'read', 'read'),
-    receiptRoute(dependencies, 'archive', 'archive'),
-    receiptRoute(dependencies, 'restore', 'restore'),
+    receiptOperation(dependencies, 'attentionRead', 'read'),
+    receiptOperation(dependencies, 'attentionArchive', 'archive'),
+    receiptOperation(dependencies, 'attentionRestore', 'restore'),
   ];
+}
+
+export function buildAttentionRoutes(dependencies: AttentionRouteDependencies): ApiRoute[] {
+  return attentionOperations(dependencies).map(operation => operationRoute(operation, dependencies));
 }

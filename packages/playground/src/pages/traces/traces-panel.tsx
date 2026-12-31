@@ -9,15 +9,17 @@ import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/h
 import { useOpenTraceUsage, useTraceOrBranchSpans } from '@mastra/react/hooks/traces';
 import { memo } from 'react';
 import { TracesDatasetDialog } from './traces-dataset-dialog';
-import { TracesPanelSide } from './traces-panel-side';
+import { TracesOpenFullThreadButton } from './traces-open-full-thread-button';
 import { TracesPanelSpans } from './traces-panel-spans';
 import { TracesScoreDrawer } from './traces-score-drawer';
 import { TracesThreadDrawer } from './traces-thread-drawer';
 import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback';
+import { OpenTraceFeedback } from '@/domains/traces/components/open-trace-feedback';
 import { StudioScoreDialog } from '@/domains/traces/components/studio-score-dialog';
 import { StudioTraceBody } from '@/domains/traces/components/studio-trace-body';
 import { StudioTraceHeader } from '@/domains/traces/components/studio-trace-header';
-import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-summary';
+import { StudioTraceMessages } from '@/domains/traces/components/studio-trace-messages';
+import { StudioTraceToolbar } from '@/domains/traces/components/studio-trace-toolbar';
 
 /**
  * The open trace's drawer: the Studio trace drawer inside the explorer's panel, with the list's
@@ -25,7 +27,7 @@ import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-sum
  * part loads, through the Mastra client, what it draws, once it shows, and renders its skeleton until then.
  */
 export const TracesPanel = memo(function TracesPanel() {
-  const { selectedTraceId: traceId } = useTracesSelection();
+  const { selectedTraceId: traceId, selectScore, highlightSpans } = useTracesSelection();
   const { rows } = useTracesList();
   const { withFeedback, feedbackOptions } = useTracesConfig();
   const { usageEnabled } = useTraceUsageColumns();
@@ -42,17 +44,20 @@ export const TracesPanel = memo(function TracesPanel() {
   return (
     <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
       <TracesExplorer.PanelFrame
-        header={
-          <StudioTraceHeader
-            navigation={<TracesExplorer.PanelNavigation />}
+        header={<StudioTraceHeader navigation={<TracesExplorer.PanelNavigation />} usage={usage} />}
+        toolbar={
+          <StudioTraceToolbar
+            onScoreSelect={selectScore}
+            feedback={withFeedback && <OpenTraceFeedback feedbackOptions={feedbackOptions} />}
             actions={<TracesExplorer.DatasetButton />}
           />
         }
-        summary={<StudioTraceSummary usage={usage} />}
         body={
           <StudioTraceBody
-            side={<TracesPanelSide />}
             spans={<TracesPanelSpans />}
+            messages={
+              <StudioTraceMessages onHighlightSpans={highlightSpans} leading={<TracesOpenFullThreadButton />} />
+            }
             spanFeedback={withFeedback && <OpenSpanFeedback feedbackOptions={feedbackOptions} />}
           />
         }

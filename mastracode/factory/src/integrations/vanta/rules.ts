@@ -1,6 +1,6 @@
 import { closeReason } from '@internal/factory-contract';
 import type { BoardEventFacts, FactoryRuleDecision, FactoryVantaRuleContext } from '@internal/factory-contract';
-import { boardForWorkItem, rulePhaseField, withBoardClosure, withIntakeTarget } from '../../boards/index.js';
+import { boardForWorkItem, rulePhaseField, withIntakeTarget } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
@@ -142,7 +142,6 @@ export class VantaRules {
             },
             board: boardForWorkItem(relatedItem),
             itemRevision: relatedItem.revision,
-            ...withBoardClosure(boards, relatedItem),
             ...rulePhaseField(boards, relatedItem),
           }
         : {}),

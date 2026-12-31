@@ -1,5 +1,11 @@
+import type { GoogleGenerativeAIProviderOptions } from '@ai-sdk/google-v7';
 import { describe, expectTypeOf, it } from 'vitest';
-import type { DeepSeekChatOptions, DeepSeekProviderOptions, ProviderOptions } from './provider-options';
+import type {
+  DeepSeekChatOptions,
+  DeepSeekProviderOptions,
+  GoogleProviderOptions,
+  ProviderOptions,
+} from './provider-options';
 
 describe('ProviderOptions type tests', () => {
   it('accepts current and runtime-supported legacy DeepSeek options', () => {
@@ -37,5 +43,10 @@ describe('ProviderOptions type tests', () => {
     expectTypeOf(options.azure?.transport).toEqualTypeOf<'auto' | 'websocket' | 'fetch' | undefined>();
     expectTypeOf(options.azure?.websocket?.closeOnFinish).toEqualTypeOf<boolean | undefined>();
     expectTypeOf(options.azure?.previousResponseId).toEqualTypeOf<string | null | undefined>();
+  });
+
+  it('accepts only the Google response modalities the built-in provider supports', () => {
+    expectTypeOf<GoogleProviderOptions>().toExtend<GoogleGenerativeAIProviderOptions>();
+    expectTypeOf<GoogleProviderOptions['responseModalities']>().toEqualTypeOf<('TEXT' | 'IMAGE')[] | undefined>();
   });
 });

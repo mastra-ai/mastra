@@ -35,7 +35,7 @@ const pinger = new Agent({
   id: 'pinger',
   name: 'Pinger',
   instructions: 'Report the current system status in one sentence.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const mastra = new Mastra({
@@ -213,7 +213,7 @@ Hook exceptions are caught and logged. They never re-route the worker or trigger
 
 ## Recurring prompts in Mastra Code
 
-Mastra Code offers the `/schedules` command, which attaches a recurring prompt to the current conversation thread. Unlike `mastra.schedules`, these schedules live only in the Mastra Code process that created them: nothing is written to storage, and each fire is sent to the thread with `agent.sendSignal()` directly.
+Mastra Code offers the `/schedules` command, which attaches a recurring prompt to the current conversation thread. These schedules are saved in the same schedule storage as `mastra.schedules`, but Mastra Code runs them itself, and only while their thread is selected. They don't appear in `mastra.schedules.list()`.
 
 Run `/schedules` to open a menu with **Create schedule** and one row per schedule on the current thread. Creating a schedule walks through these steps:
 
@@ -224,15 +224,18 @@ Run `/schedules` to open a menu with **Create schedule** and one row per schedul
 
 Scripts run from the project root with a 60-second timeout, and their stdout, stderr, and exit code become the prompt. The extra prompt is never passed to the script.
 
-Selecting an existing schedule offers **Run now**, **Pause** or **Resume**, and **Delete**. **Run now** fires the schedule once without changing its cadence, works on paused schedules, and is skipped while a fire of the same schedule is still running.
+Selecting an existing schedule offers **Run now**, **Pause** or **Resume**, and **Delete**. **Run now** fires the schedule once without changing its cadence, works on paused schedules, and is skipped while the same window is still running a fire of that schedule.
 
-Each fire arrives on the thread as a `user`-type signal and shows in the transcript as a `schedule` entry with the schedule's id, cadence, source, and script exit status. If the thread is busy, the running agent receives the prompt as its next input, the same way a message you type mid-run does. If the thread is idle, it wakes and runs. Schedules fire on any thread in the process, not only the one focused in the terminal. After `/new`, a new schedule binds to the new thread.
+Each fire arrives on the thread as a `user`-type signal and shows in the transcript as a `schedule` entry with the schedule's id, cadence, source, and script exit status. If the thread is busy, the running agent receives the prompt as its next input, the same way a message you type mid-run does. If the thread is idle, it wakes and runs. Schedules fire only on the selected thread. A headless, ACP, or server session counts as having its thread selected, so it can receive that thread's fires. After `/new`, a new schedule binds to the new thread.
 
 Things to know:
 
-- **Session scoped.** Schedules exist only in the Mastra Code process that created them and stop when it exits. Other Mastra Code processes sharing the same database never see or fire them.
+- **Saved with the thread.** With LibSQL or PostgreSQL storage, schedules survive restarts until you delete them or their thread. Storage adapters without tenant-scoped schedules keep them only until Mastra Code exits, which the confirmation step tells you.
+- **Selected thread only.** A schedule doesn't wake a thread you aren't on. Fires missed while Mastra Code was closed or on another thread aren't replayed. On a server, each open session runs the schedules of its own thread. They stop when the server closes the session, and continue when the session opens again.
+- **At most one delivery per fire.** When several windows or sessions have the same thread open, one of them claims each fire and then delivers it. If that window exits before delivering, the fire is lost and the schedule continues at the next boundary.
+- **Files are approved per device.** A schedule that reads a prompt file or runs a script runs only on the device where it was created. Elsewhere it's listed as disabled until you recreate it there.
 - **Clock boundaries.** `5m` fires at :00, :05, :10 and so on, not five minutes after creation, and `1d` fires at local midnight. Hour and day cadences follow wall-clock time across daylight saving changes, like cron. A fire missed while the machine slept, or one whose timer runs more than a minute late, is skipped, and the schedule resumes at the next boundary.
-- **Overlapping fires are skipped.** If a script is still running when the next boundary arrives, that fire doesn't run.
+- **Overlapping fires are skipped within a window.** If a script is still running when the next boundary arrives, the window running it skips that fire. Another window on the same thread can still run it.
 
 ### Agent schedule tools
 

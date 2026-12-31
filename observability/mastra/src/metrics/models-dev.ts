@@ -24,10 +24,18 @@ const COST_KEY_TO_METER: Record<keyof ModelPricingRates, PricingMeter> = {
 
 const PRICE_SIGNIFICANT_DIGITS = 12;
 
-/** The part of the models.dev catalog that pricing uses: each model's `cost`, in the models.dev shape. */
-export type ModelsDevCosts = Record<string, { models: Record<string, { cost: Record<string, unknown> }> }>;
+type ModelsDevCost = { cost: Record<string, unknown> };
 
-/** Keep only each model's `cost` from a models.dev `api.json` payload, sorted by id so diffs stay small. */
+/**
+ * The part of the models.dev catalog that pricing uses, in the models.dev shape: each model's `cost`,
+ * and the `cost` of its other service modes (`experimental.modes`), such as Anthropic fast mode.
+ */
+export type ModelsDevCosts = Record<
+  string,
+  { models: Record<string, ModelsDevCost & { experimental?: { modes: Record<string, ModelsDevCost> } }> }
+>;
+
+/** Keep only each model's costs from a models.dev `api.json` payload, sorted by id so diffs stay small. */
 export function pickModelsDevCosts(catalog: unknown): ModelsDevCosts {
   const costs: ModelsDevCosts = {};
   for (const [providerId, providerInfo] of sortedEntries(catalog)) {
@@ -35,7 +43,15 @@ export function pickModelsDevCosts(catalog: unknown): ModelsDevCosts {
 
     for (const [modelId, modelInfo] of sortedEntries(providerInfo.models)) {
       if (isRecord(modelInfo) && isRecord(modelInfo.cost)) {
-        (costs[providerId] ??= { models: {} }).models[modelId] = { cost: modelInfo.cost };
+        const experimental = isRecord(modelInfo.experimental) ? modelInfo.experimental : {};
+        let modes: Record<string, ModelsDevCost> | undefined;
+        for (const [mode, modeInfo] of sortedEntries(experimental.modes)) {
+          if (isRecord(modeInfo) && isRecord(modeInfo.cost)) (modes ??= {})[mode] = { cost: modeInfo.cost };
+        }
+        (costs[providerId] ??= { models: {} }).models[modelId] = {
+          cost: modelInfo.cost,
+          ...(modes && { experimental: { modes } }),
+        };
       }
     }
   }
@@ -60,7 +76,14 @@ export function modelsDevToPricingModels(costs: unknown): Map<string, PricingMod
 
     for (const [modelId, modelInfo] of Object.entries(providerInfo.models)) {
       const tiers = isRecord(modelInfo) ? toTiers(modelInfo.cost, modelId) : null;
-      if (!tiers) continue;
+      if (!tiers || !isRecord(modelInfo)) continue;
+
+      const modes: Record<string, PricingTier[]> = {};
+      const experimental = isRecord(modelInfo.experimental) ? modelInfo.experimental : {};
+      for (const [mode, modeInfo] of Object.entries(isRecord(experimental.modes) ? experimental.modes : {})) {
+        const modeTiers = isRecord(modeInfo) ? toTiers(modeInfo.cost, modelId) : null;
+        if (modeTiers) modes[mode] = modeTiers;
+      }
 
       const model = modelId.toLowerCase().replace(/[./]/g, '-');
       const pricingModel = new PricingModel({
@@ -69,6 +92,7 @@ export function modelsDevToPricingModels(costs: unknown): Map<string, PricingMod
         model,
         currency: 'USD',
         tiers,
+        modes,
       });
       pricingModels.set(`${provider}::${model}`, pricingModel);
 
@@ -83,8 +107,8 @@ export function modelsDevToPricingModels(costs: unknown): Map<string, PricingMod
   for (const { alias, pricingModel } of aliases) {
     const key = `${pricingModel.provider}::${alias}`;
     if (!pricingModels.has(key)) {
-      const { id, provider, currency, tiers } = pricingModel;
-      pricingModels.set(key, new PricingModel({ id, provider, model: alias, currency, tiers }));
+      const { id, provider, currency, tiers, modes } = pricingModel;
+      pricingModels.set(key, new PricingModel({ id, provider, model: alias, currency, tiers, modes }));
     }
   }
 

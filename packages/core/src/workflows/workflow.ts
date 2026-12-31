@@ -43,6 +43,7 @@ import type {
   ProcessorStreamWriter,
   ProcessorStreamWriterOptions,
 } from '../processors';
+import { readOnlyDurableState } from '../processors/durable-state';
 import {
   OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX,
   ProcessorRunner,
@@ -83,7 +84,14 @@ import { isMastraTool } from '../tools/toolchecks';
 import type { ToolExecutionContext } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
-import { HAND_BACK_STATE_SYMBOL, PARENT_STATE_SYMBOL, PUBSUB_SYMBOL, WORKFLOW_CANCELLED_SYMBOL } from './constants';
+import {
+  HAND_BACK_STATE_SYMBOL,
+  PARENT_STATE_SYMBOL,
+  PUBSUB_SYMBOL,
+  CANCELABLE_WORKFLOW_RUN_STATUSES,
+  TERMINAL_WORKFLOW_RUN_STATUSES,
+  WORKFLOW_CANCELLED_SYMBOL,
+} from './constants';
 import { DefaultExecutionEngine } from './default';
 import type { ClassifierStepOutput } from './entry-executors';
 import { withoutAuthToken } from './evented/helpers';
@@ -157,6 +165,7 @@ import type {
   WorkflowRunStatus,
   WorkflowState,
   WorkflowStateField,
+  WorkflowRunOutputChunk,
   WorkflowStreamEvent,
   ToolStep,
   StepParams,
@@ -977,6 +986,8 @@ export function createStepFromProcessor<TProcessorId extends string>(
       // we need access to all possible properties
       const input = inputData as ProcessorStepOutput & {
         processorStates?: Map<string, ProcessorState>;
+        /** Set by a runner whose processors' durableState no step saves, so writes to it throw. */
+        readOnlyDurableState?: boolean;
         llmRequestProcessorIds?: ReadonlySet<string>;
         abortSignal?: AbortSignal;
         agent?: Agent;
@@ -992,6 +1003,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         part,
         streamParts,
         state,
+        durableState,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -1019,6 +1031,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         providerExecuted,
         // Shared processor states map for accessing persisted state
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         // Processors whose processLLMRequest runs after this inputStep phase
         llmRequestProcessorIds,
         // Abort signal for cancelling in-flight processor work (e.g. OM observations)
@@ -1269,6 +1282,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
       // If processorStates map is provided (from ProcessorRunner), use it to get this processor's state
       // Otherwise fall back to the state passed in inputData
       let processorState: Record<string, unknown>;
+      let processorDurableState: Record<string, unknown>;
       if (processorStates) {
         // Get or create the ProcessorState for this processor
         let ps = processorStates.get(processor.id);
@@ -1277,9 +1291,12 @@ export function createStepFromProcessor<TProcessorId extends string>(
           processorStates.set(processor.id, ps);
         }
         processorState = ps.customState;
+        processorDurableState = ps.durableState;
       } else {
         processorState = state ?? {};
+        processorDurableState = durableState ?? {};
       }
+      if (durableStateIsReadOnly) processorDurableState = readOnlyDurableState(processorDurableState);
 
       const processorMessageList =
         messageList ??
@@ -1296,6 +1313,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         requestContext,
         ...processorObservabilityContext,
         state: processorState,
+        durableState: processorDurableState,
         writer: processorWriter,
         abortSignal,
         messageId: currentMessageId,
@@ -1329,7 +1347,9 @@ export function createStepFromProcessor<TProcessorId extends string>(
         systemMessages,
         streamParts,
         state: processorState,
+        durableState: processorDurableState,
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         llmRequestProcessorIds,
         result: outputResult,
         finishReason,
@@ -1835,6 +1855,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
 
               const result = await processor.processToolResult({
                 ...baseContext,
+                durableState: readOnlyDurableState(processorDurableState),
                 messages: messages as MastraDBMessage[],
                 messageList: checkedMessageList,
                 stepNumber: stepNumber ?? 0,
@@ -2040,6 +2061,8 @@ export class Workflow<
   TPrevSchema = TInput,
   TRequestContext extends Record<string, any> | unknown = unknown,
   TStorageVersion extends 1 | 2 = any,
+  /** Type callers pass to run.start(): the input schema's pre-parse type, so defaulted fields are optional. */
+  TStartInput = TInput,
 >
   extends MastraBase
   implements Step<TWorkflowId, TState, TInput, TOutput | undefined, any, any, DefaultEngineType, TRequestContext>
@@ -2095,6 +2118,7 @@ export class Workflow<
   protected executionGraph: ExecutionGraph;
   #options: Omit<WorkflowOptions<TStorageVersion>, 'shouldPersistSnapshot' | 'validateInputs'> &
     Required<Pick<WorkflowOptions<TStorageVersion>, 'shouldPersistSnapshot' | 'validateInputs'>>;
+  #warnedStorageV1Fallback = false;
   public retryConfig: {
     attempts?: number;
     delay?: number;
@@ -2102,7 +2126,8 @@ export class Workflow<
 
   #mastra?: Mastra;
 
-  #runs: Map<string, Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>> = new Map();
+  #runs: Map<string, Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput>> =
+    new Map();
 
   /**
    * Runs evicted from `#runs`, held weakly: while a caller still holds one, reopening its run id
@@ -2110,7 +2135,7 @@ export class Workflow<
    */
   #evictedRuns = new Map<
     string,
-    WeakRef<Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>>
+    WeakRef<Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput>>
   >();
 
   /**
@@ -2156,7 +2181,9 @@ export class Workflow<
   }
 
   /** Makes `run` the cached instance of its run id. */
-  protected cacheRun(run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>) {
+  protected cacheRun(
+    run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput>,
+  ) {
     this.#runs.set(run.runId, run);
     this.#evictedRuns.delete(run.runId);
   }
@@ -2168,7 +2195,7 @@ export class Workflow<
    */
   protected runCacheHooks(
     runId: string,
-    getRun: () => Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>,
+    getRun: () => Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput>,
     onFinished?: () => void,
   ): { cleanup: () => void; registration: RunRegistration } {
     return {
@@ -2285,6 +2312,7 @@ export class Workflow<
       pruneSnapshot: options.pruneSnapshot,
       storageVersion: options.storageVersion,
       autoStorageVersion: options.autoStorageVersion,
+      storageV2RequestedBy: options.storageV2RequestedBy,
       tracingPolicy: options.tracingPolicy,
       onStart: options.onStart,
       onFinish: options.onFinish,
@@ -2293,6 +2321,7 @@ export class Workflow<
       autoRestartActiveRuns: options.autoRestartActiveRuns,
       leaseTtlMs: options.leaseTtlMs,
       publishNestedFinish: options.publishNestedFinish,
+      onSuspendPersisted: options.onSuspendPersisted,
     };
 
     if (!executionEngine) {
@@ -2368,8 +2397,11 @@ export class Workflow<
     this.executionEngine.__setLogger(logger);
   }
 
-  setStepFlow(stepFlow: StepFlowEntry<TEngineType>[]) {
+  setStepFlow(stepFlow: StepFlowEntry<TEngineType>[], serializedStepFlow?: SerializedStepFlowEntry[]) {
     this.stepFlow = stepFlow;
+    if (serializedStepFlow) {
+      this.serializedStepFlow = serializedStepFlow;
+    }
   }
 
   /**
@@ -2474,7 +2506,8 @@ export class Workflow<
       TOutput,
       TSchemaOut,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -2492,7 +2525,8 @@ export class Workflow<
     TOutput,
     ClassifierStepOutput<QUESTIONS>,
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   classifier<const QUESTIONS extends ClassifierQuestions = ClassifierQuestions>(
     classifierId: string,
@@ -2507,7 +2541,8 @@ export class Workflow<
     TOutput,
     ClassifierStepOutput<QUESTIONS>,
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   classifier(
     classifierOrId: Classifier<any> | string,
@@ -2563,7 +2598,8 @@ export class Workflow<
     TOutput,
     { text: string },
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   agent<TStepId extends string, TStepOutput>(
     agent: (SubAgent<TStepId, any> | Agent<TStepId, any>) & RequireAgentInput<TPrevSchema>,
@@ -2574,7 +2610,18 @@ export class Workflow<
       metadata?: StepMetadata;
     },
     stepOptions?: { id?: string },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TStepOutput, TRequestContext, TStorageVersion>;
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TStepOutput,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  >;
   agent(
     agentId: string & RequireAgentInput<TPrevSchema>,
     options?: AgentStepOptions<any> & {
@@ -2592,7 +2639,8 @@ export class Workflow<
     TOutput,
     { text: string },
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   agent(agentOrId: any, options?: any, stepOptions?: { id?: string }): any {
     const isId = typeof agentOrId === 'string';
@@ -2641,12 +2689,34 @@ export class Workflow<
     >,
     options?: { retries?: number; scorers?: DynamicArgument<MastraScorers>; metadata?: StepMetadata },
     stepOptions?: { id?: string },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TSchemaOut, TRequestContext, TStorageVersion>;
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TSchemaOut,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  >;
   tool(
     toolId: string,
     options?: { retries?: number; scorers?: DynamicArgument<MastraScorers>; metadata?: StepMetadata },
     stepOptions?: { id?: string },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, unknown, TRequestContext, TStorageVersion>;
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    unknown,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  >;
   tool(toolOrId: any, options?: any, stepOptions?: { id?: string }): any {
     const isId = typeof toolOrId === 'string';
     const toolId = isId ? toolOrId : toolOrId.id;
@@ -2725,7 +2795,8 @@ export class Workflow<
       TOutput,
       TPrevSchema,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -2773,7 +2844,8 @@ export class Workflow<
       TOutput,
       TPrevSchema,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -2808,7 +2880,18 @@ export class Workflow<
       params: ExecuteFunctionParams<TState, TPrevSchema, any, any, any, TEngineType, TRequestContext>,
     ) => Promise<TMapOutput | InnerOutput> | TMapOutput | InnerOutput,
     stepOptions?: { id?: string | null; description?: string; metadata?: StepMetadata },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TMapOutput, TRequestContext, TStorageVersion>;
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TMapOutput,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  >;
   map(
     mappingConfig: {
       [k: string]:
@@ -2841,7 +2924,18 @@ export class Workflow<
         | DynamicMapping<TPrevSchema, any>;
     },
     stepOptions?: { id?: string | null; description?: string; metadata?: StepMetadata },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, any, TRequestContext, TStorageVersion>;
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    any,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  >;
   map(
     mappingConfig:
       | {
@@ -2876,7 +2970,18 @@ export class Workflow<
         }
       | ((params: ExecuteFunctionParams<TState, TPrevSchema, any, any, any, TEngineType, TRequestContext>) => unknown),
     stepOptions?: { id?: string | null; description?: string; metadata?: StepMetadata },
-  ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, any, TRequestContext, TStorageVersion> {
+  ): Workflow<
+    TEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    any,
+    TRequestContext,
+    TStorageVersion,
+    TStartInput
+  > {
     // Build a declarative `{ type: 'mapping' }` graph entry; the mapping logic is
     // interpreted at execution time by `createMappingStep`, not baked in here.
     // Mapping ids must be stable across process restarts: they are recorded in
@@ -2935,7 +3040,8 @@ export class Workflow<
         TOutput,
         any,
         TRequestContext,
-        TStorageVersion
+        TStorageVersion,
+        TStartInput
       >;
     }
 
@@ -3010,7 +3116,8 @@ export class Workflow<
       TOutput,
       MappedOutputSchema,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3054,7 +3161,8 @@ export class Workflow<
         >;
       },
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3121,7 +3229,8 @@ export class Workflow<
         >;
       },
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3176,7 +3285,8 @@ export class Workflow<
       TOutput,
       TSchemaOut,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3231,7 +3341,8 @@ export class Workflow<
       TOutput,
       TSchemaOut,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3297,7 +3408,8 @@ export class Workflow<
       TOutput,
       TSchemaOut[],
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3329,7 +3441,8 @@ export class Workflow<
       TOutput,
       TOutput,
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3383,7 +3496,7 @@ export class Workflow<
     // A v2 run can't be stored where the store has no journal, so only a stored v1 run may continue.
     // With autoStorageVersion, a new run takes v2 only where it can be stored as v2, on an engine
     // that can write one.
-    const { storageVersion: optionVersion, autoStorageVersion } = this.#options;
+    const { storageVersion: optionVersion, autoStorageVersion, storageV2RequestedBy } = this.#options;
     const workflowsStore = await (this.executionEngine.mastra ?? this.#mastra)?.getStorage()?.getStore('workflows');
     const journal = !!workflowsStore?.supportsRunJournal();
     let unsupportedV2 = false;
@@ -3391,6 +3504,14 @@ export class Workflow<
     if (!nestedRun && (optionVersion === 2 || (optionVersion === undefined && autoStorageVersion))) {
       if (optionVersion === 2) unsupportedV2 = !!workflowsStore && !journal;
       else autoVersion = journal && (this.engineType === 'default' || this.engineType === 'evented') ? 2 : 1;
+    }
+    if (autoVersion === 1 && storageV2RequestedBy && workflowsStore && !journal && !this.#warnedStorageV1Fallback) {
+      this.#warnedStorageV1Fallback = true;
+      const storageName = (this.executionEngine.mastra ?? this.#mastra)?.getStorage()?.name ?? 'the configured';
+      this.logger.warn(
+        `DurableAgent '${storageV2RequestedBy}' sets storageVersion: 2, which ${storageName} storage ` +
+          `doesn't support yet; storing new runs as version 1.`,
+      );
     }
     const throwUnsupportedV2 = (): never => {
       throw new MastraError({
@@ -3546,7 +3667,7 @@ export class Workflow<
     /** Overrides the workflow's `leaseTtlMs` option for this run only. */
     leaseTtlMs?: number;
     parentWorkflow?: NestedWorkflowParent;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow
     // instance, so a later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -3606,7 +3727,11 @@ export class Workflow<
       const reused = this.liveRun(runIdToUse);
       // A cached run takes a lease passed here for its next claim; a claim it holds keeps its length.
       if (reused && options?.leaseTtlMs !== undefined) setRunLeaseTtlMs(reused, leaseTtlMs);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion> =
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput> =
         reused ??
         new Run({
           workflowId: this.id,
@@ -3635,20 +3760,6 @@ export class Workflow<
             this.engineType === 'default' && this.#options.autoRestartActiveRuns !== false && this.type !== 'processor',
           leaseTtlMs,
         });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      if (options?.shouldPersistSnapshot) {
-        this.executionEngine.setRunPersistenceOverride(runIdToUse, options.shouldPersistSnapshot);
-      }
-
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-        run.parentWorkflow = stored.parentWorkflow ?? run.parentWorkflow;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -3683,6 +3794,25 @@ export class Workflow<
         );
         if (nestedRun) nestedRun.inserted = true;
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      if (options?.shouldPersistSnapshot) {
+        this.executionEngine.setRunPersistenceOverride(runIdToUse, options.shouldPersistSnapshot);
+      }
+
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+        run.parentWorkflow = stored.parentWorkflow ?? run.parentWorkflow;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       run.inheritedState = nestedRunStart?.inheritedState;
       return run;
@@ -4466,14 +4596,6 @@ export class Workflow<
   }
 }
 
-const TERMINAL_WORKFLOW_RUN_STATUSES = new Set<WorkflowRunStatus>([
-  'success',
-  'failed',
-  'canceled',
-  'tripwire',
-  'bailed',
-]);
-
 // Lets `createRun()` change the lease of a run it returns from its cache, without a public setter.
 let setRunLeaseTtlMs: (run: Run<any, any, any, any, any, any, any>, leaseTtlMs: number) => void;
 
@@ -4505,6 +4627,7 @@ export class Run<
   TOutput = unknown,
   TRequestContext extends Record<string, any> | unknown = unknown,
   TStorageVersion extends 1 | 2 = any,
+  TStartInput = TInput,
 > {
   #abortController?: AbortController;
   protected workflowRunSpan?: Span<SpanType.WORKFLOW_RUN>;
@@ -4857,7 +4980,7 @@ export class Run<
     // No later event retries a failed read, so a transient storage error would keep the run cached.
     for (let attempt = 0; ; attempt++) {
       try {
-        storedStatus = (await this.runStorage.loadHeader())?.status;
+        storedStatus = (await this.runStorage.loadStatus()) ?? undefined;
         break;
       } catch {
         if (attempt === 2) return;
@@ -4960,6 +5083,21 @@ export class Run<
   }
 
   /**
+   * Stores the run as canceled unless it finished since `cancel()` checked it, in which case this
+   * handle takes the stored status. Returns the header it stored, or null when it stored nothing.
+   */
+  protected async storeCanceled(): Promise<WorkflowRunHeader | null> {
+    const header = await this.runStorage.updateHeader({
+      status: 'canceled',
+      expectedStatus: CANCELABLE_WORKFLOW_RUN_STATUSES,
+    });
+    if (header) return header;
+    const stored = await this.runStorage.loadHeader();
+    if (stored && TERMINAL_WORKFLOW_RUN_STATUSES.has(stored.status)) this.workflowRunStatus = stored.status;
+    return null;
+  }
+
+  /**
    * Cancels the workflow execution.
    * This aborts any running execution and updates the workflow status to 'canceled' in storage,
    * along with the status of its suspended nested workflow runs.
@@ -4990,7 +5128,7 @@ export class Run<
     // This is necessary for suspended/waiting workflows where the abort signal won't be checked
     let header: WorkflowRunHeader | null;
     try {
-      header = await this.runStorage.updateHeader({ status: 'canceled' });
+      header = await this.storeCanceled();
     } catch {
       // Storage errors should not prevent cancellation from succeeding
       // The abort signal and in-memory status are already updated
@@ -5306,12 +5444,12 @@ export class Run<
    * @returns A promise that resolves to the workflow output
    */
   async start(
-    args: (TInput extends unknown
+    args: (TStartInput extends unknown
       ? {
-          inputData?: TInput;
+          inputData?: TStartInput;
         }
       : {
-          inputData: TInput;
+          inputData: TStartInput;
         }) &
       (TState extends unknown
         ? {
@@ -5323,7 +5461,12 @@ export class Run<
         requestContext?: RequestContext<TRequestContext>;
       } & WorkflowRunStartOptions,
   ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
-    return this._start(args);
+    // inputData is validated and parsed in _start, which applies schema defaults.
+    return this._start(
+      args as unknown as Parameters<
+        Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>['_start']
+      >[0],
+    );
   }
 
   /**
@@ -5336,12 +5479,12 @@ export class Run<
    * or rejects if any of those operations fail
    */
   async startAsync(
-    args: (TInput extends unknown
+    args: (TStartInput extends unknown
       ? {
-          inputData?: TInput;
+          inputData?: TStartInput;
         }
       : {
-          inputData: TInput;
+          inputData: TStartInput;
         }) &
       (TState extends unknown
         ? {
@@ -5357,7 +5500,12 @@ export class Run<
     const started = new Promise<void>(resolve => {
       notifyStarted = resolve;
     });
-    const execution = this._start(args, notifyStarted);
+    const execution = this._start(
+      args as unknown as Parameters<
+        Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion>['_start']
+      >[0],
+      notifyStarted,
+    );
 
     // Surface startup failures, but don't wait for the workflow to finish.
     await Promise.race([started, execution]);
@@ -5383,23 +5531,23 @@ export class Run<
       tracingOptions,
       actor,
       ...rest
-    }: (TInput extends unknown
+    }: (TStartInput extends unknown
       ? {
-          inputData?: TInput;
+          inputData?: TStartInput;
         }
       : {
-          inputData: TInput;
+          inputData: TStartInput;
         }) & {
       requestContext?: RequestContext<TRequestContext>;
       onChunk?: (chunk: StreamEvent) => Promise<unknown>;
       tracingOptions?: TracingOptions;
       actor?: ActorSignal;
-    } & Partial<ObservabilityContext> = {} as (TInput extends unknown
+    } & Partial<ObservabilityContext> = {} as (TStartInput extends unknown
       ? {
-          inputData?: TInput;
+          inputData?: TStartInput;
         }
       : {
-          inputData: TInput;
+          inputData: TStartInput;
         }) & {
       requestContext?: RequestContext<TRequestContext>;
       onChunk?: (chunk: StreamEvent) => Promise<unknown>;
@@ -5520,9 +5668,9 @@ export class Run<
    * Observe the workflow stream
    * @returns A readable stream of the workflow events
    */
-  observeStream(): ReadableStream<WorkflowStreamEvent> {
+  observeStream(): ReadableStream<WorkflowRunOutputChunk> {
     if (!this.streamOutput) {
-      return new ReadableStream<WorkflowStreamEvent>({
+      return new ReadableStream<WorkflowRunOutputChunk>({
         pull(controller) {
           controller.close();
         },
@@ -5550,12 +5698,12 @@ export class Run<
     perStep,
     actor,
     ...rest
-  }: (TInput extends unknown
+  }: (TStartInput extends unknown
     ? {
-        inputData?: TInput;
+        inputData?: TStartInput;
       }
     : {
-        inputData: TInput;
+        inputData: TStartInput;
       }) &
     (TState extends unknown
       ? {

@@ -1,11 +1,31 @@
+import type { ResourceLimits } from 'node:worker_threads';
 import type { MastraServerCache } from '@mastra/core/cache';
 
-/** Limits, naming and durability shared by the standalone tool and the processor. */
+/** Naming, limits, durability and isolation, shared by the standalone tool and the processor. */
 export interface PsychoscriptCodeModeOptions {
   /** The tool's id and the name the model calls it by. @default 'execute' */
   id?: string;
   /** Overrides the tool description the model sees. */
   description?: string;
+  limits?: PsychoscriptLimits;
+  checkpoints?: PsychoscriptCheckpointOptions;
+  /**
+   * Where programs run. `'in-process'` runs them on the main thread. `'worker'` runs each program
+   * in its own worker thread, started for each `execute` call and stopped when the program ends or
+   * pauses; tools still run on the main thread, with the outer call's context. A worker program
+   * that uses more than `workerOptions.memoryLimitMb`, or that stops responding for longer than
+   * `limits.timeoutMs` (30 seconds when it is not set), for example in a regular-expression match
+   * that runs too long, is stopped and fails without affecting the process. Starting the worker
+   * adds 50 to 100 ms to each `execute` call.
+   * @default 'in-process'
+   */
+  isolation?: 'in-process' | 'worker';
+  /** Only used with `isolation: 'worker'`; setting it otherwise throws. */
+  workerOptions?: PsychoscriptWorkerOptions;
+}
+
+/** Bounds on one program and on what it reports. */
+export interface PsychoscriptLimits {
   /**
    * psychoscript's active-time budget for one program, in milliseconds: the time the program is
    * running, including time it waits on nested tools, added up across resumes. Time parked on an
@@ -19,17 +39,25 @@ export interface PsychoscriptCodeModeOptions {
   maxConcurrentCalls?: number;
   /** Largest nested tool result, in JSON bytes. A larger one fails the whole program. No limit by default. */
   maxResultBytes?: number;
-  /** Largest program return value kept in the result, in JSON bytes; a larger one is truncated. @default 64000 */
+  /**
+   * psychoscript's output budget, in UTF-8 bytes: the program's return value, and then its
+   * console lines in what is left. A larger value becomes a string cut to the budget with a notice
+   * at its end; lines past the budget are replaced by a notice line.
+   * @default 64000
+   */
   maxOutputBytes?: number;
-  /** Most bytes of console output kept. @default 16000 */
-  maxLogBytes?: number;
-  /** Most console lines kept. @default 200 */
-  maxLogLines?: number;
-  /** Largest `input`, `output` or log `message` in a progress event or a `toolCalls` item, in JSON bytes. @default 4096 */
+  /** Largest `input` or `output` in a progress event or a `toolCalls` item, in JSON bytes. @default 4096 */
   maxEventValueBytes?: number;
-  /** Total JSON bytes of `toolCalls` in the final result, which memory stores. @default 64000 */
-  maxToolCallsBytes?: number;
+  /**
+   * psychoscript's deepest nesting for a value that crosses between the program and its tools:
+   * tool inputs and outputs, and the program's return value. From 1 to 256.
+   * @default 32
+   */
+  maxValueDepth?: number;
+}
 
+/** Where checkpoints are stored and when they are taken. */
+export interface PsychoscriptCheckpointOptions {
   /**
    * Where checkpoints live. Defaults to the Mastra instance's server cache (`mastra.getServerCache()`),
    * or a cache local to this package when the tool runs without Mastra.
@@ -54,23 +82,38 @@ export interface PsychoscriptCodeModeOptions {
    * so `Promise.all` over many mutating calls costs about two.
    * @default true
    */
-  checkpointOnMutation?: boolean;
+  onMutation?: boolean;
   /**
    * Checkpoint at least this often while nested calls keep finishing, in milliseconds; this is
    * also how long a failed checkpoint waits before the next attempt.
    * @default 5000
    */
-  checkpointIntervalMs?: number;
+  intervalMs?: number;
   /** How long a checkpoint of a running program is kept, in milliseconds. @default 3600000 (1 hour) */
-  runningCheckpointTtlMs?: number;
+  runningTtlMs?: number;
   /** How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds. @default 604800000 (7 days) */
-  suspendedCheckpointTtlMs?: number;
+  suspendedTtlMs?: number;
   /**
    * Largest psychoscript snapshot, in bytes. A larger periodic checkpoint is skipped; a larger
    * suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.
    * @default 16000000
    */
-  maxCheckpointBytes?: number;
+  maxBytes?: number;
+}
+
+/** Options for `isolation: 'worker'`. */
+export interface PsychoscriptWorkerOptions {
+  /**
+   * The most memory a program may use, in megabytes: the worker's JavaScript heap, and separately
+   * its binary buffers (`Uint8Array` and the like).
+   * @default 128
+   */
+  memoryLimitMb?: number;
+  /**
+   * Node.js resource limits for the worker, applied over the heap limit `memoryLimitMb` sets
+   * (`maxOldGenerationSizeMb`).
+   */
+  resourceLimits?: ResourceLimits;
 }
 
 export interface PsychoscriptToolOptions extends PsychoscriptCodeModeOptions {
@@ -87,31 +130,40 @@ export interface CodeModeCallError {
 }
 
 export interface CodeModeCallStartEvent {
-  type: 'code-mode-call';
-  key: string;
-  tool: string;
-  status: 'running';
-  input?: unknown;
-  startedAt: number;
+  type: 'data-code-mode-call';
+  data: {
+    /** The `execute` call the program runs in. Absent when the tool runs outside an agent. */
+    toolCallId?: string;
+    key: string;
+    tool: string;
+    status: 'running';
+    input?: unknown;
+    startedAt: number;
+  };
+  transient: true;
 }
 
 export interface CodeModeCallEndEvent {
-  type: 'code-mode-call';
-  key: string;
-  tool: string;
-  status: 'success' | 'error' | 'suspended';
-  output?: unknown;
-  error?: CodeModeCallError;
-  durationMs: number;
+  type: 'data-code-mode-call';
+  data: {
+    /** The `execute` call the program runs in. Absent when the tool runs outside an agent. */
+    toolCallId?: string;
+    key: string;
+    tool: string;
+    status: 'success' | 'error' | 'suspended';
+    output?: unknown;
+    error?: CodeModeCallError;
+    durationMs: number;
+  };
+  transient: true;
 }
 
-export interface CodeModeLogEvent {
-  type: 'code-mode-log';
-  message: string;
-}
-
-/** What a running program writes through `ctx.writer`; clients receive each as a `tool-output` chunk. */
-export type CodeModeProgressEvent = CodeModeCallStartEvent | CodeModeCallEndEvent | CodeModeLogEvent;
+/**
+ * What a running program writes through `ctx.writer`, one per nested call start and end:
+ * transient data parts, received as `tool-output` chunks of the `execute` call, and as `data-*`
+ * parts by AI SDK UI streams.
+ */
+export type CodeModeProgressEvent = CodeModeCallStartEvent | CodeModeCallEndEvent;
 
 /** One nested call in the final result. */
 export interface CodeModeToolCall {
@@ -128,11 +180,10 @@ export interface CodeModeToolCall {
 export interface PsychoscriptCodeModeResult {
   success: boolean;
   result?: unknown;
+  /** What the program wrote with `console`, formatted by psychoscript. Shares `limits.maxOutputBytes` with `result`. */
   logs?: string[];
   error?: { message: string; name?: string; line?: number };
   toolCalls?: CodeModeToolCall[];
-  /** Nested calls left out of `toolCalls` by `maxToolCallsBytes`. Absent when none were left out. */
-  toolCallsOmitted?: number;
 }
 
 /**
@@ -153,7 +204,6 @@ export interface CodeModeSuspendPayload {
    */
   resumeSchema?: Record<string, unknown>;
   toolCalls?: CodeModeToolCall[];
-  toolCallsOmitted?: number;
 }
 
 /** A limit that fails the whole program, even when the program catches the failing call. */

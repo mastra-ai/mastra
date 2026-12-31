@@ -12,6 +12,7 @@ import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { useBuilderAgentAccess } from '../hooks/use-builder-agent-access';
 import { useRoleImpersonation } from '@/domains/auth/hooks/use-role-impersonation';
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
+import { StudioGatewayCredits } from '@/domains/llm/components/studio-gateway-credits';
 import { Link } from '@/lib/link';
 
 export interface AgentBuilderRootLayoutProps {
@@ -78,7 +79,9 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
   return (
     <TooltipProvider>
       <LinkComponentProvider Link={Link} navigate={navigate} paths={paths}>
-        <Outlet />
+        <StudioGatewayCredits>
+          <Outlet />
+        </StudioGatewayCredits>
         <Toaster position="bottom-right" />
         {/* Opened from any model picker's notice, so it outlives the picker. */}
         <ModelSetupGuide />

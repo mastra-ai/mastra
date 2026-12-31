@@ -12,6 +12,7 @@ import { WorkflowDebugStepControls } from './workflow-debug-step-controls';
 import { WorkflowRunData } from './workflow-run-data';
 import { WorkflowRunError } from './workflow-run-error';
 import { RunWorkflowHeader } from './workflow-run-header';
+import { WorkflowRunResourceIdContext } from './workflow-run-resource-id';
 import { WorkflowTriggerForm } from './workflow-trigger-form';
 import type { WorkflowTriggerFormProps } from './workflow-trigger-form';
 import { InitialWorkflowHeader } from './workflow-trigger-header';
@@ -39,14 +40,10 @@ export type WorkflowTriggerProps = Pick<
   paramsRunStatus?: WorkflowRunStatus;
   observeWorkflowStream?: (params: { workflowId: string; runId: string }) => void;
   requestContext: Record<string, any>;
-  runActionsSlot?: (ctx: WorkflowRunActionsContext) => ReactNode;
+  /** Next to the Run button, e.g. the run options. It can read and change the run's resource with `useWorkflowRunResourceId`. */
+  runActions?: ReactNode;
   canExecute: boolean;
 };
-
-export interface WorkflowRunActionsContext {
-  resourceId: string;
-  setResourceId: (resourceId: string) => void;
-}
 
 export function WorkflowTrigger({
   workflowId,
@@ -61,7 +58,7 @@ export function WorkflowTrigger({
   isCancellingWorkflowRun,
   cancelWorkflowRun,
   requestContext,
-  runActionsSlot,
+  runActions,
   canExecute: canExecuteWorkflow,
 }: WorkflowTriggerProps) {
   const {
@@ -222,7 +219,13 @@ export function WorkflowTrigger({
             headingSlot={headingSlot}
             leftActions={!paramsRunId ? <WorkflowDebugModeSwitch /> : undefined}
             submitButtonLabel={isStarting ? 'Starting…' : 'Run'}
-            submitActions={runActionsSlot?.({ resourceId, setResourceId })}
+            submitActions={
+              runActions ? (
+                <WorkflowRunResourceIdContext value={{ resourceId, setResourceId }}>
+                  {runActions}
+                </WorkflowRunResourceIdContext>
+              ) : undefined
+            }
           />
         )}
 

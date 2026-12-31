@@ -1,4 +1,5 @@
 import { connectEventFieldTable } from './event-payloads/event-fields.generated.js';
+import { connectEventOptions } from './event-payloads/event-options.generated.js';
 
 /** A value a payload field is matched against. */
 export type ConnectEventFieldValue = string | number | boolean;
@@ -30,6 +31,14 @@ export function eventFields(provider: string, eventType: string): readonly strin
 export function eventTypes(provider: string): string[] {
   const table = Object.hasOwn(connectEventFieldTable, provider) ? connectEventFieldTable[provider] : undefined;
   return table ? Object.keys(table.events).sort() : [];
+}
+
+/** Allowed values for a fixed payload field across a provider's known event types.
+ * Undefined when the path is unknown or open-ended in any of those types.
+ */
+export function eventFieldOptions(provider: string, path: string): readonly ConnectEventFieldValue[] | undefined {
+  const fields = Object.hasOwn(connectEventOptions, provider) ? connectEventOptions[provider] : undefined;
+  return fields && Object.hasOwn(fields, path) ? fields[path] : undefined;
 }
 
 /**

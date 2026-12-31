@@ -1,42 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import type { MastraStorage } from '../../storage';
-import { MastraVector } from '../../vector';
-import type { MastraEmbeddingModel, QueryResult } from '../../vector';
+import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import type { KnowledgeChangeEvent } from '../index';
 
-/** Records which ids are embedded; enough of a vector store for writes. */
-class RecordingVector extends MastraVector {
-  rows = new Set<string>();
-  indexes = new Set<string>();
-  constructor() {
-    super({ id: 'recording' });
-  }
-  async upsert({ ids }: any): Promise<string[]> {
-    ids.forEach((id: string) => this.rows.add(id));
-    return ids;
-  }
-  async deleteVectors({ ids }: any): Promise<void> {
-    for (const id of ids ?? []) this.rows.delete(id);
-  }
-  async createIndex({ indexName }: any): Promise<void> {
-    this.indexes.add(indexName);
-  }
-  async listIndexes(): Promise<string[]> {
-    return [...this.indexes];
-  }
-  async query(): Promise<QueryResult[]> {
-    return [];
-  }
-  async describeIndex(): Promise<any> {
-    return { dimension: 2, count: this.rows.size, metric: 'cosine' };
-  }
-  async deleteIndex(): Promise<void> {}
-  async updateVector(): Promise<void> {}
-  async deleteVector(): Promise<void> {}
-}
+import { MemoryVector } from './semantic-fixtures';
 
 const embedder = {
   specificationVersion: 'v2',
@@ -50,7 +20,7 @@ const embedder = {
 const memory = knowledgeMemoryScopes();
 
 function setup(storage: MastraStorage = new InMemoryStore()) {
-  const vector = new RecordingVector();
+  const vector = new MemoryVector();
   const knowledge = new Knowledge({
     storage,
     vector,
@@ -96,7 +66,7 @@ describe('Knowledge.movePage (host)', () => {
     const s = await store();
     expect((await s.listNotes({ pageId: page.id, read: 'all' })).notes.map(n => n.id)).toEqual([note.id]);
     expect((await s.listPins({ audience: 'all', read: 'all' })).pins.map(pin => pin.pageId)).toEqual([page.id]);
-    expect([...vector.rows]).toEqual(
+    expect(vector.sources()).toEqual(
       expect.arrayContaining([`page:${page.id}`, `page:${child.id}`, `note:${note.id}`]),
     );
     expect(events).toEqual([expect.objectContaining({ kind: 'page', op: 'move', pageId: page.id })]);
@@ -141,6 +111,28 @@ describe('Knowledge.movePage (host)', () => {
     expect(await out()).toEqual([]);
     await knowledge.movePage({ scope: 'org:acme', path: 'old/doc', parent: 'new' });
     expect(await out()).toEqual([part.id]);
+  });
+
+  it('refreshes inbound page links even when moved item links fail', async () => {
+    const { knowledge, store } = setup();
+    const hub = (
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'hub', name: 'Hub', body: '[[org:acme#new/doc]]' })
+    ).page;
+    const doc = (await knowledge.upsertPage({ scope: 'org:acme', path: 'old/doc', name: 'Doc' })).page;
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New' });
+    const s = await store();
+    const summaries = s.sequences!.listSequenceSummaries.bind(s.sequences);
+    s.sequences!.listSequenceSummaries = async () => {
+      throw new Error('item index unavailable');
+    };
+    try {
+      await knowledge.movePage({ scope: 'org:acme', path: 'old/doc', parent: 'new' });
+      expect(
+        (await s.listPageLinks({ pageIds: [hub.id], read: 'all', direction: 'out' })).map(link => link.toPageId),
+      ).toEqual([doc.id]);
+    } finally {
+      s.sequences!.listSequenceSummaries = summaries;
+    }
   });
 
   it('re-resolves name links held by every page the move carries to another scope', async () => {
@@ -200,11 +192,11 @@ describe('Knowledge.movePage (host)', () => {
 
   it('refuses a move past the depth limit', async () => {
     const { knowledge } = setup();
-    const deep = Array.from({ length: 9 }, (_, i) => `k${i}`).join('/');
+    const deep = Array.from({ length: 99 }, (_, i) => `k${i}`).join('/');
     await knowledge.upsertPage({ scope: 'org:acme', path: deep, name: 'Deep' });
     await knowledge.upsertPage({ scope: 'org:acme', path: 'x/y', name: 'Y' });
     await expect(knowledge.movePage({ scope: 'org:acme', path: 'x', parent: deep })).rejects.toThrow(
-      /more than 10 levels/,
+      /more than 100 levels/,
     );
   });
 

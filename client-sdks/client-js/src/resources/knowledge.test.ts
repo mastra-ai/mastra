@@ -15,6 +15,14 @@ describe('Knowledge resource', () => {
     vi.unstubAllGlobals();
   });
 
+  it('retains structured page metadata in the page response', async () => {
+    const page = { schema: 'cases/tickets', type: 'issue', properties: { count: 2 } };
+    mockFetch({ page });
+    const result = await client.getKnowledge('main').page('one');
+    expect(result.page.properties).toEqual(page.properties);
+    expect(result.page).toMatchObject(page);
+  });
+
   it('lists instances', async () => {
     const fetchMock = mockFetch({ instances: [{ key: 'main', id: 'kb' }] });
     expect(await client.listKnowledge()).toEqual({ instances: [{ key: 'main', id: 'kb' }] });
@@ -63,14 +71,16 @@ describe('Knowledge resource', () => {
     ]);
   });
 
-  it('reads link counts with repeated page ids and a page links', async () => {
+  it('reads link counts with repeated page ids, a page links and item links', async () => {
     const fetchMock = mockFetch({ counts: {} });
     const kb = client.getKnowledge('kb');
     await kb.linkCounts(['a', 'b/c']);
     await kb.pageLinks('p/1', { direction: 'out' });
+    await kb.itemLinks('p/1', { itemIds: ['i1', 'i/2'], limit: 50 });
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
       'http://localhost:4111/api/knowledge/kb/link-counts?pageId=a&pageId=b%2Fc',
       'http://localhost:4111/api/knowledge/kb/pages/p%2F1/links?direction=out',
+      'http://localhost:4111/api/knowledge/kb/pages/p%2F1/item-links?itemId=i1&itemId=i%2F2&limit=50',
     ]);
   });
 

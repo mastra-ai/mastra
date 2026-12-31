@@ -78,6 +78,7 @@ export default defineConfig({
     'react/jsx-boolean-value': ['error', 'never'],
     'react/self-closing-comp': 'error',
     'react/jsx-key': 'warn',
+    'mastra/no-directory-import': 'error',
     'mastra/import-order': [
       'error',
       {
@@ -177,6 +178,16 @@ export default defineConfig({
         'typescript/prefer-reduce-type-parameter': 'error',
         'typescript/no-floating-promises': 'error',
         'typescript/no-misused-promises': ['error', { checksVoidReturn: false }],
+      },
+    },
+    {
+      // No useless casts and no explicit `any`. Whole folders only, so a new package there is covered from the start.
+      // Lint runs before packages are built, where a needed cast to another workspace package's type can look useless.
+      files: ['{integrations,workspaces}/*/src/**/*.{ts,tsx}'],
+      excludeFiles: ['**/*.{test,spec,test-d,mock}.*', '**/__tests__/**', '**/__fixtures__/**', '**/_test-utils/**'],
+      rules: {
+        'typescript/no-explicit-any': 'error',
+        'typescript/no-unnecessary-type-assertion': 'error',
       },
     },
     {

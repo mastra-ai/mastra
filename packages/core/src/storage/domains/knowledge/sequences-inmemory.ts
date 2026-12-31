@@ -1,8 +1,10 @@
-import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { knowledgeSearchWords, matchesKnowledgeProperties } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
-import { knowledgePositionBetween } from './pages';
-import type { KnowledgePage, KnowledgeProvenance, KnowledgeReadScope } from './pages';
+import { knowledgeItemTypeHidden, knowledgePositionBetween } from './pages';
+import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
+import type { KnowledgePropertySchema } from './schemas';
 import {
+  checkKnowledgeSearchProperties,
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
   checkKnowledgeSequencePurge,
@@ -34,6 +36,7 @@ import type {
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemBatchResult,
+  KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceSummary,
@@ -46,12 +49,19 @@ interface State {
   sequences: Map<string, KnowledgeSequenceRecord & { createdAt: Date }>;
   /** By `JSON.stringify([sequenceId, externalId])`. */
   items: Map<string, KnowledgeSequenceItemRecord>;
+  /** Item body links by `JSON.stringify([sequenceId, itemId])`. */
+  itemLinks: Map<string, KnowledgePageBodyLink[]>;
+  /** Item link revisions by the same key; a stored item without one is at 0. */
+  linkRevisions: Map<string, number>;
+  /** Importer-saved property schemas by `<importer id>/<name>`. */
+  schemas: Map<string, { importer: string; name: string; schema: KnowledgePropertySchema }>;
 }
 
 type PageLookup = (id: string, read?: KnowledgeReadScope) => { page: KnowledgePage; readable: boolean } | undefined;
 
 /** What the sequences need from the page store beside {@link PageLookup}. */
 export interface InMemoryKnowledgeSequencePages {
+  definitions(name: string): KnowledgePropertySchema[];
   /** The live child pages of `parentId`, scope pages left out. */
   children(parentId: string): KnowledgePage[];
   /** Gives a page a new position, as marking a `position` sequence does for a missing or repeated key. */
@@ -90,12 +100,16 @@ function compare(a: OrderKey, b: OrderKey): number {
   return key !== 0 ? key : byCode(a.id, b.id);
 }
 
+function emptyState(): State {
+  return { sequences: new Map(), items: new Map(), itemLinks: new Map(), linkRevisions: new Map(), schemas: new Map() };
+}
+
 /**
  * In-memory sequences. One process, no locks: the owning store runs transactions one at a time and
  * rolls them back by restoring {@link snapshot}.
  */
 export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage {
-  #s: State = { sequences: new Map(), items: new Map() };
+  #s: State = emptyState();
   /** Page placement and item writes share the same per-sequence queue. */
   #writes = new Map<string, Promise<void>>();
 
@@ -171,7 +185,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     actor?: string,
   ): KnowledgeSequenceItemRecord {
     const fields = {
-      occurredAt: sequence.orderBy === 'timeline' ? new Date(page.createdAt) : null,
+      occurredAt: sequence.orderBy === 'timeline' ? new Date(page.occurredAt ?? page.createdAt) : null,
       position: sequence.orderBy === 'position' ? page.position! : null,
       title: page.name,
     };
@@ -208,13 +222,38 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return {
       sequences: structuredClone(this.#s.sequences),
       items: new Map([...this.#s.items].map(([key, item]) => [key, copy(item)])),
+      itemLinks: structuredClone(this.#s.itemLinks),
+      linkRevisions: new Map(this.#s.linkRevisions),
+      schemas: structuredClone(this.#s.schemas),
     };
   }
   restore(state: State): void {
     this.#s = state;
   }
   clear(): void {
-    this.#s = { sequences: new Map(), items: new Map() };
+    this.#s = emptyState();
+  }
+
+  async listImporterSchemas(): Promise<Record<string, unknown>> {
+    return Object.fromEntries([...this.#s.schemas].map(([key, { schema }]) => [key, structuredClone(schema)]));
+  }
+
+  /** One process: a save runs in one turn, so no other save interleaves. */
+  async saveImporterSchemas(input: Parameters<KnowledgeSequencesStorage['saveImporterSchemas']>[0]): Promise<void> {
+    const stored = Object.fromEntries(
+      [...this.#s.schemas.values()]
+        .filter(entry => entry.importer === input.importer)
+        .map(entry => [entry.name, structuredClone(entry.schema)]),
+    );
+    const history = new Map<string, KnowledgePropertySchema[]>();
+    for (const name of input.historyFor ?? []) history.set(name, this.pages.definitions(name));
+    for (const [name, schema] of Object.entries(input.plan(stored, history))) {
+      this.#s.schemas.set(`${input.importer}/${name}`, {
+        importer: input.importer,
+        name,
+        schema: structuredClone(schema),
+      });
+    }
   }
 
   #liveSequence(sequenceId: string): KnowledgeSequenceRecord {
@@ -275,9 +314,17 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return this.getSequence({ pageId: sequenceId });
   }
 
-  /** Unstamped, or a stamp scope is live and readable under `read`. */
+  /**
+   * Its type isn't hidden in its sequence's home scope, and it is unstamped or a stamp scope is live
+   * and readable under `read`.
+   */
   #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
-    if (read === 'all' || item.stampScopeIds === null) return true;
+    if (read === 'all') return true;
+    if (item.type && read.hiddenItemTypes?.length) {
+      const home = this.lookup(this.lookup(item.sequenceId)?.page.scopeId ?? '')?.page;
+      if (!home || knowledgeItemTypeHidden(home, item.type, read)) return false;
+    }
+    if (item.stampScopeIds === null) return true;
     return item.stampScopeIds.some(id => {
       const found = this.lookup(id, read);
       return !!found?.readable && found.page.isScope && !found.page.deletedAt;
@@ -372,7 +419,10 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         },
         { refusals: input.refusals },
       );
-      for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+      for (const { item, bodyLinks, stored } of writes) {
+        this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+        if (bodyLinks) this.#setItemLinks(sequenceId, item.id, bodyLinks, stored);
+      }
       if (input.activity && knowledgeSequenceWriteChanged(results))
         this.pages.logSequenceUpdated(sequenceId, input.activity);
       return results;
@@ -459,6 +509,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
 
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     checkKnowledgeSequenceReadLimit(input.limit);
+    checkKnowledgeSearchProperties(input.properties);
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     // Dates order a timeline sequence only; on a position sequence they're shown, and position decides.
@@ -477,11 +528,12 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     }
     const since = input.since?.getTime();
     const until = input.until?.getTime();
-    return [...this.#s.items.values()]
+    const ranked = [...this.#s.items.values()]
       .filter(item => {
         if (!visible.has(item.sequenceId) || item.deletedAt) return false;
         if (!this.#stampVisible(item, input.read)) return false;
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
+        if (!matchesKnowledgeProperties(item.properties, input.properties)) return false;
         const time = item.occurredAt?.getTime();
         if (time === undefined) return since === undefined && until === undefined;
         return (since === undefined || time >= since) && (until === undefined || time < until);
@@ -497,9 +549,10 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
           rankTime(b.item) - rankTime(a.item) ||
           byPosition(a.item.position, b.item.position) ||
           (a.item.id < b.item.id ? -1 : 1),
-      )
-      .slice(0, input.limit)
-      .map(hit => copy(hit.item));
+      );
+    const after = input.cursor === undefined ? -1 : ranked.findIndex(hit => hit.item.id === input.cursor);
+    if (input.cursor !== undefined && after === -1) return [];
+    return ranked.slice(after + 1, after + 1 + input.limit).map(hit => copy(hit.item));
   }
 
   async purgeItems(input: {
@@ -515,9 +568,142 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     }
     const batch = [...this.#s.items.entries()].filter(([, item]) => item.sequenceId === input.sequenceId);
     const purged = batch.slice(0, input.limit);
-    for (const [key] of purged) this.#s.items.delete(key);
+    for (const [key, item] of purged) {
+      this.#s.items.delete(key);
+      this.#s.itemLinks.delete(keyOf(input.sequenceId, item.id));
+      this.#s.linkRevisions.delete(keyOf(input.sequenceId, item.id));
+    }
     const done = purged.length === batch.length;
     if (done) this.#s.sequences.delete(input.sequenceId);
     return { purgedIds: purged.map(([, item]) => item.id), done };
+  }
+
+  /** `stored: false` marks an item this write created: it has no revision to bump. */
+  #setItemLinks(sequenceId: string, itemId: string, bodyLinks: KnowledgePageBodyLink[], stored = true): void {
+    const key = keyOf(sequenceId, itemId);
+    if (stored) this.#s.linkRevisions.set(key, (this.#s.linkRevisions.get(key) ?? 0) + 1);
+    if (bodyLinks.length === 0) this.#s.itemLinks.delete(key);
+    else
+      this.#s.itemLinks.set(
+        key,
+        bodyLinks.map(link => ({ ...link })),
+      );
+  }
+
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    expectedLinkRevision?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }): Promise<boolean> {
+    if (input.expectedVersion !== undefined) {
+      const item = this.#itemById(input.sequenceId, input.itemId);
+      if (!item || item.version !== input.expectedVersion) return false;
+    }
+    if (
+      input.expectedLinkRevision !== undefined &&
+      (this.#s.linkRevisions.get(keyOf(input.sequenceId, input.itemId)) ?? 0) !== input.expectedLinkRevision
+    ) {
+      return false;
+    }
+    this.#setItemLinks(input.sequenceId, input.itemId, input.bodyLinks);
+    return true;
+  }
+
+  async getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>> {
+    const revisions = new Map<string, number>();
+    for (const itemId of input.itemIds) {
+      if (!this.#itemById(input.sequenceId, itemId)) continue;
+      revisions.set(itemId, this.#s.linkRevisions.get(keyOf(input.sequenceId, itemId)) ?? 0);
+    }
+    return revisions;
+  }
+
+  #itemById(sequenceId: string, itemId: string): KnowledgeSequenceItemRecord | undefined {
+    for (const item of this.#s.items.values()) if (item.sequenceId === sequenceId && item.id === itemId) return item;
+    return undefined;
+  }
+
+  async listItemLinkSources(input: {
+    refs?: string[];
+    toPageIds?: string[];
+    sequenceIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
+  }): Promise<KnowledgeSequenceItemLinkSource[]> {
+    const refs = new Set(input.refs ?? []);
+    const targets = new Set(input.toPageIds ?? []);
+    const sequenceIds = new Set(input.sequenceIds ?? []);
+    const after = input.after;
+    const sources: KnowledgeSequenceItemLinkSource[] = [];
+    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    const live = new Set<string>();
+    for (const item of this.#s.items.values()) if (!item.deletedAt) live.add(keyOf(item.sequenceId, item.id));
+    for (const [key, links] of this.#s.itemLinks) {
+      if (!live.has(key)) continue;
+      if (
+        (links.length > 0 && sequenceIds.has((JSON.parse(key) as [string, string])[0])) ||
+        links.some(
+          link =>
+            [...refs].some(ref => link.ref === ref || link.ref.startsWith(`${ref}@`)) ||
+            (link.toPageId !== null && targets.has(link.toPageId)),
+        )
+      ) {
+        const [sequenceId, itemId] = JSON.parse(key) as [string, string];
+        if (after && (sequenceId < after.sequenceId || (sequenceId === after.sequenceId && itemId <= after.itemId)))
+          continue;
+        sources.push({ sequenceId, itemId });
+      }
+    }
+    sources.sort((a, b) =>
+      a.sequenceId === b.sequenceId ? (a.itemId < b.itemId ? -1 : 1) : a.sequenceId < b.sequenceId ? -1 : 1,
+    );
+    return input.limit === undefined ? sources : sources.slice(0, input.limit);
+  }
+
+  /** Live items `read` may see, with their resolved body links. */
+  #linkingItems(
+    read: KnowledgeReadScope,
+  ): Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> {
+    const byId = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const item of this.#s.items.values()) byId.set(keyOf(item.sequenceId, item.id), item);
+    const found: Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> = [];
+    for (const [key, links] of this.#s.itemLinks) {
+      const item = byId.get(key);
+      if (item && !item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        found.push({ item, links });
+      }
+    }
+    return found;
+  }
+
+  itemLinks(read: KnowledgeReadScope): Array<{ sequenceId: string; itemId: string; links: KnowledgePageBodyLink[] }> {
+    return this.#linkingItems(read).map(({ item, links }) => ({ sequenceId: item.sequenceId, itemId: item.id, links }));
+  }
+
+  /** Whether a link's target is still there for `read`: a link to an item needs the item live and readable. */
+  targetVisible(read: KnowledgeReadScope): (link: KnowledgePageBodyLink) => boolean {
+    const visible = new Set<string>();
+    for (const item of this.#s.items.values()) {
+      if (!item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        visible.add(keyOf(item.sequenceId, item.id));
+      }
+    }
+    return link => !link.toItemId || (link.toPageId !== null && visible.has(keyOf(link.toPageId, link.toItemId)));
+  }
+
+  itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
+    const targetVisible = this.targetVisible(read);
+    // One edge per linking item and target, whatever the ref's count: an item links a page or doesn't.
+    return this.#linkingItems(read).flatMap(({ item, links }) =>
+      [...new Set(links.flatMap(link => (link.toPageId === null || !targetVisible(link) ? [] : [link.toPageId])))].map(
+        toPageId => ({
+          fromPageId: item.sequenceId,
+          toPageId,
+          count: 1,
+        }),
+      ),
+    );
   }
 }
