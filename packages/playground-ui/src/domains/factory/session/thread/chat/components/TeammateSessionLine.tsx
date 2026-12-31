@@ -13,6 +13,8 @@ function lockReason(lock: SessionOwnershipLock, organizationKeys: boolean): stri
       return organizationKeys ? 'Card work stays on the organization’s keys' : 'Card sessions keep their owner';
     case 'slack-thread':
       return 'Slack thread sessions keep their owner';
+    case 'discord-thread':
+      return 'Discord thread sessions keep their owner';
     case 'side-session':
       return 'Side sessions keep their owner';
     default:

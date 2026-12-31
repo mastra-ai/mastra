@@ -936,7 +936,7 @@ export const sessionRowsQuerySchema = z.object({
   owner: sessionRowOwnerSchema.default(SESSION_ROW_ALL_OWNERS),
   status: z.enum(SESSION_ROW_STATUSES).optional(),
   updated: z.enum(SESSION_ROW_UPDATED_WITHIN).optional(),
-  /** `board:<board id>`, `user` or `slack`: keeps the rows that start there. */
+  /** `board:<board id>`, `user`, `slack` or `discord`: keeps the rows that start there. */
   source: sessionRowSourceSchema.optional(),
   /** `true` lists a card's other sessions under its row. */
   children: z.enum(['true']).optional(),
@@ -982,7 +982,7 @@ const sessionRowFields = {
     createdAt: z.string(),
     owner: z.object({ id: z.string(), name: z.string(), avatarUrl: z.string().optional() }).optional(),
   }),
-  /** `factory` for a session the Factory runs on a card's branch, `user` for one a person or Slack started. */
+  /** `factory` for a session the Factory runs on a card's branch, `user` for one a person started, in the web app or a chat. */
   origin: z.enum(['factory', 'user']),
   board: z.string().optional(),
   status: sessionRowStatusSchema,
@@ -1029,7 +1029,7 @@ export const sessionRowsResponseSchema = z.object({
   matching: countSchema,
   groups: z.array(
     z.object({
-      /** `board:<id>`, `user`, `slack`, `status:<status>`, `owner:<user id>` or `all`. */
+      /** `board:<id>`, `user`, `slack`, `discord`, `status:<status>`, `owner:<user id>` or `all`. */
       key: z.string(),
       /** Rows of this group that match the filters. */
       total: countSchema,
@@ -1392,7 +1392,7 @@ export const skillCreateBodySchema = z
 
 const sessionPathSchema = z.object({ sessionId: z.string().min(1).max(512) });
 const sessionVisibilitySchema = z.enum(['private', 'org']);
-const sessionOwnershipLockSchema = z.enum(['card', 'slack-thread', 'side-session']);
+const sessionOwnershipLockSchema = z.enum(['card', 'slack-thread', 'discord-thread', 'side-session']);
 
 /** A session row as the session routes send it. */
 const userSessionSchema = z.object({
@@ -2181,7 +2181,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     method: 'PUT',
     path: '/web/user-sessions/:sessionId/visibility',
     description:
-      'Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack sessions keep theirs',
+      'Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack or Discord sessions keep theirs',
     pathSchema: sessionPathSchema,
     bodySchema: sessionVisibilityBodySchema,
     responseSchema: z.object({ session: userSessionSchema }),

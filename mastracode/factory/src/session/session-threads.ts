@@ -1,4 +1,4 @@
-import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import { chatPlatformOf } from '@internal/factory-contract';
 
 import type { AgentController, AgentControllerThread } from '@mastra/core/agent-controller';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
@@ -37,7 +37,7 @@ export async function threadRunBinding(
 export type SessionThreadLookup = Pick<AgentController<any>, 'queryThreadById'>;
 
 /**
- * The one memory resource a Factory session runs under. A Slack session uses
+ * The one memory resource a Factory session runs under. A chat session uses
  * its Factory's, or its sender's for a DM; a side session uses its Factory's,
  * or its owner's when private; any other session uses its owner's. A session's own thread can say otherwise
  * only within what the server recorded for it: its own id (created before
@@ -81,10 +81,9 @@ export function memoryResourceOf(
   runBound: boolean,
 ) {
   const factoryProjectId = session.factoryProjectId ?? undefined;
-  const slack = session.branch?.startsWith(SLACK_SESSION_BRANCH_PREFIX) ?? false;
-  // A private Slack DM or side session stays with its owner.
+  // A private chat DM or side session stays with its owner.
   const shared =
-    slack || session.originSessionId
+    chatPlatformOf(session.branch) || session.originSessionId
       ? session.visibility === 'private'
         ? session.userId
         : factoryProjectId

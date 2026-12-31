@@ -980,6 +980,7 @@ describe('source-control session routes', () => {
       });
     await create('user-session', 'user/session-user-session');
     await create('slack-thread', 'slack/C123-1700000000.000100');
+    await create('discord-thread', 'discord/1298765432109876543');
     await create('factory-run', 'factory/run-1');
     await create('side-session', 'user/session-side-session', { sessionId: 'user-session', threadId: 'user-session' });
     const controller = { queryThreadById: async () => null } as unknown as RouteOptions['controller'];
@@ -1002,6 +1003,7 @@ describe('source-control session routes', () => {
     await expect(capabilities(owner, 'factory-run')).resolves.not.toHaveProperty('ownershipLock');
     for (const [sessionId, lock] of [
       ['slack-thread', 'slack-thread'],
+      ['discord-thread', 'discord-thread'],
       ['factory-run', 'card'],
       ['side-session', 'side-session'],
     ] as const) {
@@ -1724,6 +1726,18 @@ describe('source-control session routes', () => {
       expect(res.status).toBe(409);
       await expect(sourceControl.sessions.getBySessionId(session.sessionId)).resolves.toMatchObject({
         visibility: 'org',
+      });
+    });
+
+    it('refuses to share a Discord DM', async () => {
+      const { seed, sourceControl, session } = await seedPrivateSession({ branch: 'discord/1298765432109876543' });
+
+      const res = await putVisibility(buildApp([sourceControl], seed, undefined, noRuns), session.sessionId, {
+        visibility: 'org',
+      });
+      expect(res.status).toBe(409);
+      await expect(sourceControl.sessions.getBySessionId(session.sessionId)).resolves.toMatchObject({
+        visibility: 'private',
       });
     });
   });

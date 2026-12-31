@@ -1,3 +1,4 @@
+import { CHAT_PLATFORMS } from '@internal/factory-contract';
 import type { AgentChannels } from '@mastra/core/channels';
 
 import { MEMORY_FAILURE_ABORT_REASON } from '../../tools/run-watch.js';
@@ -13,10 +14,10 @@ export interface MemoryFailureSession extends RunReportSession {
 }
 
 /**
- * Posts the run error card to the Slack thread of a run that a memory-model
+ * Posts the run error card to the chat thread of a run that a memory-model
  * failure stopped. Such a run ends as an abort, which the channel never shows,
  * so without this the thread hears nothing and every reply hits the same
- * failure. Runs someone stopped, and runs on threads not linked to Slack, post nothing.
+ * failure. Runs someone stopped, and runs on threads not linked to a chat, post nothing.
  */
 export function observeSessionMemoryFailurePosts(
   session: MemoryFailureSession,
@@ -51,7 +52,7 @@ async function postCard(
   channels: () => AgentChannels | null | undefined,
 ): Promise<void> {
   const render = await channels()?.buildRenderContextForThread(threadId);
-  if (render?.platform !== 'slack') return;
+  if (!render || !CHAT_PLATFORMS.some(platform => platform === render.platform)) return;
   const projectId = session.state.get()?.factoryProjectId;
   const factoryProjectId = typeof projectId === 'string' && projectId ? projectId : undefined;
   const sessionUrl = sessionLink({

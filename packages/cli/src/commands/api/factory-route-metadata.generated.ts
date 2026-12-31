@@ -1730,7 +1730,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "sessionVisibilityUpdate",
     "method": "PUT",
     "path": "/web/user-sessions/:sessionId/visibility",
-    "description": "Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack sessions keep theirs",
+    "description": "Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack or Discord sessions keep theirs",
     "pathParams": [
       "sessionId"
     ],
@@ -8181,6 +8181,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "enum": [
                     "card",
                     "slack-thread",
+                    "discord-thread",
                     "side-session"
                   ]
                 }

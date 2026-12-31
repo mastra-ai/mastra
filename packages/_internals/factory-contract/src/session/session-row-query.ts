@@ -24,6 +24,7 @@ export const sessionRowGroupKeys = {
   board: (boardId: string) => `${SESSION_ROW_BOARD_PREFIX}${boardId}`,
   user: 'user',
   slack: 'slack',
+  discord: 'discord',
   status: (status: (typeof SESSION_ROW_STATUSES)[number]) => `status:${status}`,
   owner: sessionRowOwnerKey,
   all: 'all',
@@ -37,9 +38,9 @@ export const sessionRowOwnerSchema = z.union([
     .max(512),
 ]);
 
-/** Where a row's sessions start: `board:<board id>` for a card's, `user` for one a person started, `slack` for one Slack started. The keys `groupBy=board` groups under. */
+/** Where a row's sessions start: `board:<board id>` for a card's, `user` for one a person started, `slack` or `discord` for one started there. The keys `groupBy=board` groups under. */
 export const sessionRowSourceSchema = z.union([
-  z.enum([sessionRowGroupKeys.user, sessionRowGroupKeys.slack]),
+  z.enum([sessionRowGroupKeys.user, sessionRowGroupKeys.slack, sessionRowGroupKeys.discord]),
   z
     .string()
     .regex(new RegExp(`^${SESSION_ROW_BOARD_PREFIX}.+$`))

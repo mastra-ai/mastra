@@ -175,11 +175,21 @@ export function mergeRequestNumberFromBranch(branch: string): number | undefined
 
 export const USER_BRANCH_PREFIX = 'user/';
 export const USER_SESSION_BRANCH_PREFIX = `${USER_BRANCH_PREFIX}session-`;
-// Slack thread sessions live on `slack/<thread>` branches (integrations/channels/sessions.ts threadBranch).
 export const SLACK_SESSION_BRANCH_PREFIX = 'slack/';
 
+export const CHAT_PLATFORMS = ['slack', 'discord'] as const;
+export type ChatPlatform = (typeof CHAT_PLATFORMS)[number];
+
+/**
+ * The chat platform a session was started from, if any. Such sessions live on
+ * `<platform>/<thread>` branches (integrations/channels/sessions.ts threadBranch).
+ */
+export function chatPlatformOf(branch: string | undefined): ChatPlatform | undefined {
+  return CHAT_PLATFORMS.find(platform => branch?.startsWith(`${platform}/`));
+}
+
 export function isPersonSessionBranch(branch: string): boolean {
-  return branch.startsWith(USER_BRANCH_PREFIX) || branch.startsWith(SLACK_SESSION_BRANCH_PREFIX);
+  return branch.startsWith(USER_BRANCH_PREFIX) || chatPlatformOf(branch) !== undefined;
 }
 
 /** Whether a provider-reported branch name is safe to show an agent or pass to git. */

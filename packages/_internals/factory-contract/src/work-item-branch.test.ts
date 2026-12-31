@@ -2,12 +2,28 @@ import { describe, expect, it } from 'vitest';
 
 import { externalSourceForWorkItem, factoryRuleSourceForWorkItem, workItemSource } from './rules/types.js';
 import {
+  chatPlatformOf,
+  isPersonSessionBranch,
   mergeRequestNumberFromBranch,
   pullRequestNumberFromBranch,
   workItemBoardSource,
   workItemBranch,
   workItemBranchSource,
 } from './work-item-branch.js';
+
+describe('chatPlatformOf', () => {
+  it.each([
+    ['slack/1700-42', 'slack', true],
+    ['discord/1298765432109876543', 'discord', true],
+    ['user/session-1', undefined, true],
+    ['user/discord/fix', undefined, true],
+    ['discord-bot/fix', undefined, false],
+    ['factory/item-1', undefined, false],
+  ])('reads %s as %s', (branch, platform, person) => {
+    expect(chatPlatformOf(branch)).toBe(platform);
+    expect(isPersonSessionBranch(branch)).toBe(person);
+  });
+});
 
 describe('workItemBranchSource', () => {
   it('maps stored provenance onto the branch vocabulary', () => {
