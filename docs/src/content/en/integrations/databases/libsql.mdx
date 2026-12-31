@@ -244,14 +244,6 @@ const memoryStore = await storage.getStore('memory')
 const thread = await memoryStore?.getThreadById({ threadId: '...' })
 ```
 
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
 ## Observability
 
 libSQL supports observability and is ideal for local development. By default, the exporter uses the `batch-with-updates` [tracing strategy](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies), which shows in-progress traces while you debug.
