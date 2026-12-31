@@ -1,12 +1,12 @@
 import { registerApiRoute } from '@mastra/core/server';
 import type { ApiRoute } from '@mastra/core/server';
-import { loose } from '../../../routes/route.js';
-import type { RouteAuth } from '../../../routes/route.js';
-import type { StateSigner } from '../../../state-signing.js';
-import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../../storage/domains/channel-identity/base.js';
-import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
-import { replayQuery } from '../gate.js';
-import type { ReplayRef } from '../gate.js';
+import { loose } from '../../routes/route.js';
+import type { RouteAuth } from '../../routes/route.js';
+import type { StateSigner } from '../../state-signing.js';
+import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
+import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
+import { replayQuery } from './gate.js';
+import type { ReplayRef } from './gate.js';
 
 /**
  * Payload shape for the Connections list: the platform sender key +

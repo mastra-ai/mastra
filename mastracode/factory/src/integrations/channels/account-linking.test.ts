@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createStateSigner } from '../../../state-signing.js';
+import { createStateSigner } from '../../state-signing.js';
 
-import { createSlackConnectRoutes } from './connect-route.js';
+import { createSlackConnectRoutes } from './account-linking.js';
 
 function fakeAuth(tenant: { orgId?: string; userId: string } | undefined) {
   return {
