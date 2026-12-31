@@ -325,7 +325,6 @@ jobs:
             git add "${PRICING_CHANGESET_FILE}"
           fi
           git commit -m "chore: regenerate providers, docs and pricing"
-          # If main moved since checkout, git would upload the whole repo without this.
           git -c credential.helper= \
             -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
             fetch --no-tags --depth=1 origin refs/heads/main
