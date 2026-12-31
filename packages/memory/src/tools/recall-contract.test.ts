@@ -107,7 +107,15 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
           ]
         : []),
     ];
-    if (vector) expect(instructions).toMatch(/browse raw messages in this thread before concluding/i);
+    if (vector) {
+      const fallback =
+        scope === 'resource' ? 'browse raw messages or discover other threads' : 'browse raw messages in this thread';
+      for (const paging of [true, false]) {
+        const text = getRetrievalInstructions(scope, undefined, vector, paging);
+        expect(text).toContain(`${fallback} before concluding`);
+        if (!paging) expect(text).toContain("read a referenced group's source messages");
+      }
+    }
     for (const rule of rules) expect(instructions, rule).toContain(rule);
   });
 
