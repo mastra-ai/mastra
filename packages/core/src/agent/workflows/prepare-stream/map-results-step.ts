@@ -676,6 +676,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
               agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
             }
 
+            // The reply is saved. The next message must not wait for the caller's callbacks.
+            await storedRun?.release('ended');
             await fireRunHooks(
               runHooks,
               'onFinish',

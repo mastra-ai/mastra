@@ -56,8 +56,9 @@ class Conversation {
   /** Keeps the model busy with the message `asked` until the returned function is called. */
   hold(asked: string) {
     let release!: () => void;
-    this.#gates.set(asked, new Promise<void>(resolve => (release = resolve)));
-    return release;
+    const opened = new Promise<void>(resolve => (release = resolve));
+    this.#gates.set(asked, opened);
+    return Object.assign(release, { opened });
   }
 
   /**
@@ -292,9 +293,8 @@ describe('replies of plain agents on several servers', () => {
   }, 30_000);
 });
 
-// Suggestions and summaries are often made this way. The running reply may wait for the call, so the call can't wait for
-// the thread.
-describe('a reply that a callback of the running reply starts', () => {
+// Suggestions and summaries are often made this way, and the ended reply may wait for the callback.
+describe('a reply that starts while a callback of the reply before it runs', () => {
   it.each([
     ['onFinish', 'first', 'awaits'],
     ['onFinish', 'first', 'does not await'],
@@ -305,9 +305,17 @@ describe('a reply that a callback of the running reply starts', () => {
     async (callback, message, mode) => {
       const chat = new Conversation();
       const a = chat.server('A');
+      const finish = chat.hold('follow-up');
+      let hasThread: boolean | undefined;
       let followUp: Promise<string> | undefined;
+      const ask = async () => {
+        const reply = await a.stream('follow-up', { memory });
+        hasThread = (await chat.holder()) === reply.runId;
+        finish();
+        return readAll(reply);
+      };
       const start = () => {
-        followUp ??= a.stream('follow-up', { memory }).then(readAll);
+        followUp ??= ask();
         return mode === 'awaits' ? followUp.then(() => {}) : undefined;
       };
 
@@ -316,36 +324,95 @@ describe('a reply that a callback of the running reply starts', () => {
 
       await expect.poll(() => followUp, SOON).toBeDefined();
       expect(await followUp).toBe('reply to follow-up');
+      expect(hasThread).toBe(true);
       await expect.poll(() => chat.holder(), SOON).toBeNull();
     },
     30_000,
   );
 
-  it('goes first, while a message that comes from elsewhere at that moment waits for the callback', async () => {
+  it('does not stop the reply before it from saving the title it made', async () => {
+    const chat = new Conversation();
+    const makeTitle = chat.hold('title');
+    const titleModel = new MastraLanguageModelV2Mock({
+      doGenerate: async () => {
+        await makeTitle.opened;
+        return {
+          content: [{ type: 'text', text: 'About first' }],
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          warnings: [],
+        };
+      },
+    } as never);
+    const a = chat.server('A', {
+      memory: new MockMemory({ storage: chat.storage, options: { generateTitle: { model: titleModel } } }),
+    });
+    await readAll(await a.stream('first', { memory }));
+    const finishSecond = chat.hold('second');
+    const second = await a.stream('second', { memory });
+    expect(await chat.holder()).toBe(second.runId);
+
+    makeTitle();
+
+    const store = (await chat.storage.getStore('memory'))!;
+    await expect
+      .poll(async () => (await store.getThreadById({ threadId: memory.thread }))?.title, SOON)
+      .toBe('About first');
+    finishSecond();
+    await readAll(second);
+  }, 30_000);
+
+  it('is answered when a message with scopes of its own is awaited in onFinish', async () => {
     const chat = new Conversation();
     const a = chat.server('A');
-    let finishCallback!: () => void;
-    const callback = new Promise<void>(resolve => (finishCallback = resolve));
-    let isInCallback = false;
-    const onFinish = () => {
-      isInCallback = true;
-      return callback;
+    let accepted: unknown;
+    const onFinish = async () => {
+      const { action } = await a.sendMessage('follow-up', { ...target, scopes: ['request:other'] }).accepted;
+      accepted = action;
     };
-    const first = readAll(await a.stream('first', { memory, onFinish }));
-    await expect.poll(() => isInCallback, SOON).toBe(true);
 
-    const finishSecond = chat.hold('second');
-    const second = a.stream('second', { memory });
-    await new Promise(resolve => setTimeout(resolve, 200));
-    expect(chat.calls).toEqual(['A: first']);
-    finishCallback();
+    await readAll(await a.stream('first', { memory, onFinish }));
 
-    expect(await first).toBe('reply to first');
-    const reply = await second;
-    expect(await chat.holder()).toBe(reply.runId);
-    finishSecond();
-    expect(await readAll(reply)).toBe('reply to second');
+    expect(accepted).toBe('wake');
+    await chat.waitUntilAsked('A: follow-up');
   }, 30_000);
+
+  it.each([
+    ['stream', 'A'],
+    ['stream', 'B'],
+    ['sendMessage', 'A'],
+    ['sendMessage', 'B'],
+  ] as const)(
+    'starts at once, knowing the reply before it, with %s on server %s',
+    async (method, label) => {
+      const chat = new Conversation();
+      const servers = { A: chat.server('A'), B: chat.server('B') };
+      let finishCallback!: () => void;
+      const callback = new Promise<void>(resolve => (finishCallback = resolve));
+      let isInCallback = false;
+      const onFinish = () => {
+        isInCallback = true;
+        return callback;
+      };
+      const first = readAll(await servers.A.stream('first', { memory, onFinish }));
+      await expect.poll(() => isInCallback, SOON).toBe(true);
+
+      const second =
+        method === 'stream'
+          ? servers[label].stream('second', { memory }).then(readAll)
+          : servers[label].sendMessage('second', target).accepted;
+      await expect.poll(() => chat.calls, { timeout: 2_000 }).toEqual(['A: first', `${label}: second`]);
+      expect(chat.prompts[1]).toContain('reply to first');
+      await second;
+
+      finishCallback();
+      expect(await first).toBe('reply to first');
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+      expect(await chat.savedTexts()).toEqual(['first', 'reply to first', 'second', 'reply to second']);
+      expect(chat.calls).toHaveLength(2);
+    },
+    30_000,
+  );
 });
 
 describe('a plain reply that waits for an approval', () => {

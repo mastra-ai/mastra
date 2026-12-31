@@ -1111,11 +1111,12 @@ export type ActiveThreadRun = { runId: string; resourceId?: string; threadId: st
 
 type AgentThreadRunContinuationMode = 'across-suspension';
 
-interface ThreadRelease {
+export interface ThreadRelease {
   /** Gives the thread back, if the run did not do so as it ended. */
   release(): Promise<void>;
   /** Resolves once storage has the thread back, or once the run parked. */
   released: Promise<void>;
+  readonly isReleased: boolean;
 }
 
 /** The durable execution claim producing a run, when the run is fenced. */
@@ -9990,11 +9991,14 @@ export class AgentThreadStreamRuntime {
     });
   }
 
-  /** Whether the run on the thread made this call itself, for example from its `onFinish`. */
+  /** Whether a run that still has the thread made this call itself, for example from an output processor. */
   isInsideThreadRun(options: Pick<AgentExecutionOptions<any>, 'memory' | 'requestContext'>, pubsub?: PubSub): boolean {
+    const state = this.#getState(pubsub);
     const { threadId, resourceId } = this.#getThreadTarget(options);
-    const runId = threadId && this.#getState(pubsub).activeThreadRunIds.get(this.#threadKey(resourceId, threadId));
-    return !!runId && currentRunGeneration(runId) !== undefined;
+    const runId = threadId && state.activeThreadRunIds.get(this.#threadKey(resourceId, threadId));
+    if (!runId || currentRunGeneration(runId) === undefined) return false;
+
+    return !state.threadRunsById.get(runId)?.threadRelease?.isReleased;
   }
 
   /** This process's run on the thread, while it may not have the thread yet. */

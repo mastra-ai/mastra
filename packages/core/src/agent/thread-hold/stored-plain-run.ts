@@ -5,6 +5,7 @@ import type { EnteringRun, ThreadTurnMode } from '../durable/thread-hold/thread-
 import type { CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import type { ThreadRelease } from '../thread-stream-runtime';
 import type { ThreadEntry, ThreadHold } from './thread-hold';
 
 /** One run of a plain agent on a thread that storage holds: its run claim, its thread and the stored messages it read. */
@@ -13,6 +14,7 @@ export class StoredPlainRun {
   #signalsStore?: ThreadSignalsStore;
   #consumedIds: string[] = [];
   #claimLost = new AbortController();
+  #isReleased = false;
   /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
   enterError: unknown;
 
@@ -45,7 +47,18 @@ export class StoredPlainRun {
       hold: this.hold,
       signalsStore: this.#signalsStore,
       generation: this.fence.generation,
-      threadRelease: { release: () => this.release('ended'), released: this.fence.whenSettled },
+      threadRelease: this.#threadRelease(),
+    };
+  }
+
+  #threadRelease(): ThreadRelease {
+    const isReleased = () => this.#isReleased;
+    return {
+      release: () => this.release('ended'),
+      released: this.fence.whenSettled,
+      get isReleased() {
+        return isReleased();
+      },
     };
   }
 
@@ -116,6 +129,7 @@ export class StoredPlainRun {
     await this.fence.settle(async () => {
       if (outcome === 'ended') await this.#leaveThread();
     });
+    this.#isReleased = true;
   }
 
   async #leaveThread(): Promise<void> {

@@ -585,6 +585,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
         if (finalization && executionResult.result.stepResult.reason !== 'tripwire' && !upstreamAbortSignal?.aborted) {
           finalization.register(async () => {
             await deleteRunSnapshots();
+            // For ends that skip the agent's own finish step.
             await rest.options?.releaseThread?.('ended');
           });
         } else {
