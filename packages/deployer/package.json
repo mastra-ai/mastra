@@ -30,6 +30,16 @@
         "default": "./dist/server/index.cjs"
       }
     },
+    "./server/shutdown": {
+      "import": {
+        "types": "./dist/server/shutdown.d.ts",
+        "default": "./dist/server/shutdown.js"
+      },
+      "require": {
+        "types": "./dist/server/shutdown.d.ts",
+        "default": "./dist/server/shutdown.cjs"
+      }
+    },
     "./services": {
       "import": {
         "types": "./dist/services/index.d.ts",

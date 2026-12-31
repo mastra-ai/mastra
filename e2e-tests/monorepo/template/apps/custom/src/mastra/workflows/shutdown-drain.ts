@@ -8,6 +8,7 @@ const slowStep = createStep({
   inputSchema: z.object({}),
   outputSchema: z.object({ done: z.boolean() }),
   execute: async () => {
+    console.log('shutdown-drain-workflow:started');
     await new Promise(resolve => setTimeout(resolve, 1000));
     // The E2E test watches the server's stdout for this marker to prove the
     // in-flight evented run finished before the process exited on SIGTERM.

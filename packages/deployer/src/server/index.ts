@@ -40,6 +40,7 @@ import { errorHandler } from './handlers/error';
 import { healthHandler } from './handlers/health';
 import { restartAllActiveWorkflowRunsHandler } from './handlers/restart-active-runs';
 import { rootHandler } from './handlers/root';
+import { finishesWithin, getDrainTimeout, handleShutdownSignals } from './shutdown';
 import type { ServerBundleOptions } from './types';
 import { welcomeHtml } from './welcome';
 
@@ -846,13 +847,7 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
   const injectWebSocket = (app as any).injectWebSocket;
   const serverOptions = mastra.getServer();
   const apiPrefix = serverOptions?.apiPrefix ?? '/api';
-  const drainTimeoutMs = serverOptions?.drainTimeout ?? 5000;
-  if (
-    serverOptions?.handleShutdownSignals !== false &&
-    (!Number.isFinite(drainTimeoutMs) || drainTimeoutMs < 0 || drainTimeoutMs > 2_147_483_647)
-  ) {
-    throw new RangeError('server.drainTimeout must be a finite number between 0 and 2147483647 milliseconds');
-  }
+  const drainTimeoutMs = getDrainTimeout(mastra);
 
   const key =
     serverOptions?.https?.key ??
@@ -941,103 +936,48 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
   // lock can linger and the restarted process fails with "Conflicting lock is
   // held". The drain window is configurable via `server.drainTimeout` so
   // rolling deploys can let long-running agent turns finish.
-  if (serverOptions?.handleShutdownSignals !== false) {
-    // Core teardown gets the drain window (for in-flight evented workflow
-    // runs) plus a fixed 6.5s for the teardown itself: up to 1.5s to hand back
-    // agent thread runs, then cleanup that must always run (e.g. DuckDB's file
-    // lock release), but a hanging shutdown can't be allowed to block process
-    // exit.
-    const CORE_SHUTDOWN_TIMEOUT_MS = 6500;
-    const timedOut = Symbol('shutdown-timeout');
-    const race = async (work: Promise<unknown>, ms: number): Promise<unknown> => {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<typeof timedOut>(resolve => {
-        timeout = setTimeout(() => resolve(timedOut), ms);
-      });
-      try {
-        return await Promise.race([work, timeoutPromise]);
-      } finally {
-        clearTimeout(timeout);
-      }
-    };
-    // On Ctrl-C the terminal signals every process in the group, so when a parent such as
-    // `mastra dev` or `mastra start` forwards the signal too, this process receives it twice
-    // within milliseconds. Only a signal after this window is a request to force-quit.
-    const DUPLICATE_SIGNAL_WINDOW_MS = 250;
-    let shutdownStartedAt: number | undefined;
-    const shutdown = async (signal: NodeJS.Signals) => {
-      if (shutdownStartedAt !== undefined) {
-        if (Date.now() - shutdownStartedAt >= DUPLICATE_SIGNAL_WINDOW_MS) {
-          process.exit(1);
-        }
-        return;
-      }
-      shutdownStartedAt = Date.now();
-      const logger = mastra.getLogger();
-      logger.info('Shutting down Mastra server', { signal });
-      try {
-        // Phase 1: stop accepting new connections and wait for in-flight
-        // requests (including active streams) to finish, bounded by the drain
-        // window. Studio's hot-reload SSE streams never end on their own, so
-        // close them first; idle keep-alive sockets would also hold the close
-        // callback open, so close those explicitly (feature-detected —
-        // available on Node http(s) servers since 18.2). Draining before core
-        // teardown prevents storage being closed underneath in-flight
-        // requests.
-        const drained = new Promise<void>(resolve => {
-          server.close(() => resolve());
-        });
-        closeRefreshStreams();
-        const closeIdleConnections = () => (server as Partial<HttpServer>).closeIdleConnections?.();
-        closeIdleConnections();
-        // A keep-alive socket that goes idle only after its in-flight response
-        // finishes is not caught by the initial sweep above — the client keeps
-        // it open and the drain would stall until the full timeout. Sweep
-        // periodically so the server exits as soon as work actually finishes.
-        const idleSweep = setInterval(closeIdleConnections, 100);
-        idleSweep.unref?.();
-        try {
-          if ((await race(drained, drainTimeoutMs)) === timedOut) {
-            logger.warn('Mastra server drain timed out; closing remaining HTTP connections', {
-              timeoutMs: drainTimeoutMs,
-            });
-            // Node does not include upgraded protocols such as WebSocket here;
-            // those sockets are terminated when the process exits below.
-            (server as Partial<HttpServer>).closeAllConnections?.();
-          }
-        } finally {
-          clearInterval(idleSweep);
-        }
-      } catch (error) {
-        logger.error('Error while draining Mastra server', { error });
-      }
-
-      // Phase 2: always tear down core (in-flight evented runs, workers,
-      // storage), even if draining failed or timed out. The same drain window
-      // bounds how long core waits for in-flight workflow runs before
-      // unsubscribing from pubsub. Feature-detect for older @mastra/core
-      // versions without shutdown() (older versions ignore the options arg).
-      try {
-        const lifecycle = mastra as unknown as {
-          shutdown?: (options?: { drainTimeout?: number; drain?: 'run' | 'step' }) => Promise<void>;
-        };
-        if (typeof lifecycle.shutdown === 'function') {
-          const coreTimeoutMs = drainTimeoutMs + CORE_SHUTDOWN_TIMEOUT_MS;
-          const shutdownOptions = { drainTimeout: drainTimeoutMs, drain: serverOptions?.drain };
-          if ((await race(lifecycle.shutdown(shutdownOptions), coreTimeoutMs)) === timedOut) {
-            logger.warn('Mastra shutdown timed out; forcing exit', { timeoutMs: coreTimeoutMs });
-          }
-        }
-      } catch (error) {
-        logger.error('Error during Mastra shutdown', { error });
-      }
-      process.exit(0);
-    };
-    // Keep both listeners active so a later second shutdown signal can force an
-    // immediate exit, regardless of whether it matches the first signal.
-    process.on('SIGINT', () => void shutdown('SIGINT'));
-    process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  }
+  handleShutdownSignals(mastra, {
+    name: 'Mastra server',
+    beforeShutdown: () => drainHttpServer(server, drainTimeoutMs, mastra.getLogger()),
+  });
 
   return server;
+}
+
+/**
+ * Stops accepting connections and waits up to `drainTimeoutMs` for in-flight requests, including
+ * active streams. Runs before core teardown so storage isn't closed underneath those requests.
+ */
+async function drainHttpServer(
+  server: ReturnType<typeof serve>,
+  drainTimeoutMs: number,
+  logger: ReturnType<Mastra['getLogger']>,
+): Promise<void> {
+  const drained = new Promise<void>(resolve => {
+    server.close(() => resolve());
+  });
+  // Studio's hot-reload SSE streams never end on their own, and idle keep-alive
+  // sockets would also hold the close callback open. closeIdleConnections() is
+  // feature-detected: Node http(s) servers have it since 18.2.
+  closeRefreshStreams();
+  const closeIdleConnections = () => (server as Partial<HttpServer>).closeIdleConnections?.();
+  closeIdleConnections();
+  // A keep-alive socket that goes idle only after its in-flight response
+  // finishes is not caught by the initial sweep above, and the drain would
+  // stall until the full timeout. Sweep periodically so the server exits as
+  // soon as work actually finishes.
+  const idleSweep = setInterval(closeIdleConnections, 100);
+  idleSweep.unref?.();
+  try {
+    if (!(await finishesWithin(drained, drainTimeoutMs))) {
+      logger.warn('Mastra server drain timed out; closing remaining HTTP connections', {
+        timeoutMs: drainTimeoutMs,
+      });
+      // Node does not include upgraded protocols such as WebSocket here;
+      // those sockets are terminated when the process exits.
+      (server as Partial<HttpServer>).closeAllConnections?.();
+    }
+  } finally {
+    clearInterval(idleSweep);
+  }
 }

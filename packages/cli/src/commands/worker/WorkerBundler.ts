@@ -7,10 +7,10 @@ export function getWorkerEntry(): string {
     import { timingSafeEqual } from 'node:crypto';
     import { createServer } from 'node:http';
     import { mastra } from '#mastra';
+    import { handleShutdownSignals } from '#server/shutdown';
 
     const workerConfigToken = process.env.MASTRA_WORKER_CONFIG_TOKEN;
-    let workersReady = false;
-    let shuttingDown = false;
+    let status = 'starting';
 
     const isWorkerConfigRequestAuthorized = request => {
       const authorization = request.headers.authorization;
@@ -40,8 +40,18 @@ export function getWorkerEntry(): string {
         return;
       }
 
-      response.statusCode = workersReady ? 200 : 503;
-      response.end(JSON.stringify({ status: workersReady ? 'ready' : 'starting' }));
+      response.statusCode = status === 'ready' ? 200 : 503;
+      response.end(JSON.stringify({ status }));
+    });
+
+    // Registered before the workers start, so a signal during startup also shuts down cleanly.
+    handleShutdownSignals(mastra, {
+      name: 'Mastra worker',
+      beforeShutdown: () => {
+        // The health server stays open until the process exits, so probes get a 503 while runs drain.
+        status = 'stopping';
+        console.log('[mastra] Shutting down workers...');
+      },
     });
 
     const port = Number.parseInt(process.env.PORT ?? '4111', 10);
@@ -56,24 +66,17 @@ export function getWorkerEntry(): string {
 
     try {
       await mastra.startWorkers();
-      workersReady = true;
-      console.log('[mastra] Workers started');
+      if (status === 'starting') {
+        status = 'ready';
+        console.log('[mastra] Workers started');
+      }
     } catch (error) {
-      healthServer.close();
-      throw error;
+      // A shutdown during startup closes storage and pubsub under startWorkers(), so its error is expected.
+      if (status === 'starting') {
+        healthServer.close();
+        throw error;
+      }
     }
-
-    const shutdown = async () => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      workersReady = false;
-      console.log('[mastra] Shutting down workers...');
-      healthServer.close();
-      await mastra.stopWorkers();
-      process.exit(0);
-    };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
     `;
 }
 
