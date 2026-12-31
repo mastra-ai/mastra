@@ -11305,11 +11305,7 @@ export class Agent<
    * Gives back the thread of a parked plain run, under the run's claim, so that no approval gets in between.
    * `whileParked` is skipped when the run is not parked any more. Resolves `false` while an approval has the run.
    */
-  async #closeParkedPlainRun(
-    runId: string,
-    hold: ThreadHold,
-    whileParked: () => Promise<unknown> = async () => {},
-  ): Promise<boolean> {
+  async #closeParkedPlainRun(runId: string, hold: ThreadHold, whileParked: () => Promise<unknown>): Promise<boolean> {
     const engine = this.#plainEngine();
     let fence: ExecutionFence;
     try {
@@ -11810,8 +11806,6 @@ export class Agent<
    * `undefined` when the agent's runs never store any, so there is nothing to wait for.
    */
   #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    const hold = this.#engine().durable ? undefined : agentThreadStreamRuntime.holdOfRun(runId, this.getPubSub());
-    if (hold?.signalsStore) return this.#closeParkedPlainRun(runId, hold);
     if (this.#neverStoresSignals()) return undefined;
     return this.#closeParkedRunSignalsIfStored(runId);
   }
@@ -11857,8 +11851,7 @@ export class Agent<
       const target = agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub());
       return this.#cancelParkedRunHeldHere(runId, target);
     }
-    // The close of a plain run always excludes a resume.
-    if (!this.#engine().durable) return this.#closeParkedRunSignals(runId);
+    // For a plain run too: the next run takes the thread over from it, which excludes a resume.
     if (this.#neverStoresSignals()) return undefined;
     return this.#closeParkedRunSignalsExclusively(runId);
   }
