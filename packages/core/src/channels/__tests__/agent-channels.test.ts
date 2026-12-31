@@ -662,14 +662,18 @@ describe('AgentChannels', () => {
       expect(await render).toMatchObject({ platform: 'slack' });
     });
 
-    /** An agent whose platform starts with `connect`, and a way to time a run on a thread linked to it. */
-    async function agentStartingWith(connect: () => Promise<void>) {
+    /**
+     * An agent whose platform starts with `connect`, and a way to time a run on a thread linked to it.
+     * `threadRead` settles once the run has read that thread, which it does right before it waits for the start.
+     */
+    async function agentStartingWith(connect: (threadRead: Promise<void>) => Promise<void>) {
       const { MockLanguageModelV2, convertArrayToReadableStream } = await import('@internal/ai-sdk-v5/test');
       const { Mastra } = await import('../../mastra');
       const { InMemoryStore } = await import('../../storage/mock');
       const { MockMemory } = await import('../../memory/mock');
       const storage = new InMemoryStore();
-      await (await storage.getStore('memory'))!.saveThread({
+      const threads = (await storage.getStore('memory'))!;
+      await threads.saveThread({
         thread: {
           id: 'woken-thread',
           resourceId: 'r',
@@ -679,13 +683,21 @@ describe('AgentChannels', () => {
           metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
         },
       });
+      const threadRead = Promise.withResolvers<void>();
+      const readThread = threads.getThreadById.bind(threads);
+      vi.spyOn(threads, 'getThreadById').mockImplementation(async args => {
+        const thread = await readThread(args);
+        threadRead.resolve();
+        return thread;
+      });
       const adapter = createMockAdapter('slack');
-      adapter.initialize = connect;
+      adapter.initialize = () => connect(threadRead.promise);
       const agent = new Agent({
         id: 'bot',
         name: 'bot',
         instructions: 'Answer briefly.',
-        memory: new MockMemory({ storage }),
+        // Its own store, so that only the channel lookup reads the thread above.
+        memory: new MockMemory({ storage: new InMemoryStore() }),
         model: new MockLanguageModelV2({
           doStream: async () => ({
             stream: convertArrayToReadableStream([
@@ -722,9 +734,10 @@ describe('AgentChannels', () => {
     it('goes on without the channel as soon as a platform fails to start', async () => {
       const unhandled = vi.fn();
       process.on('unhandledRejection', unhandled);
-      const { adapter, mastra, run } = await agentStartingWith(async () => {
-        // Long enough for the run to be waiting when it fails.
-        await new Promise(resolve => setTimeout(resolve, 500));
+      const { adapter, mastra, run } = await agentStartingWith(async threadRead => {
+        await threadRead;
+        // Lets the run get from the read to the wait.
+        await new Promise(resolve => setImmediate(resolve));
         throw new Error('invalid token');
       });
       try {
