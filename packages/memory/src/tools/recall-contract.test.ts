@@ -59,8 +59,20 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
       'exact call',
       'nextCharOffset',
       'same prefix',
+      'Never stop at low detail',
+      'Increment the page number',
+      'until `nextCharOffset` disappears',
+      'Use either message ID',
+      'Retrieve decisions first',
       ...(scope === 'resource'
-        ? ["ALL of this user's conversation threads", 'no observations yet', 'titles and dates', 'candidate threads']
+        ? [
+            "ALL of this user's conversation threads",
+            'no observations yet',
+            'titles and dates',
+            'candidate threads',
+            'check other threads before saying',
+            'narrow by date',
+          ]
         : ['limited to the current conversation thread']),
       ...(vector
         ? [
@@ -75,7 +87,7 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
             'Group already in current context',
             'Source range overlaps current context',
             'lower-ranked',
-            'not exhausted',
+            'do not prove history is exhausted',
             'page both before and after',
             'first or last group ID',
             'hasMore: false',
@@ -83,6 +95,14 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
             'reflections',
             'rather than guessing',
             'limit: 2',
+            '5 groups by default',
+            'Never interchange',
+            'Stop once evidence suffices',
+            'after if omitted',
+            'unobserved messages',
+            'marked gaps',
+            'not necessarily dates mentioned',
+            'search again if context was lost',
             ...(scope === 'resource' ? ['do not give up', 'indexed'] : []),
           ]
         : []),
