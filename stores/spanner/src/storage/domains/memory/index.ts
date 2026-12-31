@@ -533,7 +533,7 @@ export class MemorySpanner extends MemoryStorage {
       );
       return {
         ...(existingThread as unknown as StorageThreadType),
-        title,
+        ...(title === undefined ? {} : { title }),
         metadata: merged,
         updatedAt: now,
       };
