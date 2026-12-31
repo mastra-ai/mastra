@@ -46,7 +46,7 @@ export function createMessagesResaveTest({
       const parts = [{ type: 'text' as const, text: 'edited' }];
       const again = { ...first, content: { ...first.content, parts }, createdAt: new Date('2026-01-01T12:00:00.000Z') };
       const saved = await memory.saveMessages({ messages: [again] });
-      return { thread, first, second, parts, saved };
+      return { thread, first, second, again, parts, saved };
     }
 
     it.skipIf(capabilities.savedMessagesKeepCreatedAt === false)(
@@ -63,11 +63,10 @@ export function createMessagesResaveTest({
       },
     );
 
-    it.skipIf(
-      capabilities.savedMessagesKeepCreatedAt === false || capabilities.saveMessagesReturnsStoredDate === false,
-    )('returns the stored date of a message saved again', async () => {
-      const { first, saved } = await saveFirstAgain();
-      expect(saved.messages.map(({ createdAt }) => new Date(createdAt))).toEqual([first.createdAt]);
+    it(`returns the ${capabilities.saveMessagesReturnsStoredDate ? 'stored' : 'given'} date of a message saved again`, async () => {
+      const { first, again, saved } = await saveFirstAgain();
+      const { createdAt } = capabilities.saveMessagesReturnsStoredDate ? first : again;
+      expect(saved.messages.map(message => new Date(message.createdAt))).toEqual([createdAt]);
     });
 
     it('keeps a thread at the top of the list when older messages are imported into it', async () => {

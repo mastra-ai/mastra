@@ -62,7 +62,6 @@ describeIntegration('OracleStore shared storage suite', () => {
     capabilities: {
       // `saveThread` keeps `createdAt`, but takes the given owner.
       threadOwnerCheck: false,
-      saveMessagesReturnsStoredDate: false,
       // A new resource has no row to lock, so the later of two first writes replaces the other.
       atomicResourceUpdates: false,
     },

@@ -41,7 +41,6 @@ createTestSuite(storage, {
   // ClickHouse has no transactions: a row is read, changed and inserted again.
   atomicThreadUpdates: false,
   atomicResourceUpdates: false,
-  saveMessagesReturnsStoredDate: false,
 });
 
 // Configuration validation tests

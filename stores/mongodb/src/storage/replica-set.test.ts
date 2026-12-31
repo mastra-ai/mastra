@@ -98,5 +98,5 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB on a replica set'
     });
   });
 
-  createTestSuite(store, { skillsMetadataFilter: false, saveMessagesReturnsStoredDate: false }, { peerStorage });
+  createTestSuite(store, { skillsMetadataFilter: false }, { peerStorage });
 });

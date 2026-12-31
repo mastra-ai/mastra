@@ -54,7 +54,11 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 if (process.env.ENABLE_TESTS === 'true') {
   const peerStorage = new MSSQLStore({ ...TEST_CONFIG, id: 'mssql-peer' });
   afterAll(() => peerStorage.close());
-  createTestSuite(new MSSQLStore(TEST_CONFIG), { deterministicScorePagination: true }, { peerStorage });
+  createTestSuite(
+    new MSSQLStore(TEST_CONFIG),
+    { deterministicScorePagination: true, saveMessagesReturnsStoredDate: true },
+    { peerStorage },
+  );
 
   // Pre-configured client (pool) acceptance tests
   createClientAcceptanceTests({

@@ -21,7 +21,7 @@ beforeEach(({ task, skip }) =>
 const storage = object.createStore('test_');
 const peerStorage = object.createStore('test_', 'peer');
 
-createTestSuite(storage, { saveMessagesReturnsStoredDate: false }, { peerStorage });
+createTestSuite(storage, {}, { peerStorage });
 
 describe('signal admission', () => {
   createSignalAdmissionTest({

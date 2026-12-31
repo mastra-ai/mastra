@@ -97,7 +97,6 @@ createTestSuite(
     skillsMetadataFilter: false,
     pendingSignals: false,
     atomicThreadMove: false,
-    saveMessagesReturnsStoredDate: false,
   },
   { peerStorage },
 );

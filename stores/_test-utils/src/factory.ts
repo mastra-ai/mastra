@@ -81,8 +81,9 @@ export type TestCapabilities = {
   /** Whether a message saved again keeps its stored `createdAt` (defaults to true). */
   savedMessagesKeepCreatedAt?: boolean;
   /**
-   * Whether `saveMessages` returns the stored `createdAt` of a message saved again, rather than the
-   * given one (defaults to true). Off where it would take another read on every save.
+   * Whether `saveMessages` returns the stored `createdAt` of a message saved again (defaults to
+   * false: it returns the given one). Published versions of `@mastra/memory` reject a save whose
+   * returned date differs from the given one, so a store should not start to return the stored one.
    */
   saveMessagesReturnsStoredDate?: boolean;
   /**

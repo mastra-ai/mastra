@@ -45,7 +45,7 @@ const createTestStore = (id: string) => new D1Store({ id, binding: d1Database, t
 
 createTestSuite(
   createTestStore('d1-test-store'),
-  { deterministicScorePagination: true, saveMessagesReturnsStoredDate: false },
+  { deterministicScorePagination: true },
   { peerStorage: createTestStore('d1-test-peer') },
 );
 

@@ -315,6 +315,16 @@ export function createResourcesTest({
       }
     });
 
+    it('creates no resource when its metadata cannot be stored', async () => {
+      const resourceId = `resource-${randomUUID()}`;
+      const rejected = await memoryStorage.updateResource({ resourceId, metadata: { count: 1n } }).then(
+        () => false,
+        () => true,
+      );
+      // Some stores can keep a BigInt.
+      if (rejected) expect(await memoryStorage.getResourceById({ resourceId })).toBeNull();
+    });
+
     // An app sets metadata while an agent saves working memory: neither may write back what it read.
     it.skipIf(capabilities.atomicResourceUpdates === false).each(['a stored', 'a new'])(
       'keeps the metadata and the working memory of %s resource when both are saved at once',
