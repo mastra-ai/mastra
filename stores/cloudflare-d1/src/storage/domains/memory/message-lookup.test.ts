@@ -78,12 +78,12 @@ it('merges overlapping windows, duplicates and page hits and skips missing IDs',
 const insert = db.prepare(
   "INSERT INTO lookup_mastra_messages (id,thread_id,content,role,type,createdAt,resourceId) VALUES (?,?,?,'user','v2',?,?)",
 );
-function row(id: string, thread: string, resource = 'r') {
+function row(id: string, thread: string, resource = 'r', ms = 0) {
   return insert.bind(
     id,
     thread,
     JSON.stringify({ format: 2, parts: [{ type: 'text', text: id }] }),
-    createdAt.toISOString(),
+    new Date(createdAt.getTime() + ms).toISOString(),
     resource,
   );
 }
@@ -145,6 +145,7 @@ it('indexes a populated table once without changing messages', async () => {
 it('still starts and returns the requested ID when D1 cannot build the index', async () => {
   const index = 'lookup_mastra_messages_thread_createdat_id_idx';
   await db.prepare(`DROP INDEX IF EXISTS ${index}`).run();
+  await run(legacy);
   const failing = new Proxy(binding, {
     get(target, key) {
       if (key !== 'prepare') return Reflect.get(target, key);
@@ -156,8 +157,67 @@ it('still starts and returns the requested ID when D1 cannot build the index', a
   });
   const limited = new MemoryStorageD1({ binding: failing, tablePrefix: 'lookup_' });
   await limited.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toHaveLength(2);
   expect(await db.prepare(`PRAGMA index_info(${index})`).all()).toMatchObject({ results: [] });
   expect(ids(await limited.listMessages({ ...args, include: [around('a')] }))).toEqual(['C', 'a', 'b']);
   await memory.init();
   expect((await db.prepare(`PRAGMA index_info(${index})`).all()).results).toHaveLength(3);
+});
+
+const short = 'lookup_mastra_messages_thread_createdat_idx';
+const full = 'lookup_mastra_messages_thread_createdat_id_idx';
+const legacy = `CREATE INDEX IF NOT EXISTS ${short} ON lookup_mastra_messages (thread_id, createdAt)`;
+const run = async (sql: string) => (await db.prepare(sql).all()).results;
+it('replaces the shorter index before paging an upgraded thread', async () => {
+  await run(`DROP INDEX IF EXISTS ${full}`);
+  await run(legacy);
+  await db.batch(Array.from({ length: 1000 }, (_, i) => row(`upgrade${1000 + i}`, 'upgrade-page', 'r', i)));
+  await memory.init();
+  const schema = () => run("SELECT name, sql FROM sqlite_master WHERE tbl_name='lookup_mastra_messages' ORDER BY name");
+  const before = await schema();
+  expect.soft(await run(`PRAGMA index_info(${short})`)).toEqual([]);
+  expect(await run(`PRAGMA index_info(${full})`)).toHaveLength(3);
+  await memory.init();
+  expect(await schema()).toEqual(before);
+  const start = reads;
+  const page = await memory.listMessages({
+    ...args,
+    threadId: 'upgrade-page',
+    perPage: 40,
+    orderBy: { field: 'createdAt', direction: 'DESC' },
+  });
+  expect(page.messages).toHaveLength(40);
+  expect(reads - start).toBeLessThan(1200);
+});
+
+it.each([true, false])('leaves custom index definitions alone (custom replacement: %s)', async replacement => {
+  await run(`DROP INDEX IF EXISTS ${short}`);
+  await run(`DROP INDEX IF EXISTS ${full}`);
+  if (replacement) await run(legacy);
+  await run(`CREATE INDEX ${replacement ? full : short} ON lookup_mastra_messages (resourceId)`);
+  await memory.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toHaveLength(replacement ? 2 : 1);
+  await run(`DROP INDEX IF EXISTS ${replacement ? full : short}`);
+  await memory.init();
+});
+
+it('still starts when the shorter index cannot be removed', async () => {
+  await run(legacy);
+  const limited = new MemoryStorageD1({
+    binding: new Proxy(binding, {
+      get(target, key) {
+        if (key !== 'prepare') return Reflect.get(target, key);
+        return (sql: string) => {
+          if (sql === `DROP INDEX IF EXISTS ${short}`) throw new Error('drop failed');
+          return target.prepare(sql);
+        };
+      },
+    }),
+    tablePrefix: 'lookup_',
+  });
+  await limited.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toHaveLength(2);
+  expect(await run(`PRAGMA index_info(${full})`)).toHaveLength(3);
+  await memory.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toEqual([]);
 });
