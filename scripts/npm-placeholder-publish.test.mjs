@@ -301,13 +301,25 @@ test('a trusted publisher restricted to npm-release is accepted and left alone',
   assert.ok(!registry.requests.some(request => request.method === 'POST'));
 });
 
-test('npm-release is the environment every OIDC release job in npm-publish.yml runs in', () => {
+test('npm-publish.yml keeps npm publishing and GitHub pushes in separate environments', () => {
   const script = readFileSync(new URL('./npm-placeholder-publish.mjs', import.meta.url), 'utf8');
-  const expected = script.match(/const RELEASE_ENVIRONMENT = '([^']+)'/)[1];
+  const release = script.match(/const RELEASE_ENVIRONMENT = '([^']+)'/)[1];
   const workflow = readFileSync(new URL('../.github/workflows/npm-publish.yml', import.meta.url), 'utf8');
-  const named = [...workflow.matchAll(/^ {4}environment: (\S+)$/gm)].map(match => match[1]);
-  assert.ok(named.length > 0);
-  assert.deepEqual([...new Set(named)].sort(), [expected, 'npm-snapshot'].sort());
+  const [, ...parts] = workflow.slice(workflow.indexOf('\njobs:\n')).split(/^ {2}(\w+):\n/m);
+  const npm = {};
+  const github = {};
+  for (let i = 0; i < parts.length; i += 2) {
+    const environment = parts[i + 1].match(/^ {4}environment: (\S+)$/m)?.[1];
+    if (/publish-packages\.mjs|--oidc/.test(parts[i + 1])) npm[parts[i]] = environment;
+    if (/uses: \.\/\.github\/actions\/vault-github/.test(parts[i + 1])) github[parts[i]] = environment;
+  }
+  assert.deepEqual(npm, {
+    prerelease: release,
+    stable_preflight: release,
+    stable: release,
+    snapshot: 'npm-snapshot',
+  });
+  assert.deepEqual(github, { stable_version: 'CI_ENV', stable_tags: 'CI_ENV', enter_prerelease_push: 'CI_ENV' });
 });
 
 test('a trusted publisher from before npm had permissions is accepted', async t => {
