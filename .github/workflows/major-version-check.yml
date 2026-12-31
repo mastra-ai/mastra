@@ -30,8 +30,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      # For the reaction.
+      # For the reaction. Comments on a PR need the pull request permission too.
       issues: write
+      pull-requests: write
     steps:
       - name: Checkout for local action
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
