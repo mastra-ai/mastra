@@ -1116,7 +1116,7 @@ process.once('SIGTERM', shutdown)
 
 Be aware of these caveats:
 
-- Without a handler of your own, Node.js default signal behavior applies: the process terminates immediately with no drain.
+- Without a handler of your own, nothing drains. The signal ends the process immediately, unless the process is a container's main process (PID 1). Linux ignores the signal there, and the process keeps running until the platform kills it.
 - Your handler has no access to the HTTP server handle in the generated entry file, so it can't drain in-flight HTTP requests. If you only need a longer drain window, prefer [`server.drainTimeout`](#serverdraintimeout). For full control over the server lifecycle, use a [server adapter](/docs/server/server-adapters).
 - During `mastra dev`, the built-in handlers release storage resources between hot reloads (for example, DuckDB file locks). Disabling them without an equivalent handler can cause lock conflicts after a reload.
 
@@ -1275,9 +1275,9 @@ export const mastra = new Mastra({
 **Type:** `number`\
 **Default:** `5000` (5 seconds)
 
-Maximum time in milliseconds to drain in-flight requests after the server receives `SIGINT` or `SIGTERM`. The value must be finite and between `0` and `2147483647`. During this window the server stops accepting new connections and waits for in-flight requests (including active streams) to finish; if the deadline passes first, remaining HTTP connections are closed. Upgraded connections such as WebSockets end when the process exits. Either way, `mastra.shutdown({ drainTimeout })` then runs before the process exits. It gives in-flight workflow runs (including durable agent runs) the same window to reach a finished or suspended state before workers and pub/sub subscriptions are torn down. Background task cancellation and worker teardown share that window. The generated server then allows up to 5 seconds for workspace and storage cleanup. Setting `0` skips both drains. A [worker process](/docs/deployment/workers#graceful-shutdown) has no HTTP drain and uses this value for `mastra.shutdown()` only.
+Maximum time in milliseconds to drain in-flight requests after the server receives `SIGINT` or `SIGTERM`. The value must be finite and between `0` and `2147483647`. During this window the server stops accepting new connections and waits for in-flight requests (including active streams) to finish; if the deadline passes first, remaining HTTP connections are closed. Upgraded connections such as WebSockets end when the process exits. Either way, `mastra.shutdown({ drainTimeout })` then runs before the process exits. It gives in-flight workflow runs (including durable agent runs) the same window to reach a finished or suspended state before workers and pub/sub subscriptions are torn down. Background task cancellation and worker teardown share that window. The process then has up to 6.5 seconds to hand back agent threads and clean up workspaces and storage. Setting `0` skips both drains. A [worker process](/docs/deployment/workers#graceful-shutdown) has no HTTP drain and uses this value for `mastra.shutdown()` only.
 
-Increase this when rolling deploys need to let long-running agent turns or workflow steps finish. The HTTP drain and the workflow drain run one after the other. Plan for a worst case of twice this value plus 5 seconds of cleanup and keep that total below your platform's grace period (for example `terminationGracePeriodSeconds` on Kubernetes):
+Increase this when rolling deploys need to let long-running agent turns or workflow steps finish. The HTTP drain and the workflow drain run one after the other. Plan for a worst case of twice this value plus 6.5 seconds of cleanup and keep that total below your platform's grace period (for example `terminationGracePeriodSeconds` on Kubernetes):
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'

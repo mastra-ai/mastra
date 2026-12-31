@@ -226,6 +226,7 @@ x-worker: &worker
     context: .
     args:
       MASTRA_OUTPUT: .mastra/worker
+  stop_grace_period: 15s
 
 x-mastra-environment: &shared-environment
   DATABASE_URL: postgres://mastra:${POSTGRES_PASSWORD}@postgres:5432/mastra
@@ -423,6 +424,8 @@ Worker build artifacts expose `GET /health` on `PORT`, or port `4111` when `PORT
 On `SIGINT` or `SIGTERM`, a worker process runs [`mastra.shutdown()`](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys) and then exits. Runs in progress get up to [`server.drainTimeout`](/reference/configuration#serverdraintimeout) (5 seconds by default) to finish. The worker then hands back the agent threads it holds, stops workspaces, sends pending observability data, and closes storage. A second signal ends the process immediately.
 
 Workers follow the same `server` settings as the API process: `drainTimeout`, [`drain`](/reference/configuration#serverdrain), and [`handleShutdownSignals`](/reference/configuration#serverhandleshutdownsignals). Set your platform's termination grace period to at least `drainTimeout` plus 7 seconds for cleanup.
+
+With `handleShutdownSignals: false`, your config module must handle `SIGINT` and `SIGTERM` in workers too: call `mastra.shutdown()`, then exit the process. Without a handler, a worker that's a container's main process ignores `SIGTERM` until the platform kills it. In both cases `/health` keeps returning `200` during shutdown, because the worker doesn't know that it's stopping.
 
 ### Crash recovery
 
