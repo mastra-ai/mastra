@@ -14,4 +14,6 @@ new DiscordIntegration({
 });
 ```
 
+Update `mastra` together with `@mastra/factory`: it contains the Factory UI, and an older one can't show Discord.
+
 A Factory runs one chat platform, so use either Slack or Discord. See [Discord](https://factory.mastra.ai/configure/discord) for setup.

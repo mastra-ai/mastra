@@ -51,10 +51,15 @@ In **OAuth2 → URL Generator**, select the `bot` scope and these permissions, t
 | Read Message History | Read earlier messages in a thread |
 | Add Reactions | Confirm `mute` and `unmute` |
 | Attach Files | Share files the agent produced |
+| Embed Links | Show sign-in, approval, and error cards |
 
-If the bot can't create threads in a channel, it answers in the channel itself. Every mention in that channel then continues the same session.
+If the bot can't create threads in a channel, it answers in the channel itself. Every mention in that channel then continues the same session, and messages that don't mention the bot are ignored.
+
+Use the bot in regular text channels. Announcement channels aren't supported, because approval buttons don't work in their threads.
 
 ### Add the integration
+
+Update `mastra` together with `@mastra/factory`. The `mastra` package contains the Factory UI, and an older one can't show Discord.
 
 Add the credentials to the server environment:
 
@@ -64,9 +69,10 @@ DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_CLIENT_SECRET=your-client-secret
 ```
 
-Then pass a `DiscordIntegration` to `integrations` in [`MastraFactory`](/reference/mastra-factory-api):
+Then add a `DiscordIntegration` to `integrations` in your [`MastraFactory`](/reference/mastra-factory-api), next to the options and integrations you already have:
 
 ```typescript title="src/mastra/index.ts"
+import { MastraFactory } from '@mastra/factory'
 import { DiscordIntegration } from '@mastra/factory/integrations/discord/integration'
 
 const discord = new DiscordIntegration({
@@ -74,9 +80,15 @@ const discord = new DiscordIntegration({
   botToken: process.env.DISCORD_BOT_TOKEN,
   clientSecret: process.env.DISCORD_CLIENT_SECRET,
 })
+
+const factory = new MastraFactory({
+  // Your existing options
+  integrations: [discord],
+  stateSecret: process.env.DISCORD_CLIENT_SECRET,
+})
 ```
 
-Account linking also needs a `stateSecret` that stays the same across restarts and replicas. If you don't set one yet, use `DISCORD_CLIENT_SECRET`.
+Account linking needs a `stateSecret` that stays the same across restarts and replicas. If you already set one, keep it, unless it comes from the Slack credentials you removed.
 
 Restart the Factory Server and open **Settings → Connections**. Discord now shows **Connect Discord**.
 
@@ -114,7 +126,7 @@ To keep the agent out of part of a thread:
 - Mention the bot with only the word `mute` to stop it listening to the thread. From then on, it responds only to messages that mention it.
 - Mention the bot with only the word `unmute` to resume.
 
-Discord limits a message to 2,000 characters. The agent is told to keep replies shorter, and Discord cuts off the rest of one that is longer. Open the session in Factory to read a full answer.
+Discord limits a message to 2,000 characters. The agent is told to keep replies shorter, and the rest of a longer one is cut off, including its link to the session. To read the full answer, find the session under **Sessions** in the Factory sidebar. To list only the ones from Discord, open **Sessions properties** there and set **Source** to **Discord**.
 
 ### Who can see a session
 
