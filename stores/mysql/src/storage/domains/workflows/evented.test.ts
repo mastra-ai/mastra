@@ -1,42 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { beforeAll, beforeEach, describe, expect } from 'vitest';
-import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
-import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
-import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
-import { describeOccurrenceReplayCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
-import { describeResumeOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
-import { describeStepClaimCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/step-claim-cases';
+import type { RowDataPacket } from 'mysql2/promise';
+import { beforeEach, expect } from 'vitest';
+import { describeEventedStoreCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/store-cases';
 import { useStoreDatabase } from '../../test-utils';
 
-// The evented engine's redelivery cases against MySQL, whose step guards decide which delivery wins.
-describe('MySQL evented workflows', async () => {
-  const { open } = await useStoreDatabase('evented');
-  const storage = open('evented');
-  const getStorage = () => storage;
+beforeEach(() => {
+  // Some cases name their runs after the test, and MySQL run ids hold at most 191 characters.
+  expect.setState({ currentTestName: randomUUID() });
+});
 
-  beforeAll(async () => {
-    await storage.init();
-    expect((await storage.getStore('workflows'))!.supportsWorkflowStepGuards()).toBe(true);
-  });
-  beforeEach(() => {
-    // Some cases name their runs after the test, and MySQL run ids hold at most 191 characters.
-    expect.setState({ currentTestName: randomUUID() });
-  });
-
-  describe.each([1, 2] as const)('on storage v%i', storageVersion => {
-    describeOccurrenceReplayCases({ getStorage, storageVersion });
-    describeResumeOccurrenceCases({ getStorage, storageVersion });
-  });
-  describeStepClaimCases({ getStorage, stepGuards: true });
-  describeLoopCallbackFailures({ getStorage });
-  describeNestedStateRedeliveryCases({ getStorage });
-  describeFinishedOccurrenceCases({
-    getStorage,
-    stepGuards: true,
+describeEventedStoreCases(async name => {
+  const { open, pool } = await useStoreDatabase(name);
+  return {
     connect: async () => {
-      const replica = open('evented-replica');
-      await replica.init();
-      return replica;
+      const store = open(name);
+      await store.init();
+      return store;
     },
-  });
+    countV1Snapshots: async () => {
+      const [rows] = await pool.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM mastra_workflow_snapshot');
+      return Number(rows[0]!.n);
+    },
+  };
 });

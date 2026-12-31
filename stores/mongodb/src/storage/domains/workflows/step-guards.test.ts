@@ -2,12 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createContinuedResultTransferTest, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
-import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
-import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
-import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
-import { describeOccurrenceReplayCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
-import { describeResumeOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
-import { describeStepClaimCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/step-claim-cases';
+import { describeEventedStoreCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/store-cases';
 import { MongoDBStore } from '../../index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -32,34 +27,22 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
 
   createWorkflowStepGuardTests({ storage: store, peerStorage });
 
-  describeStepClaimCases({ getStorage: () => store, stepGuards: true });
-  describeLoopCallbackFailures({ getStorage: () => store });
-  describe('finished steps', () => {
-    describeFinishedOccurrenceCases({
-      getStorage: () => store,
-      stepGuards: true,
-      connect: async () => {
-        const replica = connect('step-guards-replica');
-        await replica.init();
-        return replica;
-      },
-    });
-  });
-  describeNestedStateRedeliveryCases({ getStorage: () => store });
-
-  describe.each([1, 2] as const)('evented occurrences on storage v%i', storageVersion => {
-    // Its own database, for the count of v1 snapshots.
-    const versionDb = `${dbName}_v${storageVersion}`;
-    const versionStore = new MongoDBStore({ id: `step-guards-v${storageVersion}`, uri, dbName: versionDb });
-    beforeAll(() => versionStore.init());
+  describeEventedStoreCases(name => {
+    const eventedDb = `${dbName}_${name}`;
+    const stores: MongoDBStore[] = [];
     afterAll(async () => {
-      await client.db(versionDb).dropDatabase();
-      await versionStore.close();
+      await client.db(eventedDb).dropDatabase();
+      await Promise.all(stores.map(store => store.close()));
     });
-
-    const countV1Snapshots = () => client.db(versionDb).collection('mastra_workflow_snapshot').countDocuments();
-    describeOccurrenceReplayCases({ getStorage: () => versionStore, storageVersion, countV1Snapshots });
-    describeResumeOccurrenceCases({ getStorage: () => versionStore, storageVersion, countV1Snapshots });
+    return {
+      connect: async () => {
+        const store = new MongoDBStore({ id: name, uri, dbName: eventedDb });
+        stores.push(store);
+        await store.init();
+        return store;
+      },
+      countV1Snapshots: () => client.db(eventedDb).collection('mastra_workflow_snapshot').countDocuments(),
+    };
   });
 
   describe('continued step results', () => {
