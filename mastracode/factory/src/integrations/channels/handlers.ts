@@ -1,4 +1,9 @@
-import { channelThreadLinkClaimed, ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
+import {
+  channelThreadLinkClaimed,
+  ChannelSessionRejectedError,
+  CONTINUE_RUN_MESSAGE,
+  markNewChannelThread,
+} from '@mastra/core/channels';
 import type {
   ChannelAdapterConfig,
   ChannelHandler,
@@ -31,11 +36,12 @@ export function createChannelsConfig<P extends ThreadProject>(
   ctx: IntegrationContext,
   platform: ChannelPlatform<P>,
   adapter: FactoryChannelsConfig['adapters'][string],
+  options?: ChannelHandlerOptions,
 ): FactoryChannelsConfig {
   const startedSessions: StartedSessions = new WeakMap();
   return {
     adapters: { [platform.id]: adapter },
-    handlers: createChannelHandlers(ctx, platform, adapter),
+    handlers: createChannelHandlers(ctx, platform, adapter, options),
     // New linked+repo-backed threads belong to the Factory and are named after
     // the Factory session they start, which makes the controller session repo-backed.
     resolveResourceId: createChannelResourceIdResolver(ctx, platform, startedSessions),
@@ -47,6 +53,27 @@ export function createChannelsConfig<P extends ThreadProject>(
   };
 }
 
+/**
+ * Builds the check for messages a subscribed thread skips: those that start with one of
+ * `prefixes` as whole words, ignoring case. Throws on an empty entry.
+ */
+export function ignoredMessageCheck(prefixes: readonly string[] = ['aside']): (text: string) => boolean {
+  const literals = prefixes.map(prefix => {
+    const literal = prefix.normalize('NFC').trim();
+    if (!literal) throw new Error("'ignorePrefixes' can't hold an empty entry: it would ignore every message.");
+    return literal.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  });
+  if (literals.length === 0) return () => false;
+  // `\b` only knows ASCII letters. Marks count too: in many scripts they are vowels that continue the word.
+  const pattern = new RegExp(`^(?:${literals.join('|')})(?![\\p{L}\\p{M}\\p{N}_])`, 'iu');
+  return text => pattern.test(text.normalize('NFC'));
+}
+
+export interface ChannelHandlerOptions {
+  /** Whether a message in a subscribed thread is skipped. Defaults to messages starting with `aside`. */
+  isIgnoredMessage?: (text: string) => boolean;
+}
+
 /** The adapter entry's settings that decide how a run shows in its thread. */
 type ReplyDisplay = Pick<ChannelAdapterConfig, 'replyMode' | 'textDisplay' | 'typingStatus'>;
 
@@ -55,6 +82,7 @@ export function createChannelHandlers<P extends ThreadProject>(
   integration: IntegrationContext,
   platform: ChannelPlatform<P>,
   adapter: ReplyDisplay,
+  { isIgnoredMessage = ignoredMessageCheck() }: ChannelHandlerOptions = {},
 ): ChannelHandlers {
   const linksAccounts = Boolean(integration.storage.channelIdentity);
   const repliesCarryLink = repliesRecordLink(adapter);
@@ -164,10 +192,10 @@ export function createChannelHandlers<P extends ThreadProject>(
 
   return {
     onSubscribedMessage: async (thread, message, defaultHandler, ctx) => {
-      // `aside` as its own leading word lets humans talk in a subscribed
-      // thread without the bot replying. Word boundary so messages that
-      // merely start with "aside..." (e.g. "asides can wait") still route.
-      if (/^aside\b/i.test(message.text)) return;
+      // Lets humans talk in a subscribed thread without the bot replying. Core sends a click on
+      // an error card's Continue button as this exact mention, and that click must always run.
+      const continueClick = message.isMention && message.text === CONTINUE_RUN_MESSAGE;
+      if (!continueClick && isIgnoredMessage(message.text)) return;
       // Looked up once here for the mute check and the access gate below.
       const storedThread = await findStoredThread(ctx.mastra, thread);
       // A muted thread ignores everything that doesn't tag the bot, and the

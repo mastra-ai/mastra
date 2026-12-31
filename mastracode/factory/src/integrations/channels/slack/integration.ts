@@ -29,6 +29,7 @@ import type { WorkItemsStorage } from '../../../storage/domains/work-items/base.
 import { createAlertThreads } from '../../alerts/mention.js';
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
 import { channelAgentTools, createPullRequestAnnouncer, FACTORY_REPLY_OPTIONS } from '../agent-tools.js';
+import { ignoredMessageCheck } from '../handlers.js';
 import { configuredSourceControls } from '../sessions.js';
 import { AlertConfinement } from './alert-confinement.js';
 import { createSlackChatTools } from './chat-tools.js';
@@ -92,6 +93,20 @@ export interface SlackIntegrationConfig {
    * ```
    */
   tools?: Partial<SlackToolSettings>;
+  /**
+   * Words that make the agent skip a message in a thread it follows, so people can talk there
+   * without it replying. A message is skipped when it starts with one of them as whole words,
+   * ignoring case. The list replaces the default `['aside']`; `[]` skips nothing.
+   *
+   * @example
+   * ```ts
+   * new SlackIntegration({
+   *   signingSecret,
+   *   ignorePrefixes: ['aside', 'off topic'],
+   * });
+   * ```
+   */
+  ignorePrefixes?: string[];
 }
 
 /**
@@ -116,6 +131,7 @@ export class SlackIntegration implements FactoryIntegration {
   readonly #config: SlackIntegrationConfig;
   readonly #toolSettings: SlackToolSettings;
   readonly #adapterOptions: SlackAdapterChannelConfig;
+  readonly #isIgnoredMessage: (text: string) => boolean;
   /** Posts pull requests the agent opens to the session's Slack thread. */
   readonly processors: { output: OutputProcessor[] };
   /** Bound in `initialize()`; the controller mounts after integrations are built. */
@@ -152,6 +168,7 @@ export class SlackIntegration implements FactoryIntegration {
     this.#toolSettings = slackToolSettingsSchema.parse({ ...DEFAULT_SLACK_TOOL_SETTINGS, ...granted });
     const overrides = adapterOverrides(config.adapterOptions);
     this.#adapterOptions = { ...FACTORY_REPLY_OPTIONS, ...overrides };
+    this.#isIgnoredMessage = ignoredMessageCheck(config.ignorePrefixes);
     this.processors = {
       output: [
         createPullRequestAnnouncer({
@@ -213,6 +230,7 @@ export class SlackIntegration implements FactoryIntegration {
           workItemUrl: card => factoryWorkItemUrl({ factoryProjectId: card.factoryProjectId, workItemId: card.id }),
         }),
       adapterOptions: this.#adapterOptions,
+      isIgnoredMessage: this.#isIgnoredMessage,
     });
   }
 
