@@ -136,7 +136,7 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
  * the card answered, so this only bounds how long that state is reused.
  */
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
-/** Longest a run waits for channels that are still starting before it goes on without them. */
+/** Longest that runs wait for channels to start, counted from the start, before they go on without them. */
 const START_WAIT_MS = 10_000;
 /** Longest a tool's outcome waits for the Approve click's own card edit to land. */
 const APPROVAL_EDIT_WAIT_MS = 5_000;
@@ -276,6 +276,8 @@ export class AgentChannels {
   private chat: Chat | null = null;
   /** Stored initialization promise so webhook handlers can await readiness on serverless cold starts. */
   private initPromise: Promise<void> | null = null;
+  /** Settles when the start ends or `START_WAIT_MS` after it began: with its Redis down, a custom `state` retries forever. */
+  private startSettled?: Promise<void>;
   private agent!: ChannelAgent;
   private dispatchAgent?: ChannelAgent;
   private logger?: IMastraLogger;
@@ -695,6 +697,9 @@ export class AgentChannels {
   /**
    * Initialize the Chat SDK, register handlers, and start gateway listeners.
    * Called by Mastra.addAgent after the server is ready.
+   *
+   * Adding a platform later starts all of the agent's platforms again, on purpose: it keeps this
+   * simple. Gateways that are already open stay open until shutdown.
    */
   async initialize(mastra: Mastra): Promise<void> {
     if (this.chat) return;
@@ -1367,6 +1372,8 @@ export class AgentChannels {
           return defaultHandler();
         });
       }
+      // Shutdown can begin while storage loads above.
+      if (mastra.__shuttingDown) return;
       await chat.initialize();
       this.chat = chat;
 
@@ -1378,19 +1385,22 @@ export class AgentChannels {
         if (typeof adapterAny.startGatewayListener === 'function') {
           void runGatewayLoop({
             startSession: adapterAny.startGatewayListener.bind(adapter) as StartGatewaySession,
-            // Hosts can pass their own `Mastra`-shaped object, which has no signal.
-            signal: mastra.__shutdownSignal ?? new AbortController().signal,
+            signal: mastra.__shutdownSignal,
             log: (level, message, fields) => this.log(level, message, { platform: name, ...fields }),
           });
         }
       }
     })();
+    const settled = new AbortController();
+    this.startSettled = abortableSleep(START_WAIT_MS, settled.signal);
 
     try {
       await this.initPromise;
     } catch (error) {
       this.initPromise = null;
       throw error;
+    } finally {
+      settled.abort();
     }
   }
 
@@ -1407,14 +1417,9 @@ export class AgentChannels {
         }
       }),
     );
-  }
-
-  /** Wait for a start that is still running, for a limited time: with its Redis down, a custom `state` retries forever. */
-  private async waitForStart(): Promise<void> {
-    if (this.chat || !this.initPromise) return;
-    const timer = new AbortController();
-    await Promise.race([this.initPromise.catch(() => {}), abortableSleep(START_WAIT_MS, timer.signal)]);
-    timer.abort();
+    // The agent can start again in another Mastra.
+    this.chat = null;
+    this.initPromise = null;
   }
 
   /**
@@ -2878,7 +2883,7 @@ export class AgentChannels {
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
-    await this.waitForStart();
+    await this.startSettled;
     const chat = this.chat;
     if (!chat) {
       this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });

@@ -9308,7 +9308,7 @@ export class Mastra<
     // lapses. Pubsub must still be open.
     await this.#shutdownThreadRuns(deadline);
 
-    // No run has a reply left to post. Pubsub and storage must still be open: a chat message being handled uses both.
+    // The runs have drained or were handed back. Pubsub and storage must still be open: a chat message being handled uses both.
     await this.#awaitBounded(
       Promise.all(Object.values(this.getChannels()).map(agentChannels => agentChannels.__disconnect())),
       SHUTDOWN_CHANNEL_DISCONNECT_TIMEOUT_MS,

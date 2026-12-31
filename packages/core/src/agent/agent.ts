@@ -2209,9 +2209,6 @@ export class Agent<
   setChannels(agentChannels: AgentChannels): void {
     if (this.#agentChannels && this.#agentChannels !== agentChannels) {
       this.logger?.debug(`Replacing existing AgentChannels on agent "${this.name}"`);
-      // Adding a platform at runtime starts every platform of the agent again, on purpose: it keeps
-      // this simple, and a deploy starts everything fresh anyway. Gateways the old channels opened
-      // stay connected until Mastra shuts down, and a replaced Slack socket until the process exits.
     }
     this.#agentChannels = agentChannels;
     agentChannels.__setAgent(this);

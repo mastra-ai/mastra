@@ -662,9 +662,13 @@ describe('AgentChannels', () => {
       expect(await render).toMatchObject({ platform: 'slack' });
     });
 
-    it.each(['fails', 'never settles'])('goes on without the channel when the start %s', async outcome => {
-      const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
-      await memoryStore.saveThread({
+    it('delays runs by at most 10 seconds in total when a platform never finishes starting', async () => {
+      const { MockLanguageModelV2, convertArrayToReadableStream } = await import('@internal/ai-sdk-v5/test');
+      const { Mastra } = await import('../../mastra');
+      const { InMemoryStore } = await import('../../storage/mock');
+      const { MockMemory } = await import('../../memory/mock');
+      const storage = new InMemoryStore();
+      await (await storage.getStore('memory'))!.saveThread({
         thread: {
           id: 'woken-thread',
           resourceId: 'r',
@@ -674,27 +678,41 @@ describe('AgentChannels', () => {
           metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
         },
       });
-      const start = Promise.withResolvers<never>();
-      let storeCalls = 0;
-      const mastra = {
-        getStorage: () => ({ getStore: async () => (storeCalls++ === 0 ? start.promise : memoryStore) }),
-        getServer: () => null,
-        getLogger: () => noopLogger,
+      const adapter = createMockAdapter('slack');
+      adapter.initialize = () => new Promise(() => {});
+      const agent = new Agent({
+        id: 'stuck-start',
+        name: 'Stuck start',
+        instructions: 'Answer briefly.',
+        memory: new MockMemory({ storage }),
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'Done' },
+              { type: 'text-end', id: 't' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          }),
+        }),
+        channels: { adapters: { slack: adapter } },
+      });
+      const mastra = new Mastra({ agents: { agent }, storage, logger: false });
+      const run = async () => {
+        const startedAt = Date.now();
+        const output = await agent.stream('Hello', { memory: { thread: 'woken-thread', resource: 'r' } });
+        expect(await output.text).toBe('Done');
+        return Date.now() - startedAt;
       };
-      mockAgent.getMastraInstance = () => mastra;
-      vi.useFakeTimers();
-      try {
-        agentChannels.initialize(mastra as any).catch(() => {});
-        const render = agentChannels.buildRenderContextForThread('woken-thread');
-        if (outcome === 'fails') start.reject(new Error('invalid token'));
-        else await vi.advanceTimersByTimeAsync(10_000);
 
-        expect(await render).toBeNull();
-        expect(vi.getTimerCount()).toBe(0);
+      try {
+        expect(await run()).toBeLessThan(15_000);
+        expect(await run()).toBeLessThan(5_000);
       } finally {
-        vi.useRealTimers();
+        await mastra.shutdown({ drainTimeout: 0 });
       }
-    });
+    }, 60_000);
   });
 
   describe('repeated initialization', () => {

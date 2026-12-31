@@ -128,6 +128,20 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map(mastra => mastra.shutdown({ drainTimeout: 0 })));
 });
 
+function mention() {
+  return {
+    id: 'inbound-1',
+    threadId: 'C1:thread',
+    text: '@TestBot hello',
+    formatted: { type: 'root', children: [] },
+    raw: {},
+    attachments: [],
+    author: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
+    metadata: { dateSent: new Date(), edited: false },
+    isMention: true,
+  };
+}
+
 /** What a channel provider does to connect another platform to an agent. */
 async function addPlatform(mastra: Mastra, agent: Agent, adapters: Record<string, Adapter>) {
   const existing = agent.getChannels()!.channelConfig;
@@ -144,17 +158,6 @@ it('waits before trying a rejected login again', async () => {
   await wait(200);
 
   expect(discord.platform.logins).toBe(1);
-});
-
-it('opens the gateway on a host that is not a full Mastra', async () => {
-  const discord = discordLike();
-  const channels = createAgent({ discord: discord.adapter }).getChannels()!;
-  const mastra = createMastra({});
-  const host = { getStorage: () => mastra.getStorage(), getLogger: () => mastra.getLogger() };
-
-  await channels.initialize(host as unknown as Mastra);
-
-  await vi.waitFor(() => expect(discord.platform.open).toBe(1));
 });
 
 describe('mastra.shutdown()', () => {
@@ -175,17 +178,7 @@ describe('mastra.shutdown()', () => {
       return { id: 'reply', text: '' };
     });
 
-    const delivery = slack.chat().processMessage(slack.adapter, 'C1:thread', {
-      id: 'inbound-1',
-      threadId: 'C1:thread',
-      text: '@TestBot hello',
-      formatted: { type: 'root', children: [] },
-      raw: {},
-      attachments: [],
-      author: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
-      metadata: { dateSent: new Date(), edited: false },
-      isMention: true,
-    });
+    const delivery = slack.chat().processMessage(slack.adapter, 'C1:thread', mention());
     await modelCalled.promise;
     const shutdown = mastra.shutdown({ drainTimeout: 5_000 });
     await vi.waitFor(() => expect(discord.platform.open).toBe(0));
@@ -230,6 +223,64 @@ describe('mastra.shutdown()', () => {
     await mastra.shutdown({ drainTimeout: 0 });
 
     expect(discord.platform.open).toBe(0);
+  });
+
+  it('connects nothing when it runs before the platforms start connecting', async () => {
+    const slack = slackLike();
+    const channels = createAgent({ slack: slack.adapter }).getChannels()!;
+    const storage = new InMemoryStore();
+    const mastra = createMastra({ storage });
+    const memory = await storage.getStore('memory');
+    const storageReady = Promise.withResolvers<typeof memory>();
+    vi.spyOn(storage, 'getStore').mockReturnValueOnce(storageReady.promise);
+
+    const start = channels.initialize(mastra);
+    await mastra.shutdown({ drainTimeout: 0 });
+    storageReady.resolve(memory);
+    await start;
+
+    expect(slack.platform.connects).toBe(0);
+  });
+
+  it('lets an agent connect again in another Mastra', async () => {
+    const slack = slackLike();
+    const discord = discordLike();
+    const agent = createAgent({ slack: slack.adapter, discord: discord.adapter });
+    const open = () => [slack.platform.open, discord.platform.open];
+    const first = createMastra({ agents: { bot: agent } });
+    await vi.waitFor(() => expect(open()).toEqual([1, 1]));
+    await first.shutdown({ drainTimeout: 0 });
+    expect(open()).toEqual([0, 0]);
+
+    createMastra({ agents: { bot: agent } });
+
+    await vi.waitFor(() => expect(open()).toEqual([1, 1]));
+  });
+
+  it('does not lose a reply that is being posted while it disconnects', async () => {
+    const posting = Promise.withResolvers<void>();
+    const posted = Promise.withResolvers<void>();
+    const slack = slackLike();
+    const agent = createAgent({ slack: slack.adapter });
+    const mastra = createMastra({ agents: { bot: agent } });
+    await mastra.startWorkers();
+    await vi.waitFor(() => expect(slack.platform.open).toBe(1));
+    const landed: string[] = [];
+    slack.postMessage.mockImplementation(async (_threadId, content) => {
+      posting.resolve();
+      await posted.promise;
+      landed.push(JSON.stringify(content));
+      return { id: 'reply', text: '' };
+    });
+
+    const delivery = slack.chat().processMessage(slack.adapter, 'C1:thread', mention());
+    await posting.promise;
+    await mastra.shutdown({ drainTimeout: 0 });
+    expect(slack.platform.open).toBe(0);
+    posted.resolve();
+    await delivery;
+
+    expect(landed).toEqual([expect.stringContaining('Here is your answer')]);
   });
 
   it('connects nothing for a platform added afterwards', async () => {
