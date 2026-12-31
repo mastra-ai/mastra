@@ -230,6 +230,15 @@ describe('replies of plain agents on several servers', () => {
     expect(await chat.holder()).toBeNull();
   }, 30_000);
 
+  it('take stored messages only when some wait, since that is a write before each model call', async () => {
+    const chat = new Conversation();
+    const claim = vi.spyOn((await chat.storage.getStore('memory'))!, 'claimPendingSignals');
+
+    await readAll(await chat.server('A').stream('hello', { memory }));
+
+    expect(claim).not.toHaveBeenCalled();
+  });
+
   it('are visible on another server while they are written, also from a read-only call', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];

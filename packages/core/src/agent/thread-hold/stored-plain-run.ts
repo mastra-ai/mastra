@@ -92,6 +92,10 @@ export class StoredPlainRun {
 
     try {
       await agentThreadStreamRuntime.storedSignalWritesSettled(queue, this.pubsub);
+      // Most model calls find nothing, and a read costs less than the write that takes messages.
+      const waiting = await queue.store.listPendingSignals({ threadId: queue.threadId });
+      if (waiting.length === 0) return queuedHere;
+
       const consumed = this.#consumedIds;
       const { signals, state } = await claimStoredSignals({
         queue,
