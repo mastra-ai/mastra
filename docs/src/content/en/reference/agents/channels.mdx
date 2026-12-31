@@ -196,7 +196,7 @@ const agent = new Agent({
       isOptional: true,
       defaultValue: 'true',
       description:
-        'Whether this process opens a persistent connection to receive messages, such as the Discord Gateway. With `false` it can still send replies and receive webhooks. Set it to `false` on serverless platforms, and on processes that should leave the connection to others. See [Persistent connections](/docs/channels#persistent-connections).',
+        "Whether this process opens the Discord Gateway or the Photon iMessage listener to receive messages. With `false` it can still send replies and receive webhooks. Set it to `false` on serverless platforms, and on processes that should leave the connection to others. It doesn't affect Slack Socket Mode or Telegram polling. See [Persistent connections](/docs/channels#persistent-connections).",
     },
     {
       name: 'cards',

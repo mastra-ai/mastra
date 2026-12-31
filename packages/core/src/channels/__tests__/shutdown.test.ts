@@ -146,6 +146,17 @@ it('waits before trying a rejected login again', async () => {
   expect(discord.platform.logins).toBe(1);
 });
 
+it('opens the gateway on a host that is not a full Mastra', async () => {
+  const discord = discordLike();
+  const channels = createAgent({ discord: discord.adapter }).getChannels()!;
+  const mastra = createMastra({});
+  const host = { getStorage: () => mastra.getStorage(), getLogger: () => mastra.getLogger() };
+
+  await channels.initialize(host as unknown as Mastra);
+
+  await vi.waitFor(() => expect(discord.platform.open).toBe(1));
+});
+
 describe('mastra.shutdown()', () => {
   it('stops receiving, lets the running reply post, then disconnects', async () => {
     const answer = Promise.withResolvers<void>();
@@ -205,6 +216,20 @@ describe('mastra.shutdown()', () => {
 
     expect(slack.platform.open).toBe(0);
     expect(discord.platform.logins).toBe(0);
+  });
+
+  it('stops receiving on every connection after a platform was added', async () => {
+    const discord = discordLike();
+    const agent = createAgent({ discord: discord.adapter });
+    const mastra = createMastra({ agents: { bot: agent } });
+    await vi.waitFor(() => expect(discord.platform.open).toBe(1));
+    await addPlatform(mastra, agent, { slack: slackLike().adapter });
+    // The old connection stays open next to the new one.
+    await vi.waitFor(() => expect(discord.platform.open).toBe(2));
+
+    await mastra.shutdown({ drainTimeout: 0 });
+
+    expect(discord.platform.open).toBe(0);
   });
 
   it('connects nothing for a platform added afterwards', async () => {

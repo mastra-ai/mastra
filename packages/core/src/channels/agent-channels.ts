@@ -276,7 +276,6 @@ export class AgentChannels {
   private chat: Chat | null = null;
   /** Stored initialization promise so webhook handlers can await readiness on serverless cold starts. */
   private initPromise: Promise<void> | null = null;
-  private readonly gatewayStop = new AbortController();
   private agent!: ChannelAgent;
   private dispatchAgent?: ChannelAgent;
   private logger?: IMastraLogger;
@@ -1379,7 +1378,8 @@ export class AgentChannels {
         if (typeof adapterAny.startGatewayListener === 'function') {
           void runGatewayLoop({
             startSession: adapterAny.startGatewayListener.bind(adapter) as StartGatewaySession,
-            signal: this.gatewayStop.signal,
+            // Hosts can pass their own `Mastra`-shaped object, which has no signal.
+            signal: mastra.__shutdownSignal ?? new AbortController().signal,
             log: (level, message, fields) => this.log(level, message, { platform: name, ...fields }),
           });
         }
@@ -1392,11 +1392,6 @@ export class AgentChannels {
       this.initPromise = null;
       throw error;
     }
-  }
-
-  /** Stop receiving gateway messages for good. Runs can still post their replies. @internal */
-  __stopGateways(): void {
-    this.gatewayStop.abort();
   }
 
   /** Close what the adapters keep open, such as a socket. @internal */

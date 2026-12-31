@@ -1173,7 +1173,7 @@ export class Mastra<
   };
   #durableRecoveryRechecks = new Map<string, ReturnType<typeof setTimeout>>();
   #durableRecoveryRechecksInFlight = new Set<Promise<unknown>>();
-  #shuttingDown = false;
+  readonly #shutdownController = new AbortController();
   /** The default-engine recovery pass in flight; see `#recoverStoppedRuns`. */
   #recoveryPass?: Promise<RecoveryPass>;
   /** Stops the recovery loop `startWorkers()` started; unset while none runs. */
@@ -5374,6 +5374,15 @@ export class Mastra<
     return this.#shuttingDown;
   }
 
+  get #shuttingDown(): boolean {
+    return this.#shutdownController.signal.aborted;
+  }
+
+  /** Aborts when `shutdown()` starts, for work that has to stop then, such as receiving chat messages. @internal */
+  get __shutdownSignal(): AbortSignal {
+    return this.#shutdownController.signal;
+  }
+
   /**
    * Re-drive every orphaned RUNNING durable-agent run across every registered
    * `DurableAgent`. Delegates to `DurableAgent.recoverActiveRuns()` on each
@@ -9236,15 +9245,12 @@ export class Mastra<
     // instance drains. One already under way may still be claiming its run, so
     // the drain below waits for it like a run: what it claims is then drained
     // or abandoned, not left claimed until the claim expires.
-    this.#shuttingDown = true;
+    // Channel gateways stop receiving messages too. The runs drained below can still post their replies.
+    this.#shutdownController.abort();
     this.#durableRecoveryRechecks.forEach(timer => clearTimeout(timer));
     this.#durableRecoveryRechecks.clear();
     // A pass in flight is drained below; stopWorkers() releases the recovery leader row after it.
     this.#stopWorkflowRecoveryLoop?.();
-
-    // Take no new gateway messages. The runs drained below can still post their replies.
-    const channels = Object.values(this.getChannels());
-    channels.forEach(agentChannels => agentChannels.__stopGateways());
 
     // The scorer hook lives on a process-global emitter. Release it before any
     // awaited teardown so even a later cleanup failure cannot retain this
@@ -9304,7 +9310,7 @@ export class Mastra<
 
     // No run has a reply left to post. Pubsub and storage must still be open: a chat message being handled uses both.
     await this.#awaitBounded(
-      Promise.all(channels.map(agentChannels => agentChannels.__disconnect())),
+      Promise.all(Object.values(this.getChannels()).map(agentChannels => agentChannels.__disconnect())),
       SHUTDOWN_CHANNEL_DISCONNECT_TIMEOUT_MS,
       'channel connections',
     );
