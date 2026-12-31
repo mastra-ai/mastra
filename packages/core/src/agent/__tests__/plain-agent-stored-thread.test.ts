@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { MockMemory } from '../../memory/mock';
-import type { InputProcessor } from '../../processors';
+import type { InputProcessor, OutputProcessor } from '../../processors';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
@@ -52,13 +52,28 @@ describe('replies of plain agents on several servers', () => {
   // next message wait 15 s.
   it('have given the thread back when their caller sees the end, and their claim when it stops at an approval', async () => {
     const chat = new Conversation();
-    const a = chat.server('A');
+    const breaks: OutputProcessor = {
+      id: 'breaks',
+      processOutputStep: ({ messages }) => {
+        if (JSON.stringify(messages).includes('reply to broken')) throw new Error('broken step');
+        return messages;
+      },
+    };
+    const a = chat.server('A', { outputProcessors: [breaks] });
+    const store = (await chat.storage.getStore('memory'))!;
+    const close = store.closeSignalRun.bind(store);
+    vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return close(args);
+    });
     const seen: unknown[] = [];
     chat.hold('stopped');
+    chat.hold('too slow');
 
-    for (const message of ['hello', 'stopped', 'pay']) {
+    for (const message of ['hello', 'stopped', 'broken', 'too slow', 'pay']) {
       const stop = new AbortController();
-      const reply = await a.stream(message, { memory, abortSignal: stop.signal });
+      const modelSettings = message === 'too slow' ? { timeout: { totalMs: 200 } } : {};
+      const reply = await a.stream(message, { memory, abortSignal: stop.signal, modelSettings });
       if (message === 'stopped') void chat.waitUntilAsked('A: stopped').then(() => stop.abort());
       const reader = reply.fullStream.getReader();
       let last = '';
@@ -70,6 +85,8 @@ describe('replies of plain agents on several servers', () => {
     expect(seen).toEqual([
       { last: 'finish', holdsThread: false, isClaimed: false },
       { last: 'finish', holdsThread: false, isClaimed: false },
+      { last: 'error', holdsThread: false, isClaimed: false },
+      { last: 'error', holdsThread: false, isClaimed: false },
       { last: 'tool-call-approval', holdsThread: true, isClaimed: false },
     ]);
   });

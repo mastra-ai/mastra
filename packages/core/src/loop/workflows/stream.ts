@@ -550,6 +550,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             reportTerminalTracingError(error);
           }
           await deleteRunSnapshots();
+          await rest.options?.releaseThread?.('ended');
           safeClose(controller);
           return;
         }
@@ -576,6 +577,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
 
           if (executionResult.status !== 'suspended') {
             await deleteRunSnapshots();
+            await rest.options?.releaseThread?.('ended');
           } else {
             keepRegisteredForResume = true;
             await rest.options?.releaseThread?.('parked');
