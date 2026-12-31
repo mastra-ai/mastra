@@ -191,28 +191,42 @@ export function createTestSuite(
     });
 
     // Tests are registered unconditionally - each test internally handles
-    // checking if the storage domain is available
+    // checking if the storage domain is available.
+    // The comments name the column of the storage compatibility table a suite stands for.
+
+    // "Durable agents & workflows", with the pending signals in `createMemoryTest`.
+    // Call separately: `createSignalAdmissionTest`, and `describeEventedStoreCases` from core.
     createWorkflowsTests({
       storage,
       peerStorage,
       workflowResultsNoopWhenRunMissing: capabilities.workflowResultsNoopWhenRunMissing,
     });
+    createWorkflowStepGuardTests({ storage, peerStorage });
+    createRunFencingTests({ storage });
+    createWorkflowDefinitionsTests({ storage });
+    createBackgroundTasksTests({ storage });
+
+    // "Schedules"
+    createSchedulesTests({ storage });
+
+    // "Memory", and "Observational Memory" through `createObservationalMemoryTest`.
+    // Call separately for the latter: `createObservationalMemoryConcurrencyTests`.
     createMemoryTest({ storage, peerStorage, capabilities });
-    createScoresTest({ storage, capabilities });
+
+    // "Traces": saving and listing them. Call separately: `createObservabilityVNextTests` for trace
+    // queries, which is also the suite of "Metrics & logs".
     createObservabilityTests({ storage, capabilities });
+
+    // No column
+    createScoresTest({ storage, capabilities });
     createAgentsTests({ storage });
     createDatasetsTests({ storage, capabilities });
     createExperimentsTests({ storage, capabilities });
-    createBackgroundTasksTests({ storage });
     createFavoritesTests({ storage });
     createSkillsTests({ storage, metadataFilter: capabilities.skillsMetadataFilter ?? true });
-    createSchedulesTests({ storage });
     createChannelsTests({ storage });
     createToolProviderConnectionsTests({ storage });
-    createWorkflowDefinitionsTests({ storage });
-    createRunFencingTests({ storage });
     createVaultTests({ storage });
-    createWorkflowStepGuardTests({ storage });
     createNotificationsTests({ storage, peerStorage });
   });
 }
