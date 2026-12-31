@@ -40,7 +40,6 @@ import {
 } from '../components/Comment';
 import { CompactNumber } from '../components/CompactNumber';
 import { ContextMenu } from '../components/ContextMenu';
-import { CopyButton } from '../components/CopyButton';
 import { CopyField } from '../components/CopyField';
 import { DataKeysAndValues } from '../components/DataKeysAndValues';
 import {
@@ -138,7 +137,6 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { Toaster, toast } from '../components/Toaster';
 import { TokenBudget } from '../components/TokenBudget';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/Tooltip';
-import { Truncate } from '../components/Truncate';
 import { Txt } from '../components/Txt';
 import { IconArrowRight } from '../icons/central/IconArrowRight';
 import { IconClock } from '../icons/central/IconClock';
@@ -734,12 +732,7 @@ function InstallCard() {
             }
           />
           <Steps.Step title="Copy your key">
-            <div className="flex items-center gap-2">
-              <Truncate variant="label" font="mono" charCount={18}>
-                sk_live_7f3a9c19e2b04d
-              </Truncate>
-              <CopyButton content="sk_live_7f3a9c19e2b04d" tooltip="Copy key" />
-            </div>
+            <CopyField value="sk_live_7f3a9c19e2b04d" label="API key" />
           </Steps.Step>
         </Steps>
       </CardContent>
