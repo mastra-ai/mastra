@@ -112,7 +112,10 @@ export function createWorkflowRunGuardTests({
 
       it('does not bring back a deleted run from a late write', async () => {
         const guards = { expectedLastTriggerEventId: null, requireStoredRun: true };
+        expect(await write({}, { requireStoredRun: true })).toBe(false);
+        expect(await load()).toBeNull();
         await write();
+        expect(await write({}, { requireStoredRun: true })).toBe(true);
         expect(await write({ status: 'suspended' }, guards)).toBe(true);
 
         await workflows.deleteWorkflowRunById({ ...run, storageVersion });
