@@ -117,7 +117,7 @@ function chatOnlyMastra() {
 
 function makeThread({ isDM = false } = {}) {
   return {
-    adapter: { name: 'slack' },
+    adapter: { name: 'slack', fetchMessage: vi.fn(), postEphemeral: vi.fn() },
     channelId: 'C-1',
     isDM,
     post: vi.fn().mockResolvedValue({ id: 'msg-1' }),
