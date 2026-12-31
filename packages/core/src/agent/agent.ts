@@ -393,6 +393,7 @@ import {
   getSuspendedToolInfo,
 } from './suspended-run-snapshot';
 import { CallMemory } from './thread-hold/call-memory';
+import { InMemoryThreadHold } from './thread-hold/in-memory-thread-hold';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
 import { StoredPlainRun } from './thread-hold/stored-plain-run';
 import type { PickedThreadHold, ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
@@ -2326,17 +2327,29 @@ export class Agent<
   /** @internal How this agent's runs hold `thread`. */
   __threadHold(options: ThreadHoldOptions): PickedThreadHold {
     // Asking the engine before registration would fix its choice too early.
-    if (!this.#mastra) return new LeaseThreadHold(options);
+    if (!this.#mastra || this.#runsElsewhere()) return this.__threadHoldWithoutStorage(options);
     return this.#engine().threadHold(options, () => this.__findThreadStore(options.memory));
   }
 
-  /** @internal The memory store that can hold this agent's threads. `undefined` when its runs take the lease. */
-  __findThreadStore(callMemory = new CallMemory(this, undefined)): AdmissionAnswer {
-    if (!this.#mastra) return undefined;
+  /** @internal For a thread that storage can't hold, or while it can't be asked. */
+  __threadHoldWithoutStorage(options: ThreadHoldOptions): ThreadHold {
+    return this.__takesThreadLease() ? new LeaseThreadHold(options) : new InMemoryThreadHold(options);
+  }
 
-    // Another package runs this agent, such as Inngest. Its runs take the lease, so everything on their threads does.
-    const runsElsewhere = this.#getThreadRuntimeAgent() !== this;
-    if (runsElsewhere) return undefined;
+  /** @internal Whether its runs take the legacy thread lease where storage can't hold a thread. */
+  __takesThreadLease(): boolean {
+    return this.__hasDurableExecution() || this.#runsElsewhere();
+  }
+
+  /** Whether another package runs this agent, such as Inngest. */
+  #runsElsewhere(): boolean {
+    return this.#getThreadRuntimeAgent() !== this;
+  }
+
+  /** @internal The memory store that can hold this agent's threads, if there is one. */
+  __findThreadStore(callMemory = new CallMemory(this, undefined)): AdmissionAnswer {
+    // The runs of another package take the lease, so everything on their threads does.
+    if (!this.#mastra || this.#runsElsewhere()) return undefined;
 
     return this.#threadStores.find({
       mastra: this.#mastra,
@@ -13082,7 +13095,9 @@ export class Agent<
       // thread refuses this resume instead of running beside it, and the run stays parked.
       // Without a lease, the run waited for its thread above.
       if (!storedRun) {
-        await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
+        if (this.__takesThreadLease()) {
+          await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
+        }
         await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
           this as Agent<any, any, any, any>,
           loopStreamOptions as unknown as AgentExecutionOptions<OUTPUT>,
@@ -13377,7 +13392,7 @@ export class Agent<
 
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
-      if (!storedRun) await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
+      if (this.__takesThreadLease()) await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
       const result = await this.#prepareAndStartPlainWorkflow({
         ...loopOptions,
         actor,

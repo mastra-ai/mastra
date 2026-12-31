@@ -1,8 +1,8 @@
 import type { AnnouncedRun, ThreadHold, ThreadHoldOptions } from './thread-hold';
 
 /**
- * Legacy: a run holds its thread with a lease in PubSub. Only for plain agents, calls without a `resourceId`, and
- * stores that can't hold threads. Build new features on `StoredThreadHold`.
+ * Legacy: a run holds its thread with a lease in PubSub. Only for Inngest agents, and for durable ones where
+ * storage can't hold the thread. Build new features on `StoredThreadHold`.
  */
 export class LeaseThreadHold implements ThreadHold {
   readonly usesLease = true;

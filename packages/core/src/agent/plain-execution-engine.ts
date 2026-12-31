@@ -221,7 +221,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     // A crashed durable run on the thread is recovered under the same setting as for a durable agent.
     const recoversCrashedHolders = this.mastra?.recoveryConfig?.durableAgents === 'auto';
     return pickStoredHold({ ...options, recoversCrashedHolders }, findStore, () =>
-      super.threadHold(options, findStore),
+      options.agent.__threadHoldWithoutStorage(options),
     );
   }
 

@@ -170,6 +170,13 @@ export async function agentUsesStorage(
   }
 }
 
+/** Whether the runs of the agent `agentId` take the legacy lease where storage can't hold a thread. */
+export function agentTakesLease(agentId: string | undefined, viewer: Agent<any, any, any, any>): boolean {
+  const isViewer = agentId === undefined || agentId === viewer.id;
+  const agent = isViewer ? viewer : findAgent(viewer, agentId);
+  return agent?.__takesThreadLease?.() ?? true;
+}
+
 function findAgent(viewer: Agent<any, any, any, any>, agentId: string): Agent<any, any, any, any> | undefined {
   try {
     return viewer.getMastraInstance?.()?.getAgentById(agentId);
