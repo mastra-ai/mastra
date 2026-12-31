@@ -138,6 +138,9 @@ jobs:
           git commit -m "chore(docs): refresh Gateway API snapshot"
           git -c core.hooksPath=/dev/null -c credential.helper= \
             -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
+            fetch --no-tags --depth=1 origin refs/heads/main
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
             push --force origin "HEAD:refs/heads/${BRANCH}"
 
           BODY="Refreshes \`docs/scripts/gateway-api/openapi.snapshot.json\` from the live Gateway OpenAPI document.
