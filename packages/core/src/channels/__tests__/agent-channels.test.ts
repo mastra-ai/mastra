@@ -662,7 +662,8 @@ describe('AgentChannels', () => {
       expect(await render).toMatchObject({ platform: 'slack' });
     });
 
-    it('delays runs by at most 10 seconds in total when a platform never finishes starting', async () => {
+    /** An agent whose platform starts with `connect`, and a way to time a run on a thread linked to it. */
+    async function agentStartingWith(connect: () => Promise<void>) {
       const { MockLanguageModelV2, convertArrayToReadableStream } = await import('@internal/ai-sdk-v5/test');
       const { Mastra } = await import('../../mastra');
       const { InMemoryStore } = await import('../../storage/mock');
@@ -679,10 +680,10 @@ describe('AgentChannels', () => {
         },
       });
       const adapter = createMockAdapter('slack');
-      adapter.initialize = () => new Promise(() => {});
+      adapter.initialize = connect;
       const agent = new Agent({
-        id: 'stuck-start',
-        name: 'Stuck start',
+        id: 'bot',
+        name: 'bot',
         instructions: 'Answer briefly.',
         memory: new MockMemory({ storage }),
         model: new MockLanguageModelV2({
@@ -705,7 +706,11 @@ describe('AgentChannels', () => {
         expect(await output.text).toBe('Done');
         return Date.now() - startedAt;
       };
+      return { adapter, mastra, run };
+    }
 
+    it('delays runs by at most 10 seconds in total when a platform never finishes starting', async () => {
+      const { mastra, run } = await agentStartingWith(() => new Promise(() => {}));
       try {
         expect(await run()).toBeLessThan(15_000);
         expect(await run()).toBeLessThan(5_000);
@@ -713,6 +718,24 @@ describe('AgentChannels', () => {
         await mastra.shutdown({ drainTimeout: 0 });
       }
     }, 60_000);
+
+    it('goes on without the channel as soon as a platform fails to start', async () => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      const { adapter, mastra, run } = await agentStartingWith(async () => {
+        // Long enough for the run to be waiting when it fails.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        throw new Error('invalid token');
+      });
+      try {
+        expect(await run()).toBeLessThan(5_000);
+        expect(adapter.postMessage).not.toHaveBeenCalled();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+        await mastra.shutdown({ drainTimeout: 0 });
+      }
+    }, 30_000);
   });
 
   describe('repeated initialization', () => {
