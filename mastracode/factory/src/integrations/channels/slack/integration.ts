@@ -28,12 +28,13 @@ import { factoryWorkItemUrl } from '../../../links.js';
 import type { WorkItemsStorage } from '../../../storage/domains/work-items/base.js';
 import { createAlertThreads } from '../../alerts/mention.js';
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
-import { createSlackConnectRoutes } from '../account-linking.js';
+import { createAccountLinkingRoutes } from '../account-linking.js';
 import { channelAgentTools, createPullRequestAnnouncer, FACTORY_REPLY_OPTIONS } from '../agent-tools.js';
 import { ignoredMessageCheck } from '../handlers.js';
 import { configuredSourceControls } from '../sessions.js';
 import { AlertConfinement } from './alert-confinement.js';
 import { createSlackChatTools } from './chat-tools.js';
+import { slackSignIn } from './sign-in.js';
 import { createSlackChannelsConfig, replayTurnedAwayMention } from './slack.js';
 import { DEFAULT_SLACK_TOOL_SETTINGS, slackToolSettingsSchema } from './tool-settings.js';
 import type { SlackToolSettings } from './tool-settings.js';
@@ -236,13 +237,14 @@ export class SlackIntegration implements FactoryIntegration {
 
   routes(ctx: IntegrationContext): ApiRoute[] {
     const { clientId, clientSecret, oidcRedirectBaseUrl, uiOrigin } = this.#config;
-    return createSlackConnectRoutes({
+    return createAccountLinkingRoutes({
+      platformId: this.id,
       auth: ctx.auth,
       accountLinks: ctx.storage.channelIdentity,
       tenantStateSigner: ctx.stateSigner,
-      oidc:
+      signIn:
         clientId && clientSecret && oidcRedirectBaseUrl
-          ? { clientId, clientSecret, redirectBaseUrl: oidcRedirectBaseUrl, uiOrigin }
+          ? { ...slackSignIn({ clientId, clientSecret }), redirectBaseUrl: oidcRedirectBaseUrl, uiOrigin }
           : undefined,
       projects: ctx.storage.projects,
       onAccountLinked: async (key, replay) => {

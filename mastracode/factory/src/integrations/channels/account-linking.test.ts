@@ -2,7 +2,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createStateSigner } from '../../state-signing.js';
 
-import { createSlackConnectRoutes } from './account-linking.js';
+import { createAccountLinkingRoutes } from './account-linking.js';
+import { slackSignIn } from './slack/sign-in.js';
+
+type SlackRouteDeps = Omit<Parameters<typeof createAccountLinkingRoutes>[0], 'platformId' | 'signIn'> & {
+  oidc?: Parameters<typeof slackSignIn>[0] & { redirectBaseUrl: string; uiOrigin?: string };
+};
+
+function createSlackConnectRoutes({ oidc, ...deps }: SlackRouteDeps) {
+  return createAccountLinkingRoutes({
+    ...deps,
+    platformId: 'slack',
+    signIn: oidc && { ...slackSignIn(oidc), redirectBaseUrl: oidc.redirectBaseUrl, uiOrigin: oidc.uiOrigin },
+  });
+}
 
 function fakeAuth(tenant: { orgId?: string; userId: string } | undefined) {
   return {
