@@ -5,6 +5,7 @@ import { omDebug } from '../debug';
 import { isOmModelExecutionError } from '../error';
 import { filterObservedMessages, getObservableMessages } from '../message-utils';
 import { getLastActivityFromMessages, getLatestStepParts } from '../observational-memory';
+import { hasOMStateDelivery } from '../state-processor';
 import { resolveRetentionFloor } from '../thresholds';
 import { timePhase } from '../tracing';
 
@@ -495,7 +496,7 @@ export class ObservationStep {
       resourceId,
       record: this.turn.record,
       unobservedContextBlocks: otherThreadsContext,
-      omitExtractedValues: om.stateSignals,
+      omitExtractedValues: om.stateSignals && hasOMStateDelivery(messageList, om),
       thread,
     });
     // Timed also when it throws, like the other phases.

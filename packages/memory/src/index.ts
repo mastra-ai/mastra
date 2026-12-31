@@ -5975,12 +5975,24 @@ Notes:
     if (!engine?.stateSignals) return;
 
     const stateDelivery = await import('./processors/observational-memory/state-processor');
-    if (hasConfiguredProcessorId(configuredProcessors, stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) return;
+    const configured = hasConfiguredProcessorId(
+      configuredProcessors,
+      stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID,
+    );
+    // A matching ID alone does not prove a workflow or another engine delivers this run's state.
+    if (
+      configured &&
+      !configuredProcessors.some(
+        p => p instanceof stateDelivery.ObservationalMemoryStateProcessor && p.engine === engine,
+      )
+    )
+      return;
 
     if (om) {
       // Memory's OM processor runs before its state processor, so record the delivery ahead of it.
       processors.splice(processors.indexOf(om), 0, new stateDelivery.ObservationalMemoryStatePairing(engine));
     }
+    if (configured) return;
     // Memory's processors run before the user's, so this also runs ahead of a configured OM processor.
     processors.push(new stateDelivery.ObservationalMemoryStateProcessor(engine));
   }

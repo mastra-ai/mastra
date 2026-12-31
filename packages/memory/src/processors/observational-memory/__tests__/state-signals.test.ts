@@ -95,11 +95,12 @@ async function setup({
       : configureOM
         ? (await memory.getInputProcessors()).find(p => p.id === 'observational-memory')!
         : undefined;
+  const model = createCapturingModel(prompts);
   const agent = new Agent({
     id: 'state-agent',
     name: 'state-agent',
     instructions: 'Static instructions',
-    model: createCapturingModel(prompts) as any,
+    model: model as any,
     memory,
     ...(omProcessor ? { inputProcessors: [omProcessor], outputProcessors: [omProcessor as any] } : {}),
   });
@@ -108,14 +109,17 @@ async function setup({
     text = 'hello',
     { readOnly = false, thread = threadId }: { readOnly?: boolean; thread?: string } = {},
   ) {
+    const before = prompts.length;
     const stream = await agent.stream(text, {
       memory: { thread, resource: resourceId, ...(readOnly ? { options: { readOnly: true } } : {}) },
     });
     await stream.consumeStream();
+    if (stream.error) throw stream.error;
+    expect(prompts.length).toBeGreaterThan(before);
     return prompts.at(-1)!;
   }
 
-  return { run, setHints, memory };
+  return { run, setHints, memory, model };
 }
 
 function text(message: PromptMessage) {
@@ -129,6 +133,50 @@ const system = (prompt: PromptMessage[]) => prompt.filter(m => m.role === 'syste
 const conversation = (prompt: PromptMessage[]) => prompt.filter(m => m.role !== 'system').map(text);
 
 describe('observationalMemory.stateSignals', () => {
+  it('pairs Memory’s OM processor with a user-configured state processor exactly once', async () => {
+    const { memory } = await setup({ stateSignals: true });
+    const state = new ObservationalMemoryStateProcessor((await memory.omEngine)!);
+    const processors = await memory.getInputProcessors([state]);
+    expect(processors.some(p => p.id === state.id)).toBe(false);
+    const prompts: PromptMessage[][] = [];
+    const agent = new Agent({
+      id: 'paired',
+      name: 'paired',
+      instructions: 'Answer',
+      memory,
+      model: createCapturingModel(prompts),
+      inputProcessors: [state],
+    });
+    const stream = await agent.stream('hello', { memory: { thread: threadId, resource: resourceId } });
+    await stream.consumeStream();
+    if (stream.error) throw stream.error;
+    expect(system(prompts[0]!).join('')).not.toContain('Ship the report');
+    expect(
+      conversation(prompts[0]!)
+        .join('')
+        .match(/Ship the report/g),
+    ).toHaveLength(1);
+  });
+
+  it.each([false, true])('keeps hints in standalone turns without delivery (provider: %s)', async provider => {
+    const { memory } = await setup({ stateSignals: true });
+    const engine = (await memory.omEngine)!;
+    const turn = engine.beginTurn({ threadId, resourceId, messageList: new MessageList({ threadId, resourceId }) });
+    await turn.start(provider ? memory : undefined);
+    const context = await turn.step(0).prepare();
+    expect(JSON.stringify(context.systemMessage)).toContain('Ship the report');
+    expect(JSON.stringify(context.systemMessage)).toContain('Ask about the deadline');
+  });
+
+  it('rejects a failed stream instead of returning the previous prompt', async () => {
+    const { run, model } = await setup({ stateSignals: true });
+    await run();
+    model.doStream = async () => {
+      throw new Error('failed second request');
+    };
+    await expect(run('again')).rejects.toThrow('failed second request');
+  });
+
   it('keeps the extracted sections in the system prompt by default', async () => {
     const { run } = await setup({});
     const prompt = await run();
