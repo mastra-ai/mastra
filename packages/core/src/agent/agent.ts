@@ -387,6 +387,7 @@ import type { SubAgent, SubAgentToolCall, SubAgentToolResult } from './subagent'
 import {
   getSnapshotAgentId,
   getSnapshotAgentVersionId,
+  getSnapshotConsumedSignalIds,
   getSnapshotReturnScorerData,
   getSnapshotScopes,
   getSuspendedToolCalls,
@@ -11331,7 +11332,10 @@ export class Agent<
 
     const parkedRun = await this.#createStoredRun(hold, fence, {});
     return parkedRun.closeParked(async () => {
-      if (await engine.isRunParked(runId)) await whileParked();
+      const snapshot = await this.#loadParkedRunSnapshot(runId);
+      if (snapshot?.status !== 'suspended') return;
+      parkedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
+      await whileParked();
     });
   }
 
@@ -13049,6 +13053,7 @@ export class Agent<
       },
       {
         method,
+        snapshot: resumeSnapshot,
         toolCallId,
         abortSignal: mergedStreamOptions.abortSignal,
         memoryConfig: mergedStreamOptions.memory?.options,
@@ -13347,6 +13352,7 @@ export class Agent<
       },
       {
         method: 'resumeGenerate',
+        snapshot: resumeSnapshot,
         toolCallId: options?.toolCallId,
         abortSignal: mergedOptions.abortSignal,
         memoryConfig: mergedOptions.memory?.options,
@@ -15882,9 +15888,15 @@ export class Agent<
    */
   async #enterParkedRun(
     { runId, ...thread }: PlainRunThread,
-    resume: { method: string; toolCallId?: string; abortSignal?: AbortSignal; memoryConfig?: MemoryConfigInternal },
+    resume: {
+      method: string;
+      snapshot: WorkflowRunState;
+      toolCallId?: string;
+      abortSignal?: AbortSignal;
+      memoryConfig?: MemoryConfigInternal;
+    },
   ): Promise<StoredPlainRun | undefined> {
-    const { method, toolCallId, abortSignal, memoryConfig } = resume;
+    const { method, snapshot, toolCallId, abortSignal, memoryConfig } = resume;
     const memory = await this.getMemory({ requestContext: thread.requestContext });
     const hold = await this.#findStoredHold({ ...thread, memory });
     if (!hold) return undefined;
@@ -15896,6 +15908,7 @@ export class Agent<
       toolCallId,
     });
     const storedRun = await this.#createStoredRun(hold, fence, { abortSignal });
+    storedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
     if (withMemoryReadOnlyDefault(memoryConfig, memory)?.readOnly) return storedRun;
 
     try {

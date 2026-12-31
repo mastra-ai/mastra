@@ -2,6 +2,7 @@ import { AGENTIC_LOOP_WORKFLOW_ID } from '../../../loop/loop-builder';
 import type { WorkflowsStorage } from '../../../storage';
 import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../../workflows/constants';
 import type { WorkflowRunState } from '../../../workflows/types';
+import { getSnapshotConsumedSignalIds } from '../../suspended-run-snapshot';
 import { DurableStepIds } from '../constants';
 import { readConsumedSignalIds, savedWorkflowState } from '../stored-signal-drain';
 import type { DurableAgenticWorkflowInput } from '../types';
@@ -56,6 +57,12 @@ function stoppedStatus(snapshot: WorkflowRunState): Exclude<ThreadHolder['status
 
 export function loadLoopSnapshot(workflowsStore: WorkflowsStorage, runId: string): Promise<WorkflowRunState | null> {
   return workflowsStore.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+}
+
+/** What a parked plain run had read. A run of a plain agent saves nothing else. */
+export async function loadPlainConsumedSignalIds(workflowsStore: WorkflowsStorage, runId: string): Promise<string[]> {
+  const snapshot = await workflowsStore.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+  return getSnapshotConsumedSignalIds(snapshot);
 }
 
 export function savedRunInput(snapshot: WorkflowRunState | null): DurableAgenticWorkflowInput | undefined {

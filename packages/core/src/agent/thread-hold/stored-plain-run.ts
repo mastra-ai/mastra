@@ -78,6 +78,10 @@ export class StoredPlainRun {
     }
   }
 
+  get consumedSignalIds(): string[] {
+    return this.#consumedIds;
+  }
+
   /** The run already has these messages, so reading the stored ones must not return them. */
   addInput(messageIds: string[]): void {
     this.#consumedIds.push(...messageIds);

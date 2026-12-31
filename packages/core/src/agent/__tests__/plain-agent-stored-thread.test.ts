@@ -569,6 +569,88 @@ describe('a plain reply that waits for an approval', () => {
   }, 30_000);
 });
 
+describe('a message that a plain reply read before it stopped at an approval', () => {
+  const transient = { type: 'user', contents: 'secret hint', transient: true } as const;
+
+  // The message was saved under another id, so only the reply itself can tell that it read it.
+  it('is not answered again after the approval when a processor replaced its id, and the tool runs once', async () => {
+    const chat = new Conversation();
+    const redacts: InputProcessor = {
+      id: 'redacts',
+      processInput: async ({ messages }) =>
+        messages.map(message =>
+          JSON.stringify(message).includes('4111')
+            ? { ...message, id: crypto.randomUUID(), content: { format: 2, parts: [{ type: 'text', text: 'pay' }] } }
+            : message,
+        ) as never,
+    };
+    const paid = vi.fn(async () => ({ paid: true }));
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      requireApproval: true,
+      execute: paid,
+    });
+    const agent = chat.server('A', { inputProcessors: [redacts], tools: { pay } });
+    const finish = chat.hold('first');
+    const first = readAll(await agent.stream('first', { memory }));
+    await chat.waitUntilAsked('A: first');
+    await agent.queueMessage('pay 4111', target).accepted;
+    finish();
+    await first;
+    await chat.waitUntilAsked('A: pay');
+    const runId = (await chat.holder())!;
+    await expect.poll(() => agent.getActiveThreadRunId(target) === runId && chat.isClaimed(runId), SOON).toBe(false);
+
+    expect(await readAll(await agent.approveToolCall({ runId, toolCallId: 'call-pay', memory }))).toBe('reply to pay');
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(chat.calls).toEqual(['A: first', 'A: pay', 'A: pay']);
+    expect(paid).toHaveBeenCalledTimes(1);
+    expect(await chat.holder()).toBeNull();
+  }, 30_000);
+
+  it.each(['is approved', 'is stopped', 'is stopped after a restart', 'loses its thread to the next reply'] as const)(
+    'is not given to anyone else when it was transient and the reply %s',
+    async outcome => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const finish = chat.hold('first');
+      const twoSteps = createTool({
+        id: 'pay',
+        description: 'pay',
+        inputSchema: z.object({}),
+        execute: async () => ({}),
+      });
+      void twoSteps;
+      const reply = await a.stream('first', { memory });
+      const reading = readAll(reply);
+      await chat.waitUntilAsked('A: first');
+      await a.sendSignal(transient, target).accepted;
+      await a.sendMessage('pay', target).accepted;
+      finish();
+      await reading;
+      expect(chat.prompts.at(-1)).toContain('secret hint');
+      const parked = { runId: reply.runId, toolCallId: 'call-pay', memory };
+      const callsBefore = chat.calls.length;
+      if (outcome === 'is stopped after a restart') await instances[0]!.shutdown();
+
+      if (outcome === 'is approved') await readAll(await a.approveToolCall(parked));
+      if (outcome === 'is stopped') await a.__abortThreadStreamAcrossProcesses(target);
+      if (outcome === 'is stopped after a restart') await b.__abortThreadStreamAcrossProcesses(target);
+      if (outcome.startsWith('loses')) await readAll(await a.stream('next', { memory }));
+
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const calls = { 'is approved': 1, 'loses its thread to the next reply': 1 }[outcome as string] ?? 0;
+      expect(chat.calls.length - callsBefore).toBe(calls);
+      if (outcome.startsWith('loses')) expect(chat.prompts.at(-1)).not.toContain('secret hint');
+      expect(await (await chat.storage.getStore('memory'))!.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
+});
+
 describe('a queued message on the thread of a plain agent', () => {
   it('that an input processor blocks is tried once', async () => {
     const chat = new Conversation();

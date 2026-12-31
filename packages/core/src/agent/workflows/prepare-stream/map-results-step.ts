@@ -726,7 +726,10 @@ export function createMapResultsStep<OUTPUT = undefined>({
           agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, () =>
             storedRun ? storedRun.whileSavingReply(save) : save(),
           ),
-        ...(storedRun && { releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome) }),
+        ...(storedRun && {
+          releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome),
+          consumedSignalIds: () => storedRun.consumedSignalIds,
+        }),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

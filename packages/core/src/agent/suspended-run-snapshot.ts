@@ -175,6 +175,19 @@ export function getSnapshotScopes(
   return undefined;
 }
 
+/** The stored messages a parked plain run had read. */
+export function getSnapshotConsumedSignalIds(snapshot: WorkflowRunState | null | undefined): string[] {
+  const steps = Object.values((snapshot?.context ?? {}) as Record<string, any>);
+  const payloads = steps
+    .filter(step => step?.status === 'suspended' && step.suspendPayload)
+    .flatMap(({ suspendPayload }) => [
+      suspendPayload,
+      // Several tool calls can be parked, each since another moment.
+      ...getSuspendedForeachIterations(suspendPayload).map(iteration => iteration.suspendPayload),
+    ]);
+  return [...new Set(payloads.flatMap(payload => payload.__consumedSignalIds ?? []))];
+}
+
 /** The run-level `returnScorerData` a suspended run started with, persisted beside its stream state. */
 export function getSnapshotReturnScorerData(
   existingSnapshot: WorkflowRunState | null | undefined,

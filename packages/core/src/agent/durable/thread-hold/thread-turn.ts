@@ -13,7 +13,13 @@ import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEA
 import type { ExecutionFence } from '../execution-fence';
 import { untilAborted } from '../run-registry';
 import { RepeatedWakeSignal } from './repeated-wake-signal';
-import { loadConsumedSignalIds, loadLoopSnapshot, loadStoppedStatus, loadThreadHolder } from './saved-run';
+import {
+  loadConsumedSignalIds,
+  loadLoopSnapshot,
+  loadPlainConsumedSignalIds,
+  loadStoppedStatus,
+  loadThreadHolder,
+} from './saved-run';
 import type { ThreadHolder } from './saved-run';
 import type { SignalRunAdmissionStore, StoredStartInput } from './thread-store-lookup';
 
@@ -237,7 +243,9 @@ export class ThreadTurn {
       const statusNow = await loadStoppedStatus(workflowsStore, runId, snapshot);
       if (statusNow !== status) return false;
 
-      const consumedIds = snapshot ? await loadConsumedSignalIds(workflowsStore, snapshot) : [];
+      const consumedIds = await (snapshot
+        ? loadConsumedSignalIds(workflowsStore, snapshot)
+        : loadPlainConsumedSignalIds(workflowsStore, runId));
       const reason = status === 'crashed' ? 'stopped-unrecovered' : status;
       // Or meanwhile. The holder is untouched until the write below.
       abortSignal?.throwIfAborted();

@@ -239,6 +239,8 @@ export type LoopConfig<OUTPUT = undefined> = {
    * serverless platform stops the process right after.
    */
   releaseThread?: (outcome: 'ended' | 'parked') => Promise<void>;
+  /** @internal The stored messages the run has read, kept with its state while it is parked. */
+  consumedSignalIds?: () => string[];
 };
 
 /**
