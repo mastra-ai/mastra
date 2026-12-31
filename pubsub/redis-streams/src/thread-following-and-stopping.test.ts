@@ -5,7 +5,7 @@
  * `test-fixtures/thread-admission.servers.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { MEMORY, startDeployment, TWO_ENGINES, until } from '../test-fixtures/thread-admission.servers';
+import { MEMORY, startDeployment, TWO_ENGINES, until, WITH_PLAIN } from '../test-fixtures/thread-admission.servers';
 import type { Server } from '../test-fixtures/thread-admission.servers';
 
 const textOf = (server: Server, runId: string) =>
@@ -14,7 +14,7 @@ const textOf = (server: Server, runId: string) =>
     .filter(event => event.runId === runId && event.part === 'text-delta')
     .map(event => event.text);
 
-describe.concurrent.each(TWO_ENGINES)('%s: a server that never saw the running turn', engine => {
+describe.concurrent.each(WITH_PLAIN)('%s: a server that never saw the running turn', engine => {
   // A replica that never ran or watched the thread is shown the turn, sends it a message and stops it through the
   // abort route, which refuses another resource's thread. Memory given as a function of the request (one database per
   // tenant) is resolved there with that request's own context.
@@ -89,8 +89,8 @@ describe.concurrent.each(TWO_ENGINES)('%s: a server that never saw the running t
   }, 180_000);
 });
 
-// R14, R17: how a run holds its thread depends on the run, not on the agent the client subscribed through. A call
-// without a resource and a plain agent's run take the thread lease.
+// R14, R17: how a run holds its thread depends on the run, not on the agent the client subscribed through. A durable
+// agent's call without a resource takes the thread lease.
 describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine => {
   it.for([
     ['a call without a resource', { noResource: true }, { noResource: true }],
@@ -100,7 +100,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
     'reads the parts of %s as they come, and is shown it as the running turn',
     async ([, turn, client], ctx) => {
       const d = await startDeployment(ctx, engine);
-      d.takesThreadLease = true;
+      d.takesThreadLease = 'noResource' in turn;
       const [owner, watcher] = await Promise.all([d.server('owner'), d.server('watcher', { NO_WORKERS: '1' })]);
       await watcher.ask({ cmd: 'subscribe', ...client }, 'sub');
       const { runId } = await owner.ask({ cmd: 'stream', text: 'live: tell me', ...turn }, 'started');
@@ -121,8 +121,6 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
       );
       expect(textOf(watcher, runId)).toEqual(['one', ' two']);
       expect(await watcher.ask({ cmd: 'history', ...client }, 'history')).toMatchObject({ activeRunId: null });
-      // A durable agent's turn on a resource's thread takes no lease, whoever watches it.
-      if (!('agent' in turn) && !('noResource' in turn)) expect(owner.all('thread-lease')).toEqual([]);
     },
     180_000,
   );
@@ -233,6 +231,49 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
     expect(await d.closed('B')).toMatchObject({ aborted: true });
     expect((await done).reply).toBe('');
   }, 180_000);
+});
+
+describe.concurrent('plain: a stop asked on another server', () => {
+  it('stops the running reply and not the turn waiting behind it', async ctx => {
+    const d = await startDeployment(ctx, 'plain');
+    const [owner, waiter, cold] = await d.servers('owner', 'waiter', 'cold');
+    d.hold('first');
+    const running = owner.next('done');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    const waited = waiter.next('done');
+    waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+    expect(await d.waitedOrWent('second')).toBe('waited');
+
+    expect(await cold.ask({ cmd: 'abort', ...d.thread }, 'abort')).toMatchObject({ aborted: true });
+
+    expect(await d.closed('first')).toMatchObject({ aborted: true });
+    expect((await running).reply).toBe('');
+    expect((await waited).error).toBeUndefined();
+    expect(d.events('model-close', 'second').map(call => call.aborted)).toEqual([false]);
+  }, 180_000);
+
+  // After a deploy, nobody holds the parked reply any more.
+  it.for(['is still there', 'shut down', 'died'])(
+    'cancels a reply that waits for an approval when its server %s, and what waited behind it runs',
+    async (fate, ctx) => {
+      const d = await startDeployment(ctx, 'plain');
+      const [owner, other] = await d.servers('owner', 'other');
+      const { runId } = await owner.ask({ cmd: 'park', text: 'pay: the invoice' }, 'parked');
+      expect((await owner.ask({ cmd: 'queue', text: 'queued: and then?' }, 'queued')).error).toBeUndefined();
+      if (fate === 'shut down') await owner.shutDown();
+      if (fate === 'died') await owner.kill();
+
+      expect(await other.ask({ cmd: 'abort', ...d.thread }, 'abort')).toMatchObject({ aborted: true });
+
+      await until(async () => (await d.storedCount('queued answered')) > 0, 'the queued reply');
+      expect((await other.ask({ cmd: 'approve', runId }, 'approved')).error).toBeDefined();
+      expect(d.events('pay-executed')).toEqual([]);
+      expect(d.events('model-open', 'Q')).toHaveLength(1);
+      await until(async () => (await d.threadRun()) === null, 'the thread to be free');
+    },
+    180_000,
+  );
 });
 
 // A `readOnly` turn writes nothing to the thread, so it neither holds it nor waits for it.

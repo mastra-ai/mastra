@@ -23,10 +23,12 @@ const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/thread-admission.entry.ts');
 const POSTGRES = process.env.POSTGRES_CONNECTION_STRING ?? 'postgres://postgres:postgres@localhost:5436/postgres';
 
 /** `default-auto` recovers a dead server's turn; use it only where recovery can change the outcome. */
-export type Engine = 'default-off' | 'default-auto' | 'evented';
+export type Engine = 'default-off' | 'default-auto' | 'evented' | 'plain';
 export const ENGINES: Engine[] = ['default-off', 'default-auto', 'evented'];
 /** One default engine and evented, for cases where recovery plays no part. */
 export const TWO_ENGINES: Engine[] = ['default-off', 'evented'];
+/** Also agents that aren't durable, for cases that reach code of their own: start, park, resume, stop and shutdown. */
+export const WITH_PLAIN: Engine[] = [...TWO_ENGINES, 'plain'];
 
 /** What the agents' `memory` is, as the environment of every server of a deployment. */
 export const MEMORY: Record<string, Record<string, string>> = {
