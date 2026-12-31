@@ -229,17 +229,17 @@ export function fitApprovalButtons(message: PostableMessage, platform: string): 
 function fitDiscordButton<Button extends { id: string; value?: string }>(button: Button): Button {
   const posted = postedApprovalTool(button.value);
   // Only what `formatToolApproval` wrote: a user's own button can carry anything else.
-  const isOurs = /^tool_(approve|deny):/.test(button.id) && !!posted && JSON.stringify(posted) === button.value;
-  if (!isOurs) return button;
-
-  const excess = (value: PostedApprovalTool) =>
-    `${button.id}\n${JSON.stringify(value)}`.length - DISCORD_BUTTON_MAX_LENGTH;
-  if (excess(posted) <= 0) return button;
+  if (!posted || JSON.stringify(posted) !== button.value) return button;
+  const room = DISCORD_BUTTON_MAX_LENGTH - `${button.id}\n`.length;
+  if (button.value.length <= room) return button;
 
   const short = { ...posted, argsSummary: undefined };
-  if (excess(short) > 0) short.toolName = short.toolName.slice(0, -excess(short));
-  // A click tells by `agent-` that the sub-agent may have moved on. A card without it could approve the wrong call.
-  if (short.toolName.length < 'agent-'.length && posted.toolName !== short.toolName) return button;
+  const excess = JSON.stringify(short).length - room;
+  if (excess > 0) {
+    // A click tells by `agent-` that the sub-agent may have moved on. A card without it could approve the wrong call.
+    if (short.toolName.length - excess < 'agent-'.length) return button;
+    short.toolName = short.toolName.slice(0, -excess);
+  }
   return { ...button, value: JSON.stringify(short) };
 }
 

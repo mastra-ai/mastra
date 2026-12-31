@@ -205,12 +205,9 @@ const isPostedCall = (
   return !waiting.toolName || stripToolPrefix(waiting.toolName) === posted.toolName;
 };
 
-/**
- * Whether a click has to read the thread's history: the sub-agent may have asked for another approval
- * since this card (it's from one, or asks to run one), or the button had no room for the arguments.
- */
-const readsHistory = (posted: PostedApprovalTool | undefined): boolean =>
-  !!posted && (!!posted.call || posted.toolName.startsWith('agent-') || posted.argsSummary === undefined);
+/** Whether the sub-agent may have asked for another approval since this card: it's from one, or asks to run one. */
+const mayBeSuperseded = (posted: PostedApprovalTool | undefined): boolean =>
+  !!posted && (!!posted.call || posted.toolName.startsWith('agent-'));
 
 /** What the Memory fallback found for an approval click. */
 type ApprovalLookupResult =
@@ -1062,7 +1059,7 @@ export class AgentChannels {
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
               const needsHistory =
                 (requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId);
-              if (readsHistory(posted) || stashIsOtherCall || needsHistory) {
+              if (mayBeSuperseded(posted) || stashIsOtherCall || needsHistory) {
                 const { result: lookup } = await this.lookupPersistedApproval({
                   mastra,
                   card,
@@ -1138,6 +1135,17 @@ export class AgentChannels {
               }
               this.approvalsInFlight.add(cardKey);
               inFlightKey = cardKey;
+
+              // The button had no room for the args. Only the answered card shows them, so a failed read doesn't
+              // stop the click. A sub-agent's card has read the history above.
+              if (!toolArgs && posted && posted.argsSummary === undefined && !mayBeSuperseded(posted)) {
+                try {
+                  const read = await this.readPersistedApproval({ mastra, platform, ...card });
+                  if (read.status === 'pending') ({ toolName, args: toolArgs } = read);
+                } catch (error) {
+                  this.log('warn', 'Failed to read the args for an answered card', { ...actionEventContext, error });
+                }
+              }
 
               // Build the card header with tool name and args
               const displayName = stripToolPrefix(toolName ?? posted?.toolName ?? 'tool');
@@ -3103,7 +3111,7 @@ export class AgentChannels {
       const result = await promise;
       // A sub-agent may move on to its next approval, so one found waiting, or not found, is read again.
       // One that looks answered may still go to core, and a failed attempt there can be retried.
-      const superseding = readsHistory(args.posted);
+      const superseding = mayBeSuperseded(args.posted);
       if (!superseding || result.status === 'superseded') {
         const short = superseding || result.status === 'missing';
         this.setApprovalLookup(key, {

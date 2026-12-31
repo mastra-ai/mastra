@@ -419,6 +419,43 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toMatchObject([{ kind: 'approve', toolCallId: 'delegation' }]);
   });
 
+  describe('a card whose button had no room for the arguments', () => {
+    const shortened = JSON.stringify({ toolName: 'refund' });
+    const stored = () => [user('ask', 0, 'alice'), pendingToolCall('approval-metadata', 1, 'call-1', 'run-1')];
+
+    it.each([
+      ['takes a click on a plain tool', shortened, 1],
+      // Without the history, nothing says whether the sub-agent has moved on to another call.
+      ["refuses a click on a sub-agent's tool", subAgentCard('first'), 0],
+    ])('%s when the history cannot be read', async (_case, value, decisions) => {
+      const { replacement, memory, click } = await setup(stored(), 'anyone');
+      vi.spyOn(memory, 'listMessages').mockRejectedValue(new Error('storage is down'));
+      await click('tool_approve:call-1', 'alice', value);
+      expect(replacement.decisions).toHaveLength(decisions);
+    });
+
+    it('reads the history once for repeated clicks from someone who may not answer', async () => {
+      const { replacement, memory, click } = await setup(stored(), 'requester');
+      const listMessages = vi.spyOn(memory, 'listMessages');
+      await click('tool_approve:call-1', 'mallory', shortened);
+      const reads = listMessages.mock.calls.length;
+      expect(reads).toBeGreaterThan(0);
+      for (let i = 0; i < 4; i++) await click('tool_approve:call-1', 'mallory', shortened);
+      expect(listMessages).toHaveBeenCalledTimes(reads);
+      expect(replacement.decisions).toEqual([]);
+    });
+
+    it('can be answered again after a failed attempt, even when the history looks answered', async () => {
+      const answered = [user('ask', 0, 'alice'), answeredToolCall('approval-metadata', 1, 'call-1')];
+      const { replacement, click } = await setup(answered, 'anyone');
+      replacement.failNextApproval = true;
+      await click('tool_approve:call-1', 'alice', shortened);
+      expect(replacement.decisions).toEqual([]);
+      await click('tool_approve:call-1', 'alice', shortened);
+      expect(replacement.decisions).toHaveLength(1);
+    });
+  });
+
   it('denies a pending approval that sits hundreds of messages back', async () => {
     const { replacement, click } = await setup([
       user('ask', 0, 'alice'),

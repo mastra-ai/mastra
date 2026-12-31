@@ -17,6 +17,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const COMMAND = 'pnpm test --filter foo';
 /** As long as the ids Anthropic models give their tool calls. */
 const TOOL_CALL_ID = 'toolu_01AbCdEfGhIjKlMnOpQrStUv';
+/** The first run in a cold process can take seconds on a busy machine. */
+const SLOW = { timeout: 10_000 };
 const THREAD = { thread: 'linked-thread', resource: 'user-1' };
 
 type Message = {
@@ -196,14 +198,14 @@ describe('an approval card for a long command', () => {
     const poster = await startProcess(storage, options);
     await (await poster.agent.stream('Run the tests', { memory: THREAD })).consumeStream();
 
-    await vi.waitFor(() => expect(approvalCard()).toBeDefined());
+    await vi.waitFor(() => expect(approvalCard()).toBeDefined(), SLOW);
     const [messageId, card] = approvalCard()!;
     expect(textOf(card)).toContain(COMMAND);
     const button = (label: string) => buttonsOf(card).find(b => b.label === label)!.custom_id;
     return { storage, poster, messageId, button };
   }
   const untilAnswered = () =>
-    vi.waitFor(() => expect([...messages.values()].map(textOf).join('\n')).toContain('All done.'), { timeout: 5_000 });
+    vi.waitFor(() => expect([...messages.values()].map(textOf).join('\n')).toContain('All done.'), SLOW);
 
   it('can be approved when a custom toolDisplay builds it', async () => {
     const execute = vi.fn(async () => 'tests passed');
@@ -223,8 +225,8 @@ describe('an approval card for a long command', () => {
     await untilAnswered();
 
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(textOf(messages.get(messageId)!)).toContain('Approved by Ada');
-  });
+    await vi.waitFor(() => expect(textOf(messages.get(messageId)!)).toContain('Approved by Ada'), SLOW);
+  }, 30_000);
 
   it('can be denied on another process, and still shows the command', async () => {
     const execute = vi.fn(async () => 'tests passed');
@@ -235,7 +237,7 @@ describe('an approval card for a long command', () => {
     await untilAnswered();
 
     expect(execute).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(textOf(messages.get(messageId)!)).toContain('Denied by Ada'));
+    await vi.waitFor(() => expect(textOf(messages.get(messageId)!)).toContain('Denied by Ada'), SLOW);
     expect(textOf(messages.get(messageId)!)).toContain(COMMAND);
-  });
+  }, 30_000);
 });
