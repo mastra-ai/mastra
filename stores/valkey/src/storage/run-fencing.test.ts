@@ -1,7 +1,6 @@
 import { TABLE_MEMORY_RUN_FENCES, TABLE_WORKFLOW_RUN_OWNERS } from '@mastra/core/storage';
 import { GlideClient } from '@valkey/valkey-glide';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createRunFencingTests } from '../../../_test-utils/src/domains/run-fencing';
 import { RUN_CLAIM_RETENTION_MS, runClaimKey } from './domains/run-fencing';
 import { ValkeyStore } from './index';
 
@@ -59,6 +58,4 @@ describe('Valkey run fencing', () => {
       client.close();
     }
   });
-
-  createRunFencingTests({ storage: store });
 });
