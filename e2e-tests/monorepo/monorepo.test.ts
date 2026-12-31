@@ -1,4 +1,4 @@
-import { it, describe, expect, beforeAll, afterAll, inject } from 'vitest';
+import { it, describe, expect, beforeAll, afterAll, inject, vi } from 'vitest';
 import { join } from 'path';
 import { setupMonorepo } from './prepare';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
@@ -1511,6 +1511,46 @@ export const mastra = new Mastra({
         } finally {
           server.kill('SIGKILL');
           await Promise.race([server.catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);
+        }
+      },
+      timeout,
+    );
+
+    it(
+      'lets a run finish and shuts Mastra down before the generated worker exits on SIGTERM',
+      async () => {
+        const workerPort = await getPort();
+        const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+        const workerController = new AbortController();
+        const worker = execaNode('worker.mjs', {
+          cwd: outputDir,
+          cancelSignal: workerController.signal,
+          stdin: 'pipe',
+          env: { PORT: workerPort.toString(), E2E_RUN_ON_STDIN: 'true' },
+        });
+        activeProcesses.push({ controller: workerController, proc: worker });
+
+        let output = '';
+        worker.stdout?.on('data', (chunk: Buffer) => {
+          output += chunk.toString();
+        });
+        const health = () => fetch(`http://localhost:${workerPort}/health`);
+
+        try {
+          await vi.waitFor(async () => expect((await health()).status).toBe(200), { timeout: 60_000, interval: 250 });
+          worker.stdin!.write('run\n');
+          await vi.waitFor(() => expect(output).toContain('shutdown-drain-workflow:started'), { timeout: 10_000 });
+          expect(output).not.toContain('shutdown-drain-workflow:finished');
+
+          worker.kill('SIGTERM');
+          await vi.waitFor(async () => expect((await health()).status).toBe(503));
+
+          await expect(worker).resolves.toMatchObject({ exitCode: 0 });
+          expect(output).toContain('shutdown-drain-workflow:finished');
+          expect(output).toContain('Mastra shutdown completed');
+        } finally {
+          worker.kill('SIGKILL');
+          await Promise.race([worker.catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);
         }
       },
       timeout,

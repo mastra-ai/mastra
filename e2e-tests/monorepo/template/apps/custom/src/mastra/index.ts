@@ -58,3 +58,11 @@ export const mastra = new Mastra({
   }),
   logger: new ConsoleLogger({ level: 'info' }),
 });
+
+// A worker process serves no API routes, so its shutdown test starts the run through stdin.
+if (process.env.E2E_RUN_ON_STDIN === 'true') {
+  process.stdin.once('data', async () => {
+    const run = await mastra.getWorkflow('shutdownDrainWorkflow').createRun();
+    await run.start({ inputData: {} });
+  });
+}
