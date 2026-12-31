@@ -756,8 +756,10 @@ export abstract class MemoryStorage extends StorageDomain {
       throw error;
     }
 
-    // Moving the messages can touch the thread's `updatedAt` again.
-    return (await this.getThreadById({ threadId })) ?? updatedThread;
+    // Moving the messages can touch the thread's `updatedAt` again. Only that is taken from this read,
+    // which on some stores can still return the previous owner.
+    const stored = await this.getThreadById({ threadId });
+    return stored ? { ...updatedThread, updatedAt: stored.updatedAt } : updatedThread;
   }
 
   async getResourceById(_: { resourceId: string }): Promise<StorageResourceType | null> {
