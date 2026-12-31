@@ -5,7 +5,7 @@ import { DefaultStorage } from '@mastra/libsql';
 import { execa } from 'execa';
 import type { ResultPromise } from 'execa';
 import { Hono } from 'hono';
-import { Inngest } from 'inngest';
+import { Inngest, Middleware } from 'inngest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -232,29 +232,24 @@ let mastra!: Mastra;
 let startRunsOnOlderRelease = false;
 const operationIds: { runId: string; id: string }[] = [];
 
-function interceptSteps(inngest: Inngest) {
-  const createFunction = inngest.createFunction.bind(inngest) as (options: any, handler: any) => any;
-  (inngest as any).createFunction = (options: any, handler: any) =>
-    createFunction(options, (ctx: any) => {
-      const run = async (id: string, fn: () => Promise<any>) => {
-        operationIds.push({ runId: ctx.event.data.runId, id });
-        return ctx.step.run(id, async () => {
-          const result = await fn();
-          return startRunsOnOlderRelease && id.endsWith('-main-wf.span.start') ? undefined : result;
-        });
-      };
-      const step = new Proxy(ctx.step, { get: (target, key) => (key === 'run' ? run : target[key]) });
-      return handler({ ...ctx, step });
-    });
+class StepInterceptor extends Middleware.BaseMiddleware {
+  readonly id = 'step-interceptor';
+
+  override async wrapStepHandler({ ctx, next, stepInfo }: Middleware.WrapStepHandlerArgs) {
+    const { id } = stepInfo.options;
+    operationIds.push({ runId: ctx.event.data.runId, id });
+    const result = await next();
+    return startRunsOnOlderRelease && id.endsWith('-main-wf.span.start') ? undefined : result;
+  }
 }
 
 beforeAll(async () => {
   const inngest = new Inngest({
     id: APP_ID,
     baseUrl: `http://localhost:${DEV_SERVER_PORT}`,
+    middleware: [StepInterceptor],
   });
 
-  interceptSteps(inngest);
   workflows = buildWorkflows(inngest);
 
   mastra = new Mastra({
@@ -460,7 +455,7 @@ describe('nested workflow suspend/resume (#23182)', () => {
         );
         // Each item's child run id is derived from the parent's.
         const movedInRun = movedItems.filter(item => item.runId.startsWith(run.runId)).map(item => item.id);
-        expect(movedInRun.sort()).toEqual(['a', 'b', 'c']);
+        expect(movedInRun.toSorted()).toEqual(['a', 'b', 'c']);
       }
     } finally {
       loadSpy.mockRestore();
@@ -475,7 +470,7 @@ describe('nested workflow suspend/resume (#23182)', () => {
       const run = await retryForeachWorkflow.createRun();
       expect(await run.start({ inputData: items })).toMatchObject({ status: 'success', result: items });
       const finished = retriedItems.filter(item => item.runId === run.runId).map(item => item.id);
-      expect(finished.sort()).toEqual([...'abcdefgh']);
+      expect(finished.toSorted()).toEqual([...'abcdefgh']);
     }
   }, 90_000);
 
@@ -487,7 +482,7 @@ describe('nested workflow suspend/resume (#23182)', () => {
       const { status } = await run.start({ inputData: [{ id: 'x' }, { id: 'y' }] });
       const ids = operationIds.filter(operation => operation.runId === run.runId).map(operation => operation.id);
       const itemIds = ids.filter(id => /^workflow\.retry-main-wf\.step\.retry-step(\.foreach\.\d+)?$/.test(id));
-      return { status, itemIds: [...new Set(itemIds)].sort() };
+      return { status, itemIds: [...new Set(itemIds)].toSorted() };
     };
 
     startRunsOnOlderRelease = true;
