@@ -235,7 +235,7 @@ The same rule applies to every adapter: an inbound message with neither text nor
 
 The Photon adapter can hold an open connection and stream messages in real time instead of receiving webhooks. This works in both hosted and self-hosted modes. The Linq adapter is webhook-driven and has no gateway mode.
 
-On a long-running server you don't need a cron job or an extra route: Mastra starts this listener during initialization and closes it on shutdown. If the stream drops, the adapter logs `iMessage message stream error` without telling Mastra, so no messages arrive until Mastra renews the listener, which happens every 24 hours, or the server restarts. Use webhooks if you can't accept that gap. Set `gateway: false` on the adapter config to turn it off when you use webhooks:
+Mastra starts this listener during initialization and reconnects it if it drops, so no cron job or extra route is needed on a long-running server. Set `gateway: false` on the adapter config to turn it off when you use webhooks:
 
 ```typescript title="src/mastra/agents/imessage-agent.ts" oxfmt:false
 imessage: {

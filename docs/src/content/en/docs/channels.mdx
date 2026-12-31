@@ -109,17 +109,30 @@ Tunnel URLs are for local development. After you deploy the Mastra server, updat
 
 ## Persistent connections
 
-Some adapters keep a connection open instead of waiting for webhooks: the Discord and iMessage gateways, Slack Socket Mode, and Telegram polling. These connections need a process that stays running.
+Some platforms can send messages over a connection that your process keeps open, instead of calling a webhook. Discord calls its WebSocket API the Gateway, and Discord messages only arrive through it. The Photon adapter for iMessage has a similar listener.
 
-Mastra opens them at startup. If Discord rejects the login, Mastra tries again after 5 seconds and doubles the delay up to 5 minutes. After three failures in a row it logs an error. Check the bot token then, and the intents the bot needs. Set [`gateway: false`](/reference/agents/channels#per-adapter-options) on an adapter to turn its gateway off.
+The [`gateway`](/reference/agents/channels#per-adapter-options) option decides whether a process opens that connection. With `true`, the default, the process opens it and receives messages. With `false` it doesn't, but it can still send replies and receive webhooks. If the connection fails, Mastra tries again after 5 seconds and waits longer each time, up to 5 minutes.
 
-Connecting another platform to a running agent, for example in Studio, restarts its Discord and iMessage gateways. Discord doesn't resend messages that arrive while the bot logs in again, so they're lost unless another process is connected. Slack Socket Mode reconnects too. If that fails, Slack stays offline until the agent's channels start again, for example after a restart. If the new platform fails to start while Slack is reconnecting, the old Slack connection can stay open until the process exits.
+Every process with `gateway` on receives every message. With a [shared pub/sub that supports leases](#coordinate-instances-with-a-shared-pubsub), such as Redis Streams, only one of them answers. Without it, each one answers.
 
-Give each agent its own adapter object. An adapter belongs to one agent at a time, and the last agent to start with it receives its messages.
+If you run a web server and [separate workers](/docs/deployment/workers#split-processes), connect from the workers only. The web server runs with `MASTRA_WORKERS=false`, so you can use that variable:
 
-`mastra.shutdown()` closes every connection. The Mastra server calls it when the process receives `SIGINT` or `SIGTERM`. In your own server, call it before the process exits.
+```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
+channels: {
+  adapters: {
+    discord: {
+      adapter: createDiscordAdapter(),
+      gateway: process.env.MASTRA_WORKERS !== 'false',
+    },
+  },
+}
+```
 
-Every process opens its own connections. Discord sends each message to all of them, so configure a [shared pub/sub that supports leases](#coordinate-instances-with-a-shared-pubsub) for the processes to agree on which one replies. Telegram polling works in one process only. Use [webhooks](/integrations/channels/telegram#webhook-url) to run several.
+A single process that runs everything doesn't set the variable, so it still connects. Every worker process connects, so several workers still need the shared pub/sub. Don't use this if you set `MASTRA_WORKERS=false` without running any workers, because then nothing connects.
+
+Telegram polling isn't affected by `gateway` and works in one process only. To run several processes, use [webhooks](/integrations/channels/telegram#webhook-url).
+
+`mastra.shutdown()` closes the connections. The Mastra server calls it when the process receives `SIGINT` or `SIGTERM`. In your own server, call it before the process exits. The Gateway connection that `DiscordProvider` opens is an exception: it closes when the process exits.
 
 ## Thread context
 
