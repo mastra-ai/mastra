@@ -551,6 +551,18 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
     expect(c.redirect).toHaveBeenCalledWith('http://localhost:5173/?slack=error');
   });
 
+  it.each(['team_id', 'user_id'])('callback links nothing when the id_token has no %s', async claim => {
+    const id_token = makeIdToken({ ...validClaims, [`https://slack.com/${claim}`]: undefined });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, id_token }) }));
+    const { routes, saveAccountLink } = oidcRoutes();
+    const c = fakeCtx(tenantSigner.sign('org-9', 'user-9'), undefined, { code: 'code-1' });
+
+    await getHandler(routes, 'GET', '/connect/slack/oidc/callback')(c);
+
+    expect(saveAccountLink).not.toHaveBeenCalled();
+    expect(c.redirect).toHaveBeenCalledWith('http://localhost:5173/?slack=error');
+  });
+
   it('callback surfaces a failed token exchange as an error redirect', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
