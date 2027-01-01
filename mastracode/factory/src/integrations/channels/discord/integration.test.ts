@@ -42,6 +42,8 @@ const LONG_COMMAND = 'pnpm --filter ./packages/database migrate --environment pr
 /** Everything the bot sent to Discord. */
 const discord = {
   posts: [] as Array<{ channel: string; body: string }>,
+  /** Messages it opened a thread on. */
+  threads: [] as string[],
   reactions: [] as string[],
   exchanges: 0,
   threadsAllowed: true,
@@ -60,11 +62,13 @@ const discordApi = setupServer(
   http.get(`${API}/channels/:channel/messages`, () => HttpResponse.json([])),
   http.get(`${API}/channels/:channel`, ({ params }) => HttpResponse.json({ id: params.channel, parent_id: CHANNEL })),
   http.post(`${API}/channels/:channel/typing`, () => new HttpResponse(null, { status: 204 })),
-  http.post(`${API}/channels/:channel/messages/:message/threads`, ({ params }) =>
-    discord.threadsAllowed
-      ? HttpResponse.json({ id: params.message, name: 'Thread' })
-      : HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 }),
-  ),
+  http.post(`${API}/channels/:channel/messages/:message/threads`, ({ params }) => {
+    if (!discord.threadsAllowed) {
+      return HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 });
+    }
+    discord.threads.push(String(params.message));
+    return HttpResponse.json({ id: params.message, name: 'Thread' });
+  }),
   http.put(`${API}/channels/:channel/messages/:message/reactions/:emoji/@me`, ({ params }) => {
     discord.reactions.push(`${params.emoji} on ${params.message}`);
     return new HttpResponse(null, { status: 204 });
@@ -124,7 +128,7 @@ beforeAll(() =>
 );
 afterAll(() => discordApi.close());
 beforeEach(() => {
-  Object.assign(discord, { posts: [], reactions: [], exchanges: 0, threadsAllowed: true });
+  Object.assign(discord, { posts: [], threads: [], reactions: [], exchanges: 0, threadsAllowed: true });
   vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
@@ -272,15 +276,22 @@ async function boot() {
     channel: { id: dm ?? thread ?? CHANNEL, type: thread ? 11 : 0, parentId: CHANNEL, isThread: () => !!thread },
   });
   let messages = 5000;
-  /** Send a message, returning its id. Discord gives the thread a mention opens that same id. */
-  const say = (user: string, content: string, where: { thread?: string; dm?: string } = {}) => {
+  /**
+   * Send a message, returning its id. Discord gives the thread a mention opens that same id.
+   * `pings` is a reply to the bot, which mentions it without saying so in the text.
+   */
+  const say = (
+    user: string,
+    content: string,
+    { pings, ...where }: { thread?: string; dm?: string; pings?: boolean } = {},
+  ) => {
     const id = String(++messages);
     gateway!.emit(Events.MessageCreate, {
       ...place(where),
       id,
       content,
       author: { id: user, username: `user${user}`, bot: false },
-      mentions: { has: () => content.includes(`<@${APP}>`), roles: new Map(), everyone: false },
+      mentions: { has: () => pings || content.includes(`<@${APP}>`), roles: new Map(), everyone: false },
       attachments: new Map(),
       createdAt: new Date(),
       editedAt: null,
@@ -545,11 +556,20 @@ describe('talking to the agent on Discord', () => {
     await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
     factory.say(ADA, 'just us talking', { thread });
     await settle();
-    const unmute = factory.say(ADA, `${BOT} unmute`, { thread });
+    const unmute = factory.say(ADA, 'unmute', { thread, pings: true });
     await vi.waitFor(() => expect(discord.reactions).toContain(`🔊 on ${unmute}`));
     factory.say(ADA, 'back to work', { thread });
     await factory.ran('back to work');
     expect(factory.heard('just us talking')).toBe(false);
+  });
+
+  it('opens no thread for a mute or unmute in a channel', async () => {
+    const factory = await boot();
+    factory.say(ADA, `${BOT} mute`);
+    factory.say(ADA, `${BOT} Unmute.`);
+    const mention = factory.say(ADA, `${BOT} mute the alerts`);
+    await factory.wasPosted('Connect your Discord account', mention);
+    expect(discord.threads).toEqual([mention]);
   });
 
   it('still posts a reply that is over the limit, cut to it', async () => {
@@ -583,6 +603,9 @@ describe('talking to the agent on Discord', () => {
     expect(factory.heard(CONTINUE_RUN_MESSAGE)).toBe(false);
     factory.press(ADA, encodeDiscordCustomId(CONTINUE_RUN_ACTION_ID));
     await factory.ran(CONTINUE_RUN_MESSAGE);
+
+    const mute = factory.say(ADA, `${BOT} mute`);
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
   });
 
   it('ignores the word "@bot", which may name another app', async () => {

@@ -1,6 +1,8 @@
 import { DiscordAdapter } from '@chat-adapter/discord';
 import type { AdapterPostableMessage, ButtonElement, CardElement } from 'chat';
 
+import { muteCommand } from '../handlers.js';
+
 /** Discord sends a button's id and value back as one string, joined by a newline, of at most this length. */
 const BUTTON_MAX_LENGTH = 100;
 
@@ -9,6 +11,17 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
   /** Nothing genuine arrives over HTTP, so this refuses everything, even with the bot token. */
   override async handleWebhook(): Promise<Response> {
     return new Response('Unauthorized', { status: 401 });
+  }
+
+  /**
+   * The adapter opens a thread for every mention in a channel, and a mute would leave it empty. Told
+   * that it isn't a mention, it opens none. The Chat SDK still finds the mention in the text.
+   */
+  protected override async handleGatewayMessage(
+    ...[message, isMentioned]: Parameters<DiscordAdapter['handleGatewayMessage']>
+  ) {
+    const mutesChannel = !message.channel.isThread() && muteCommand(typedText(message.content)) !== undefined;
+    await super.handleGatewayMessage(message, isMentioned && !mutesChannel);
   }
 
   // A button that is too long makes the adapter throw, and the approval card never appears.
@@ -32,6 +45,11 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     }
     return built;
   }
+}
+
+/** What the sender typed, with the mentions taken out. */
+export function typedText(text: string): string {
+  return text.replace(/<@[!&]?\d+>/g, ' ').trim();
 }
 
 function fitApprovalButtons(message: AdapterPostableMessage): AdapterPostableMessage {

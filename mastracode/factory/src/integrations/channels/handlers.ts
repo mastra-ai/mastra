@@ -217,7 +217,7 @@ export function createChannelHandlers<P extends ThreadProject>(
         findProject: () => projectForThread(thread.id, message, ctx),
       });
       if (!sender) return;
-      const command = message.isMention ? muteCommand(platform, message) : undefined;
+      const command = message.isMention ? muteCommand(platform.typedText(message)) : undefined;
       if (command && storedThread) {
         return setThreadMuted(platform, thread, storedThread, message, ctx, command === 'mute');
       }
@@ -238,7 +238,7 @@ export function createChannelHandlers<P extends ThreadProject>(
       const [thread, message, , ctx] = args;
       // `@bot mute` in a thread the bot never joined has nothing to mute, and
       // must not start a session about the word "mute".
-      if (muteCommand(platform, message)) return;
+      if (muteCommand(platform.typedText(message))) return;
       await startSession(args, () => projectForThread(thread.id, message, ctx));
     },
     onDirectMessage: (...args) => startSession(args, async () => null),
@@ -347,14 +347,8 @@ function linkUnclaimed(storedThread: StoredThread | null): boolean {
 }
 
 /** `mute` or `unmute` when that word is all the sender typed. */
-function muteCommand(
-  platform: Pick<ChannelPlatform, 'typedText'>,
-  message: HandlerMessage,
-): 'mute' | 'unmute' | undefined {
-  const rest = platform
-    .typedText(message)
-    .replace(/[.!]+$/, '')
-    .toLowerCase();
+export function muteCommand(typedText: string): 'mute' | 'unmute' | undefined {
+  const rest = typedText.replace(/[.!]+$/, '').toLowerCase();
   return rest === 'mute' || rest === 'unmute' ? rest : undefined;
 }
 

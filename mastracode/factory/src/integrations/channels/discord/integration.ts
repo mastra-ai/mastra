@@ -15,7 +15,7 @@ import {
 import { createChannelsConfig } from '../handlers.js';
 import type { ChannelPlatform } from '../platform.js';
 import { channelRunErrorCard } from '../run-error-card.js';
-import { GatewayDiscordAdapter } from './adapter.js';
+import { GatewayDiscordAdapter, typedText } from './adapter.js';
 import { DISCORD_ACCOUNT_SCOPE, discordSignIn } from './sign-in.js';
 
 /** How runs show in a Discord thread, and whether this process connects to Discord (`gateway`). */
@@ -61,7 +61,7 @@ const discordPlatform: ChannelPlatform = {
   id: 'discord',
   name: 'Discord',
   accountScope: () => DISCORD_ACCOUNT_SCOPE,
-  typedText: message => message.text.replace(/<@[!&]?\d+>/g, ' ').trim(),
+  typedText: message => typedText(message.text),
   muteReactions: { muted: '🔇', unmuted: '🔊' },
 };
 
