@@ -591,6 +591,14 @@ describe('talking to the agent on Discord', () => {
     expect(contents.join('\n')).toMatch(new RegExp(`^${LONG_REPLY}\\s+\\[.+\\]\\(https://factory\\.example/\\S+\\)$`));
   });
 
+  it('sends the text of a long reply as it is, whatever the backticks in it', async () => {
+    const { adapter } = await boot();
+    const markdown = `- a stray \\\` and \`@scope/pkg\`\n${LONG_REPLY}`;
+    await adapter.postMessage(threadId('5000'), { markdown });
+    const contents = discord.posts.map(({ body }) => JSON.parse(body).content);
+    expect(contents.join('\n')).toBe(`- a stray \` and \`@scope/pkg\`\n${LONG_REPLY}`);
+  });
+
   describe('when Discord asks to slow down between the messages of a reply', () => {
     /** Answers the second post with a 429, once. */
     const limitSecondPost = (retryAfter: number) => {
@@ -649,6 +657,8 @@ describe('talking to the agent on Discord', () => {
 
     const mute = factory.say(ADA, `${BOT} mute`);
     await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
+    const unmute = factory.say(ADA, 'unmute', { pings: true });
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔊 on ${unmute}`));
   });
 
   it('ignores the word "@bot", which may name another app', async () => {

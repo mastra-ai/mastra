@@ -1,14 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { DiscordAdapter, DiscordFormatConverter } from '@chat-adapter/discord';
-import type { AdapterPostableMessage, ButtonElement, CardElement } from 'chat';
+import type { AdapterPostableMessage, ButtonElement, CardElement, FileUpload } from 'chat';
 
 import { muteCommand } from '../handlers.js';
 import { splitMessage } from './split-message.js';
 
 /** Discord sends a button's id and value back as one string, joined by a newline, of at most this length. */
 const BUTTON_MAX_LENGTH = 100;
-/** Posting too fast clears within seconds. A longer wait is a ban, and the run would hang on it. */
+/** How long to wait when Discord asks to slow down. The run hangs meanwhile, so a longer wait fails the post. */
 const RATE_LIMIT_MAX_SECONDS = 10;
 
 /** Keeps the `#` of headings, which the adapter drops. Discord has three levels, so deeper ones become the third. */
@@ -30,13 +30,15 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
 
   /**
    * The adapter opens a thread for every mention in a channel, and a mute would leave it empty. Told
-   * that it isn't a mention, it opens none. The Chat SDK still finds the mention in the text.
+   * that it isn't a mention, it opens none, and the Chat SDK still finds the tag in the text. A reply
+   * to the bot or a mention of its role has no tag to find, so those stay mentions.
    */
   protected override async handleGatewayMessage(
     ...[message, isMentioned]: Parameters<DiscordAdapter['handleGatewayMessage']>
   ) {
-    const mutesChannel = !message.channel.isThread() && muteCommand(typedText(message.content)) !== undefined;
-    await super.handleGatewayMessage(message, isMentioned && !mutesChannel);
+    const tagsBot = new RegExp(`<@!?${this.applicationId}>`).test(message.content);
+    const isMute = tagsBot && muteCommand(typedText(message.content)) !== undefined;
+    await super.handleGatewayMessage(message, isMentioned && !isMute);
   }
 
   /** Posts text over Discord's limit as several messages, with any files on the last. Returns the first. */
@@ -44,22 +46,27 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     // A card renders as no text, so it is never split.
     const parts = splitMessage(this.formatConverter.renderPostable(message));
     // A button that is too long makes the adapter throw, and the approval card never appears.
-    if (parts.length === 1) return super.postMessage(threadId, fitApprovalButtons(message));
+    if (parts.length < 2) return super.postMessage(threadId, fitApprovalButtons(message));
     const files = typeof message === 'object' && 'files' in message ? message.files : undefined;
-    const first = await this.#postPart(threadId, { raw: parts[0]! });
-    for (const raw of parts.slice(1, -1)) await this.#postPart(threadId, { raw });
-    await this.#postPart(threadId, { raw: parts.at(-1)!, files });
+    const first = await this.#postPart(threadId, parts[0]!);
+    for (const part of parts.slice(1, -1)) await this.#postPart(threadId, part);
+    await this.#postPart(threadId, parts.at(-1)!, files);
     return first;
   }
 
   /** Several messages in a row can hit Discord's rate limit, which the adapter doesn't wait for. */
-  async #postPart(threadId: string, part: AdapterPostableMessage) {
+  async #postPart(threadId: string, text: string, files?: FileUpload[]) {
+    // The text is already in Discord's markdown. An `html` node goes out as it is, and `raw` doesn't.
+    const part: AdapterPostableMessage = {
+      ast: { type: 'root', children: [{ type: 'html', value: text }] },
+      files,
+    };
     try {
       return await super.postMessage(threadId, part);
     } catch (error) {
-      const seconds = Number(/ 429 .*"retry_after":\s*([\d.]+)/s.exec(String(error))?.[1]);
-      if (!(seconds <= RATE_LIMIT_MAX_SECONDS)) throw error;
-      await sleep(seconds * 1000);
+      const wait = / 429 .*"retry_after":\s*([\d.]+)/s.exec(String(error))?.[1];
+      if (!wait || Number(wait) > RATE_LIMIT_MAX_SECONDS) throw error;
+      await sleep(Number(wait) * 1000);
       return super.postMessage(threadId, part);
     }
   }

@@ -19,8 +19,15 @@ describe('splitMessage', () => {
   });
 
   it('adds no line break to a line it cuts', () => {
-    const text = `${'word '.repeat(390)}end\n${'next '.repeat(20)}`.trimEnd();
-    expect(splitMessage(text).join('')).toBe(text);
+    const text = `${'words '.repeat(325)}end\n${'next '.repeat(20)}`.trimEnd();
+    const parts = splitMessage(text);
+    expect(parts.join('')).toBe(text);
+    expect(parts[0]).toMatch(/ $/);
+  });
+
+  it('leaves out a message of only spaces, which Discord refuses', () => {
+    const parts = splitMessage(`start${' '.repeat(5000)}end`);
+    expect(parts.map(part => part.trim())).toEqual(['start', 'end']);
   });
 
   it('closes and reopens a code block wherever the split falls in it', () => {

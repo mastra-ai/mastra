@@ -15,24 +15,26 @@ export function splitMessage(text: string): string[] {
   let message = '';
   /** How the code block we are in opened, e.g. "```ts". Empty outside of one. */
   let code = '';
-  const lines = text.trimEnd().split('\n');
-  for (const [lineIndex, line] of lines.entries()) {
-    for (const [pieceIndex, piece] of splitLine(line).entries()) {
-      const isFence = piece.split('```').length % 2 === 0;
-      let end = message.length + 1 + piece.length;
-      // A code block that opens here needs its first line with it, or it would show up empty.
-      if (isFence && !code) end += 1 + Math.min(lines[lineIndex + 1]?.length ?? 0, LINE_MAX);
-      const room = isFence && code ? MESSAGE_MAX : MESSAGE_MAX - CODE_END.length;
-      // The rest of a cut line always starts a message, so no line break is added to it.
-      if (message && (end > room || pieceIndex > 0)) {
-        messages.push(code ? message + CODE_END : message);
-        message = code;
-      }
-      message = message ? `${message}\n${piece}` : piece;
-      if (isFence) code = code ? '' : (/```\S{0,20}$/.exec(piece)?.[0] ?? '```');
+  const pieces = text
+    .trimEnd()
+    .split('\n')
+    .flatMap(line => splitLine(line).map((piece, index) => ({ piece, goesOn: index > 0 })));
+  for (const [index, { piece, goesOn }] of pieces.entries()) {
+    const isFence = piece.split('```').length % 2 === 0;
+    let end = message.length + 1 + piece.length;
+    // A code block that opens here needs its first line with it, or it would show up empty.
+    if (isFence && !code) end += 1 + (pieces[index + 1]?.piece.length ?? 0);
+    const room = isFence && code ? MESSAGE_MAX : MESSAGE_MAX - CODE_END.length;
+    // The rest of a cut line always starts a message, so no line break is added to it.
+    if (message && (end > room || goesOn)) {
+      messages.push(code ? message + CODE_END : message);
+      message = code;
     }
+    message = message ? `${message}\n${piece}` : piece;
+    if (isFence) code = code ? '' : (/```\S{0,20}$/.exec(piece)?.[0] ?? '```');
   }
-  return [...messages, message];
+  // Discord refuses a message of only spaces.
+  return [...messages, message].filter(part => part.trim());
 }
 
 /** Cuts a line that is too long after a space, or anywhere if its second half has none. */
