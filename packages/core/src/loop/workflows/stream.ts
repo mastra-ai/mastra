@@ -537,6 +537,8 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
           // within the grace window. Wait that long, no longer, so memory saves the step it finishes.
           await settledOrElapsed(executionPromise, TOOL_ABORT_GRACE_MS + TOOL_SETTLE_MARGIN_MS);
 
+          // The output saves what the reply has so far when it gets the error. The next reply must see that.
+          finalization?.register(async () => rest.options?.releaseThread?.('ended'));
           safeEnqueue(controller, {
             type: 'error',
             runId,
@@ -550,7 +552,6 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             reportTerminalTracingError(error);
           }
           await deleteRunSnapshots();
-          await rest.options?.releaseThread?.('ended');
           safeClose(controller);
           return;
         }

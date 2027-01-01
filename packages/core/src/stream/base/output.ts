@@ -2298,13 +2298,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // (and with them memory) get their one pass here, over the steps that completed in time.
               // The pass writes memory, so it only runs for callers that supply the write check.
               const beforeDeadlineSave = self.#options.beforeDeadlineSave;
-              if (
-                isMastraTimeoutError(error) &&
-                error.timeoutType === 'total' &&
-                self.processorRunner &&
-                !self.#options.isLLMExecutionStep &&
-                beforeDeadlineSave
-              ) {
+              const isTotalDeadline = isMastraTimeoutError(error) && error.timeoutType === 'total';
+              if (isTotalDeadline && self.processorRunner && !self.#options.isLLMExecutionStep && beforeDeadlineSave) {
                 let streamOpen = true;
                 // Taken before the write check: a slow check must not stamp the cut-off reply with a
                 // time after a retry the deadline error already let the caller start.
@@ -2428,6 +2423,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 // Saved before the stream ends, unless the store hangs: the deadline must still surface.
                 await settledOrElapsed(deadlinePass, DEADLINE_SAVE_WAIT_MS);
                 streamOpen = false;
+              }
+              // After any other error a finish chunk can still come, and the reply is saved only then.
+              if (isTotalDeadline) {
+                await onFinishComplete?.().catch(finalizeError => {
+                  self.logger?.error('Could not finalize a run at the total deadline', { error: finalizeError });
+                });
               }
               self.#streamFinished = true; // Mark stream as finished for EventEmitter
 
