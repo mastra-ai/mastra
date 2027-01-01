@@ -1239,9 +1239,9 @@ export interface ObservationalMemoryConfig {
    * Deliver the current task, suggested response and custom extractor values to the agent as a
    * state signal in the conversation, instead of as sections at the end of the system prompt.
    *
-   * The Observer saves these values every time it buffers, so as system-prompt sections they change the
-   * system prompt several times between observations. As a state signal they leave the system prompt
-   * unchanged, so a prompt cache keeps covering the instructions and the observation log. Turn this on
+   * The Observer updates these values when it observes, and custom extractor values also when it buffers.
+   * As system-prompt sections, each update changes the system prompt. As a state signal, an update leaves
+   * the system prompt unchanged; it still changes when the observation log changes. Turn this on
    * when you use prompt caching. It becomes the only behavior in the next major version.
    *
    * Needs a memory thread. A state signal is saved to the thread, so read-only calls keep the values as
