@@ -221,7 +221,17 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
   override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): PickedThreadHold {
     // A crashed durable run on the thread is recovered under the same setting as for a durable agent.
     const recoversCrashedHolders = this.mastra?.recoveryConfig?.durableAgents === 'auto';
-    return pickStoredHold({ ...options, recoversCrashedHolders }, findStore, () =>
+    // Storage only lets the owner of a thread have it. Old threads can be stored without one.
+    const unlessUnowned = async (found: AdmissionAnswer) => {
+      const store = await found;
+      const thread = await store?.getThreadById({ threadId: options.thread.threadId }).catch(() => null);
+      return thread && !thread.resourceId ? undefined : store;
+    };
+    const findOwnedStore = () => {
+      const found = findStore();
+      return found && unlessUnowned(found);
+    };
+    return pickStoredHold({ ...options, recoversCrashedHolders }, findOwnedStore, () =>
       super.threadHold(options, findStore),
     );
   }

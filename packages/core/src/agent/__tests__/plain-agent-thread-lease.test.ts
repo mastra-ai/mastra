@@ -70,7 +70,7 @@ function oneServer(config = {}, storage = storageWithoutThreads()) {
   return { chat, bus, threadLeases, agent: chat.server('A', config, bus) };
 }
 
-describe.each(['tryAdmitSignalRun', 'run claims'] as const)(
+describe.each(['tryAdmitSignalRun', 'run claims', 'an owner for the thread'] as const)(
   'a reply on one of two servers, on storage without %s',
   lacks => {
     let second: typeof import('./plain-conversation') | undefined;
@@ -80,7 +80,14 @@ describe.each(['tryAdmitSignalRun', 'run claims'] as const)(
     async function twoServers() {
       const storage = sharedStorage();
       if (lacks === 'run claims') vi.spyOn(storage.stores.workflows!, 'supportsRunFencing').mockReturnValue(false);
-      else Object.defineProperty(storage.stores.memory, 'tryAdmitSignalRun', { value: undefined });
+      else if (lacks === 'tryAdmitSignalRun') {
+        Object.defineProperty(storage.stores.memory, 'tryAdmitSignalRun', { value: undefined });
+      } else {
+        // Old threads can be stored like this, and any resource may use them.
+        const now = new Date();
+        const thread = { id: memory.thread, resourceId: '', title: 'old', createdAt: now, updatedAt: now };
+        await storage.stores.memory!.saveThread({ thread });
+      }
       const [events, leases] = [new EventEmitter(), new EventEmitterPubSub()];
       const chat = new Conversation(storage);
       vi.resetModules();
@@ -120,6 +127,28 @@ describe.each(['tryAdmitSignalRun', 'run claims'] as const)(
 
       await expect.poll(() => [...chat.calls, ...other.calls].length, SOON).toBe(2);
       expect([...chat.prompts, ...other.prompts][1]).toContain('reply to first');
+    }, 30_000);
+
+    it('can be stopped from the other one', async () => {
+      const { a, b, chat, finish } = await twoServers();
+      const reply = await a.stream('first', { memory });
+      const first = readAll(reply);
+      await chat.waitUntilAsked('A: first');
+
+      expect(await b.__abortThreadStreamAcrossProcesses(target)).toBe(true);
+
+      await first;
+      finish();
+      expect(reply.status).not.toBe('running');
+      expect(await readAll(await b.stream('next', { memory }))).toBe('reply to next');
+    }, 30_000);
+
+    it('can be approved on the other one', async () => {
+      const { a, b, other } = await twoServers();
+      const parked = await askToPay(a);
+
+      expect(await readAll(await b.approveToolCall(parked))).toBe('reply to pay');
+      expect(other.calls).toEqual(['B: pay']);
     }, 30_000);
 
     it('is the active run for a subscriber of the other one', async () => {
