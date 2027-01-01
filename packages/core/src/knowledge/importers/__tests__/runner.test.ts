@@ -177,7 +177,7 @@ describe('runKnowledgeImport', () => {
     });
   });
 
-  it.each(['capability', 'listBodies'])('rejects bodyLater before buffering without %s', async missing => {
+  it.each(['capability', 'listBodies'])('rejects deferBody before buffering without %s', async missing => {
     const host = new RecordingHost();
     if (missing === 'capability') Object.assign(host, { listBodies: vi.fn() });
     else host.capabilities = { contract: 2, sequences: false, bodies: true };
@@ -186,8 +186,8 @@ describe('runKnowledgeImport', () => {
       importers: [
         importer(async ({ items }) => {
           expect(items.bodies).toBeUndefined();
-          await items.declare({ sourceId: 'late', title: 'Late', bodyLater: true }).catch(e => caught.push(e));
-          await items.declare({ sourceId: 'plain', title: 'Plain', bodyLater: false });
+          await items.declare({ sourceId: 'late', title: 'Late', deferBody: true }).catch(e => caught.push(e));
+          await items.declare({ sourceId: 'plain', title: 'Plain', deferBody: false });
         }),
       ],
       host,

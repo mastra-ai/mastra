@@ -55,11 +55,11 @@ export interface KnowledgeImporterBodies {
 export interface KnowledgeImporterItems {
   upsert(item: KnowledgeImportItem): Promise<void>;
   /**
-   * Creates an empty page or keeps an existing page's text. Set `bodyLater: true` to list a new
+   * Creates an empty page or keeps an existing page's text. Set `deferBody: true` to list a new
    * page for its first fill. On a sequence page this applies to the page, not its sequence items.
    * This option refuses another owner's page as `occupied` and requires a host that supports fills.
    */
-  declare(item: KnowledgeImportDeclaration & { bodyLater?: boolean }): Promise<void>;
+  declare(item: KnowledgeImportDeclaration & { deferBody?: boolean }): Promise<void>;
   /** Only on a positive signal from the source (archived, trashed), never because an item was missing. */
   remove(sourceId: string): Promise<void>;
   /**

@@ -582,11 +582,11 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
     items: {
       ...(supportedBodies && { bodies: supportedBodies }),
       upsert: (item: KnowledgeImportItem) => push({ op: 'upsert', item }),
-      declare: async ({ bodyLater, ...item }) => {
-        if (bodyLater && !supportedBodies) {
+      declare: async ({ deferBody, ...item }) => {
+        if (deferBody && !supportedBodies) {
           throw new KnowledgeImporterHostConflictError('unsupported', 'This host does not support page fills.');
         }
-        return push({ op: bodyLater ? 'declareBody' : 'declare', item });
+        return push({ op: deferBody ? 'declareBody' : 'declare', item });
       },
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
       sequenceItem: (sequence: string, sequenceItem: KnowledgeImportSequenceItem) =>

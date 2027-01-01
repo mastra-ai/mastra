@@ -62,15 +62,15 @@ function setup(target = 'docs:acme#crm') {
   return { knowledge, run, page, edit };
 }
 
-describe('bodyLater declarations', () => {
+describe('deferBody declarations', () => {
   it('lists only pages declared for later text, including sequence pages', async () => {
     const { run } = setup();
     const seen: string[] = [];
     await run([], async ({ items }) => {
       await items.declare({ sourceId: 'folder', title: 'Folder' });
-      await items.declare({ sourceId: 'empty', title: 'Empty', bodyLater: false });
-      await items.declare({ sourceId: 'page', title: 'Page', parent: 'folder', bodyLater: true });
-      await items.declare({ sourceId: 'timeline', title: 'Timeline', sequence: {}, bodyLater: true });
+      await items.declare({ sourceId: 'empty', title: 'Empty', deferBody: false });
+      await items.declare({ sourceId: 'page', title: 'Page', parent: 'folder', deferBody: true });
+      await items.declare({ sourceId: 'timeline', title: 'Timeline', sequence: {}, deferBody: true });
       seen.push(...(await items.bodies!.list()).items.map(item => item.sourceId));
     });
     expect(seen).toEqual(['page', 'timeline']);
@@ -81,16 +81,16 @@ describe('bodyLater declarations', () => {
     const seen: string[] = [];
     await run([], async ({ items }) => {
       const plain = { sourceId: 'plain', title: 'Plain' };
-      const waiting = { sourceId: 'waiting', title: 'Waiting', bodyLater: true };
+      const waiting = { sourceId: 'waiting', title: 'Waiting', deferBody: true };
       await items.declare(plain);
       await items.declare(waiting);
       await items.bodies!.list();
-      await items.declare({ ...plain, bodyLater: true });
+      await items.declare({ ...plain, deferBody: true });
       await items.declare({ sourceId: 'waiting', title: 'Waiting' });
-      for (const bodyLater of [false, true]) {
-        const page = { sourceId: bodyLater ? 'first' : 'last', title: 'Page' };
-        await items.declare({ ...page, bodyLater });
-        await items.declare({ ...page, bodyLater: !bodyLater });
+      for (const deferBody of [false, true]) {
+        const page = { sourceId: deferBody ? 'first' : 'last', title: 'Page' };
+        await items.declare({ ...page, deferBody });
+        await items.declare({ ...page, deferBody: !deferBody });
       }
       seen.push(...(await items.bodies!.list()).items.map(item => item.sourceId));
     });

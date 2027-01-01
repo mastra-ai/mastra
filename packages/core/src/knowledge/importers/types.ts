@@ -141,7 +141,7 @@ export type KnowledgeImporterSequenceOp =
   /** Only on a positive signal from the source (deleted); never because an item was missing. */
   | { op: 'removeSequenceItem'; sequence: string; externalId: string };
 
-/** The first text of a page declared with `ctx.items.declare({ ...item, bodyLater: true })`. @experimental */
+/** The first text of a page declared with `ctx.items.declare({ ...item, deferBody: true })`. @experimental */
 export interface KnowledgeImportBodyFill {
   /** From `ctx.items.bodies.list`. It names the page, and only this binding can use it. */
   ticket: string;

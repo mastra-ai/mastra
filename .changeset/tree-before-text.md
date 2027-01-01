@@ -4,11 +4,11 @@
 '@mastra/libsql': minor
 ---
 
-Added `bodyLater: true` to `ctx.items.declare()` and `ctx.items.bodies` to Knowledge importers, so an importer can save its whole page tree first and fill in each page's text over later runs. Knowledge keeps the list of pages that still wait. If someone saves a page's text before the fill arrives, their text stays and the run result reports it.
+Added `deferBody: true` to `ctx.items.declare()` and `ctx.items.bodies` to Knowledge importers, so an importer can save its whole page tree first and fill in each page's text over later runs. Knowledge keeps the list of pages that still wait. If someone saves a page's text before the fill arrives, their text stays and the run result reports it.
 
 ```ts
 if (!ctx.items.bodies) throw new Error('This host does not support page fills.');
-await ctx.items.declare({ sourceId: '42', title: 'Refunds', parent: 'policies', bodyLater: true });
+await ctx.items.declare({ sourceId: '42', title: 'Refunds', parent: 'policies', deferBody: true });
 
 const waiting = await ctx.items.bodies.list({ limit: 50 });
 for (const { sourceId, ticket } of waiting.items) {
