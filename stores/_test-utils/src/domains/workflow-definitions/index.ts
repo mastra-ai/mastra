@@ -112,6 +112,36 @@ export function createWorkflowDefinitionsTests({ storage }: WorkflowDefinitionsT
       expect(await store.get('wf-1')).toBeNull();
     });
 
+    // `false` is a valid JSON Schema: nothing matches it.
+    it('keeps false as a schema', async () => {
+      const schemas = { inputSchema: false, outputSchema: false, stateSchema: false, requestContextSchema: false };
+      await store.upsert({ ...baseInput('wf-1'), ...schemas });
+      expect(await store.get('wf-1')).toMatchObject(schemas);
+
+      await store.upsert(baseInput('wf-2'));
+      await store.upsert({ id: 'wf-2', ...schemas });
+      expect((await store.list()).definitions).toEqual([
+        expect.objectContaining(schemas),
+        expect.objectContaining(schemas),
+      ]);
+    });
+
+    it('keeps, replaces and clears a schedule', async () => {
+      const schedule = { cron: '0 9 * * *', inputData: { name: 'Ada' } };
+      await store.upsert({ ...baseInput('wf-1'), schedule });
+      expect((await store.get('wf-1'))?.schedule).toEqual(schedule);
+
+      const schedules = [
+        { id: 'morning', cron: '0 9 * * *' },
+        { id: 'evening', cron: '0 18 * * *' },
+      ];
+      await store.upsert({ id: 'wf-1', schedule: schedules });
+      expect((await store.list()).definitions[0]?.schedule).toEqual(schedules);
+
+      await store.upsert({ id: 'wf-1', schedule: null });
+      expect((await store.get('wf-1'))?.schedule).toBeUndefined();
+    });
+
     it('lists workflows and filters by status', async () => {
       await store.upsert(baseInput('wf-1'));
       await store.upsert(baseInput('wf-2'));

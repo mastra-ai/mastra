@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { continuedResult, isRetiredBy, journalEntries, retiredPreviousStep } from '@internal/core/workflow-storage';
 import {
   applyStateColumnsWrite,
   assertWorkflowStepGuard,
@@ -34,7 +35,6 @@ import sql from 'mssql';
 import { EXACT_COLLATION, isObjectExistsError } from '../../db';
 import type { Queryable } from '../../db/run-fencing';
 import { getSchemaName, getTableName } from '../utils';
-import { continuedResult, retiredPreviousStep } from './step-guards';
 
 export type RunKey = { workflowName: string; runId: string };
 type Steps = Record<string, StepResult<any, any, any, any>>;
@@ -64,7 +64,7 @@ type EntryRow = {
 /** An entry to write. `payload` is undefined when the value is, which reads back apart from a JSON null. */
 type EntryInput = {
   kind: WorkflowRunEntry['kind'];
-  stepId?: string;
+  step_id?: string | null;
   payload: unknown;
   /** The `runToken` of the run a `state-base` entry builds on. */
   baseRunToken?: string;
@@ -131,27 +131,6 @@ function toEntry(row: EntryRow): WorkflowRunEntry {
   }
 }
 
-/**
- * The entries a write adds: one per step, in order, then one per step patch, then the state or state
- * base (a checkpoint with neither starts the state over at `{}`), then the state patch unless a full
- * state was given.
- */
-function journalEntries(
-  steps: Steps,
-  { state, stateBase, statePatch }: StateWrite,
-  { checkpoint, stepPatches = {} }: { checkpoint?: boolean; stepPatches?: Record<string, StatePatchOp[]> } = {},
-): EntryInput[] {
-  const entries: EntryInput[] = [
-    ...Object.entries(steps).map(([stepId, payload]) => ({ kind: 'step' as const, stepId, payload })),
-    ...Object.entries(stepPatches).map(([stepId, payload]) => ({ kind: 'step-patch' as const, stepId, payload })),
-  ];
-  if (state !== undefined) return [...entries, { kind: 'state', payload: state }];
-  if (stateBase !== undefined) entries.push({ kind: 'state-base', payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', payload: {} });
-  if (statePatch !== undefined) entries.push({ kind: 'state-patch', payload: statePatch });
-  return entries;
-}
-
 type StepGuards = {
   startGuard?: WorkflowStepStartGuard;
   completionGuard?: WorkflowStepCompletionGuard;
@@ -167,8 +146,8 @@ type ContinuedStep = {
 function markContinued(stepId: string, { partial, stored }: ContinuedStep): EntryInput {
   const metadata = { ...stored?.metadata, __continuationStarted: true };
   return partial
-    ? { kind: 'step', stepId, payload: undefined, continuedMetadata: JSON.stringify(metadata) }
-    : { kind: 'step', stepId, payload: { ...stored, metadata } };
+    ? { kind: 'step', step_id: stepId, payload: undefined, continuedMetadata: JSON.stringify(metadata) }
+    : { kind: 'step', step_id: stepId, payload: { ...stored, metadata } };
 }
 
 export function toStoredHeader({ header, ...row }: RunRowWithHeader): StoredWorkflowRunHeader {
@@ -378,11 +357,11 @@ export class MssqlRunJournal {
       );
     }
     if (write.entries.length > 0) {
-      const tooLong = write.entries.find(({ stepId }) => stepId !== undefined && stepId.length > MAX_STEP_ID_LENGTH);
+      const tooLong = write.entries.find(({ step_id }) => step_id && step_id.length > MAX_STEP_ID_LENGTH)?.step_id;
       if (tooLong) {
         // OPENJSON would cut the id without an error.
         throw new Error(
-          `Step id "${tooLong.stepId!.slice(0, 50)}..." has ${tooLong.stepId!.length} characters. Storage v2 on SQL Server takes at most ${MAX_STEP_ID_LENGTH}.`,
+          `Step id "${tooLong.slice(0, 50)}..." has ${tooLong.length} characters. Storage v2 on SQL Server takes at most ${MAX_STEP_ID_LENGTH}.`,
         );
       }
       // Each payload is a JSON string inside the array, which keeps a JSON null apart from a missing one.
@@ -394,18 +373,18 @@ export class MssqlRunJournal {
       request.input('entries', sql.NVarChar(sql.MAX), JSON.stringify(entries));
       statements.push(
         `INSERT INTO ${this.#entriesTable} ([runToken], [seq], [kind], [step_id], [payload], [baseRunToken], [first_seq])
-         SELECT @token, e.[seq], e.[kind], e.[stepId],
+         SELECT @token, e.[seq], e.[kind], e.[step_id],
            CASE WHEN e.[continuedMetadata] IS NULL THEN e.[payload] ELSE (
              SELECT TOP (1) JSON_MODIFY(o.[payload], '$.metadata', JSON_QUERY(e.[continuedMetadata])) FROM ${this.#entriesTable} o
-             WHERE o.[runToken] = @token AND o.[kind] = 'step' AND o.[step_id] = e.[stepId] COLLATE ${EXACT_COLLATION}
+             WHERE o.[runToken] = @token AND o.[kind] = 'step' AND o.[step_id] = e.[step_id] COLLATE ${EXACT_COLLATION}
              ORDER BY o.[seq] DESC
            ) END, e.[baseRunToken],
            CASE WHEN e.[kind] = 'step' THEN (
              SELECT MIN(COALESCE(o.[first_seq], o.[seq])) FROM ${this.#entriesTable} o
-             WHERE o.[runToken] = @token AND o.[kind] = 'step' AND o.[step_id] = e.[stepId] COLLATE ${EXACT_COLLATION}
+             WHERE o.[runToken] = @token AND o.[kind] = 'step' AND o.[step_id] = e.[step_id] COLLATE ${EXACT_COLLATION}
            ) END
          FROM OPENJSON(@entries) WITH (
-           [seq] INT, [kind] VARCHAR(12), [stepId] NVARCHAR(512), [payload] NVARCHAR(MAX), [baseRunToken] CHAR(36),
+           [seq] INT, [kind] VARCHAR(12), [step_id] NVARCHAR(512), [payload] NVARCHAR(MAX), [baseRunToken] CHAR(36),
            [continuedMetadata] NVARCHAR(MAX)
          ) e;`,
       );
@@ -414,7 +393,7 @@ export class MssqlRunJournal {
       statements.push(
         `DELETE FROM ${this.#entriesTable} WHERE [runToken] = @token AND [kind] IN ${STEP_KINDS} AND [seq] <= @previousSeq
            AND [step_id] IN (
-             SELECT [stepId] COLLATE ${EXACT_COLLATION} FROM OPENJSON(@entries) WITH ([kind] VARCHAR(12), [stepId] NVARCHAR(512))
+             SELECT [step_id] COLLATE ${EXACT_COLLATION} FROM OPENJSON(@entries) WITH ([kind] VARCHAR(12), [step_id] NVARCHAR(512))
              WHERE [kind] = 'step');`,
       );
     }
@@ -472,7 +451,7 @@ export class MssqlRunJournal {
       if (row?.runToken === baseRow.runToken) row.stateShared = true;
     }
 
-    const entries = journalEntries(steps, { state, stateBase: base, statePatch }, { checkpoint: true });
+    const entries = journalEntries(steps, { state, stateBase: base, statePatch }, true);
     return this.#write(tx, run, row, {
       entries: entries.map(entry =>
         entry.kind === 'state-base' ? { ...entry, baseRunToken: baseRow!.runToken } : entry,
@@ -503,7 +482,7 @@ export class MssqlRunJournal {
     const row = await this.#lockRun(tx, run, false);
     if (row && !matchesExpectedWorkflowStatus(row.status, args.expectedStatus)) return null;
     return this.#write(tx, run, row, {
-      entries: journalEntries(args.steps, args, { stepPatches: args.stepPatches }),
+      entries: journalEntries(args.steps, args, false, args.stepPatches),
       state: stateColumnsWrite(args, false),
       startStateSeq: args.startStateSeq,
       header: args.header,
@@ -552,10 +531,7 @@ export class MssqlRunJournal {
       if (headerApplied) header = { ...header, ...patch };
     }
     const next = await this.#write(tx, run, row, {
-      entries: [
-        ...guardedSteps,
-        ...journalEntries(guarded ? {} : args.steps, state, { stepPatches: args.stepPatches }),
-      ],
+      entries: [...guardedSteps, ...journalEntries(guarded ? {} : args.steps, state, false, args.stepPatches)],
       state: stateColumnsWrite(state, false),
       startStateSeq: args.startStateSeq,
       header: header === stored ? undefined : header,
@@ -611,18 +587,20 @@ export class MssqlRunJournal {
     const { context } = snapshot!;
     const result = steps[stepId]!;
     const retired = retiredPreviousStep(context, stepId, startGuard);
-    const entries = journalEntries(
+    const entries: EntryInput[] = journalEntries(
       {
         [stepId]: completionGuard?.pruneOnly ? continuedResult(context[stepId], result) : result,
         ...(retired && { [retired[0]]: retired[1] }),
       },
       {},
+      false,
     );
-    if (continuedStep && continued!.stepId !== stepId) {
-      const { status, metadata } = continuedStep.stored ?? {};
-      if (status === 'success' && metadata?.startedBy === continued!.eventId) {
-        entries.push(markContinued(continued!.stepId, continuedStep));
-      }
+    if (
+      continuedStep &&
+      continued?.eventId !== undefined &&
+      isRetiredBy(continuedStep.stored, stepId, { stepId: continued.stepId, eventId: continued.eventId })
+    ) {
+      entries.push(markContinued(continued.stepId, continuedStep));
     }
     return entries;
   }

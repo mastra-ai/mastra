@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { continuedResult, isRetiredBy, journalEntries, retiredPreviousStep } from '@internal/core/workflow-storage';
 import { ErrorDomain, ErrorCategory, MastraError } from '@mastra/core/error';
 import {
   applyStateColumnsWrite,
@@ -68,7 +69,6 @@ import {
   entryKey,
   entryResult,
   headerFields,
-  journalEntries,
   stateColumnsOf,
   STEP_KINDS,
   toEntries,
@@ -249,38 +249,6 @@ function storedStepIs(
     $eq: [{ $ifNull: [{ $getField: { field, input: step } }, null] }, { $literal: stored?.[field] ?? null }],
   }));
   return { $and: same };
-}
-
-/**
- * A step result written by a guarded continuation: the given result, keeping the stored
- * metadata it doesn't override, and marked so the continuation doesn't start again.
- */
-function continuedResult(
-  stored: { metadata?: Record<string, any> } | undefined,
-  given: StepResult<any, any, any, any>,
-): StepResult<any, any, any, any> {
-  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
-}
-
-/** Whether `stored` is still the successful result of the occurrence `previous.eventId` started. */
-function isRetiredBy(
-  stored: { status?: unknown; metadata?: Record<string, any> | null } | null | undefined,
-  stepId: string,
-  previous: { stepId: string; eventId: string },
-): boolean {
-  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
-}
-
-/** The predecessor a start guard retires along with the step it starts, keyed by its step id. */
-function retiredPreviousStep(
-  context: WorkflowRunState['context'],
-  stepId: string,
-  startGuard: WorkflowStepStartGuard | undefined,
-): Record<string, StepResult<any, any, any, any>> {
-  const previous = startGuard?.previousStep;
-  if (!previous) return {};
-  const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
-  return isRetiredBy(stored, stepId, previous) ? { [previous.stepId]: continuedResult(stored, previous.result) } : {};
 }
 
 export class WorkflowsStorageMongoDB extends WorkflowsStorage {
@@ -1283,8 +1251,9 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
     // A prune only marks the step: state and request context stay as stored.
     const stateWrite = pruneOnly ? {} : { state, statePatch };
-    const allSteps = { ...written, ...retired, ...retiredPreviousStep(context, stepId, startGuard) };
-    const entries = journalEntries(allSteps, stateWrite, false, stepPatches);
+    const previous = retiredPreviousStep(context, stepId, startGuard);
+    const allSteps = { ...written, ...retired, ...(previous && { [previous[0]]: previous[1] }) };
+    const entries: EntryInput[] = journalEntries(allSteps, stateWrite, false, stepPatches);
     // After the step entries, where `journalEntries` puts a step it is given.
     if (markedStepId !== undefined) {
       entries.splice(Object.keys(allSteps).length, 0, { kind: 'step', step_id: markedStepId, continued: true });
@@ -1557,13 +1526,14 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
           const unchanged = [storedStepIs(stepId, context[stepId], { whole })];
           if (previousStepId !== undefined) unchanged.push(storedStepIs(previousStepId, context[previousStepId]));
           const filter = { ...run, $expr: { $and: unchanged } };
+          const previous = retiredPreviousStep(context, stepId, startGuard);
           // A prune only marks the step: state and request context stay as stored.
           const updated = completionGuard?.pruneOnly
             ? await update(filter, { [stepId]: continuedResult(context[stepId], result) }, {}, session)
             : await update(
                 filter,
                 {
-                  ...retiredPreviousStep(context, stepId, startGuard),
+                  ...(previous && { [previous[0]]: previous[1] }),
                   [stepId]: mergeStepResult(context[stepId], result),
                   ...stateUpdate,
                 },
