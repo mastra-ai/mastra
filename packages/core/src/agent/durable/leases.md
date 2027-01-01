@@ -87,7 +87,9 @@ Runs of plain, durable and evented agents hold their thread through its row in m
 
 A plain run takes the same ownership claim, for its thread only. It saves no checkpoints while it runs, so a crashed one is never recovered: the next run takes the thread over. It gives the thread back once its reply is saved, before the caller's `onFinish`. A parked one keeps the row and gives up the claim. When storage can't be reached it goes on, since stopping would only lose the reply: it stops once storage says that another run took it over. Until its next renewal its claim may have expired, so its own server treats it as live (`ExecutionFence.isSurvivingHere`).
 
-Where storage can't hold threads, runs take the thread lease. Inngest agents always do.
+A message for a plain run of another server is stored for it. If that server crashed, the run never reads it, so the sender's server waits for the claim to end and then starts the message's turn.
+
+Where storage can't hold threads, and on old threads without a `resourceId`, runs take the thread lease. Inngest agents always do.
 
 ## Thread lease
 

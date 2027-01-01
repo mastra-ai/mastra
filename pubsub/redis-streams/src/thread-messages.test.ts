@@ -239,6 +239,37 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message from a server that never sa
   }, 180_000);
 });
 
+// Nobody can go on with the reply of a plain agent, so a server that is alive answers what was sent to it.
+describe.concurrent('plain: a message right after the server of the running reply was killed', () => {
+  it.for([
+    ['signal', 1],
+    ['signal', 2],
+    ['queue', 1],
+  ] as const)(
+    'sent with %s, is answered once with %i server(s) left',
+    async ([cmd, left], ctx) => {
+      const d = await startDeployment(ctx, 'plain');
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      await owner.kill();
+      const servers = await d.servers(...['one', 'two'].slice(0, left));
+
+      const reply = cmd === 'queue' ? 'queued' : 'signal';
+      const sent = await Promise.all(servers.map(server => server.ask({ cmd, text: 'direct: hello' }, reply)));
+      for (const answer of sent) expect(answer.error).toBeUndefined();
+
+      await until(() => d.events('model-open', 'B')[0], 'the answer');
+      await until(async () => (await d.threadRun()) === null, 'the thread to be free');
+      await new Promise(resolve => setTimeout(resolve, 3_000));
+      expect(d.events('model-open', 'B')).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    },
+    180_000,
+  );
+});
+
 // #31255, #33039: a message queued on one server joined the turn of another, and could overtake one queued before it.
 describe.concurrent.each(WITH_PLAIN)('%s: messages queued on several servers that follow the thread', engine => {
   it.for(['ends', 'is stopped', 'is approved'])(

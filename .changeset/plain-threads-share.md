@@ -34,7 +34,9 @@ When you upgrade with one of these, stop the old servers before the new ones tak
 
 **What else changes with them**
 
-- `sendMessage()` waits behind an open approval, also after a restart. Before, a restarted server answered it right away.
+- Messages wait until an open approval is answered, without a time limit and also after a restart. You can still answer the approval later. Before, they were answered after a restart or about 30 minutes.
 - After a crash, the next message in that thread can wait up to 15 seconds, also with a single server.
+- Each reply stores two small extra rows. [`retention`](https://mastra.ai/reference/storage/retention) can remove them.
+- Apps with `disableInit: true` must run the migrations before the new version starts.
 
 See [running across processes](https://mastra.ai/docs/signals/running-across-processes#threads-in-shared-storage).
