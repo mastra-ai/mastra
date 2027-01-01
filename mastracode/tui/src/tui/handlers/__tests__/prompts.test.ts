@@ -106,6 +106,30 @@ describe('handleSandboxAccessRequest', () => {
     expect(ctx.notify).not.toHaveBeenCalled();
     expect(state.chatContainer.invalidate).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { answer: "you can't have that", decision: 'declined', icon: '✗' },
+    { answer: 'no', decision: 'declined', icon: '✗' },
+    { answer: 'Y', decision: 'approved', icon: '✓' },
+    { answer: 'approve', decision: 'approved', icon: '✓' },
+  ])('shows and reports the custom response "$answer" as $decision', async ({ answer, decision, icon }) => {
+    const { ctx, state } = createCtx();
+    const runPermissionResult = vi.fn().mockResolvedValue(undefined);
+    (state as any).hookManager = { runPermissionResult };
+
+    const promise = handleSandboxAccessRequest(ctx, 'sandbox-1', '/tmp/project', 'Read workspace files');
+    const component = state.activeInlineQuestion!;
+    // Move past Yes and No to "Custom response...", then type the answer.
+    component.handleInput('\x1b[B');
+    component.handleInput('\x1b[B');
+    component.handleInput('\r');
+    component.submitTypedAnswer(answer);
+    await promise;
+
+    expect(runPermissionResult.mock.calls[0]![3]).toBe(decision);
+    expect(component.render(80).join('\n')).toContain(icon);
+    expect(state.session.respondToToolSuspension).toHaveBeenCalledWith({ toolCallId: 'sandbox-1', resumeData: answer });
+  });
 });
 
 describe('handleAskQuestion goal mode', () => {
