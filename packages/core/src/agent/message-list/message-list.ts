@@ -3084,7 +3084,7 @@ export class MessageList {
       latestMessageIsAfterSealedBoundary &&
       !hasSealedReplacementTarget &&
       !replacesEarlierMessage &&
-      !this.loadedPastOwnBoundary(latestMessage, messageV2, messageSource) &&
+      !this.loadedPastOwnTurn(latestMessage, messageV2, messageSource) &&
       MessageMerger.shouldMerge(latestMessage, messageV2, messageSource, isLatestFromMemory, this._agentNetworkAppend);
 
     if (shouldMerge && latestMessage) {
@@ -3217,17 +3217,42 @@ export class MessageList {
     return this;
   }
 
-  // A resumed run can load another run's reply after rotating its own ID. Draining a save
-  // clears the unsaved response set, but the persisted set still identifies our boundary.
-  private loadedPastOwnBoundary(latest: MastraDBMessage | undefined, incoming: MastraDBMessage, source: MessageSource) {
-    if (source !== 'response' || !latest || latest.id === incoming.id) return false;
-    const isOwn = (m: MastraDBMessage) => this.newResponseMessages.has(m) || this.newResponseMessagesPersisted.has(m);
-    if (!this.memoryMessages.has(latest) || isOwn(latest)) return false;
-    return this.messages.some(
-      m =>
-        isOwn(m) &&
-        (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary,
-    );
+  private loadedPastOwnTurn(latest: MastraDBMessage | undefined, incoming: MastraDBMessage, source: MessageSource) {
+    if (source !== 'response' || !latest || latest.id === incoming.id || !this.memoryMessages.has(latest)) return false;
+
+    // A save drains the pending sets, and a read-back can replace the object while keeping its ID.
+    const responseIds = new Set(Array.from(this.newResponseMessagesPersisted, m => m.id));
+    if (responseIds.has(latest.id)) return false;
+
+    // Clock skew can put stored history after any of this run's inputs. With retainFullInput,
+    // a client result can still answer the latest stored call without sharing its message ID.
+    // Read inputs in the order they were sent: an input that shares a stored row's ID takes that
+    // row's timestamp, so its place in the list can move across the question.
+    const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
+    const sent = Array.from(inputIds, id => this.getMessageById(id)).filter(m => m !== undefined);
+    // A result sent before the last question belongs to an earlier turn.
+    const question = sent.findLastIndex(m => m.role === 'user' || m.role === 'signal');
+    const continuingInput = sent.slice(question + 1).some(m => {
+      if (m.id === latest.id) return true;
+      return m.content.parts.some(
+        part =>
+          part.type === 'tool-invocation' &&
+          isClientToolInvocationUpdate(part.toolInvocation.state) &&
+          latest.content.parts.some(
+            stored =>
+              stored.type === 'tool-invocation' &&
+              stored.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+              advancesToolInvocationState(stored.toolInvocation.state, part.toolInvocation.state),
+          ),
+      );
+    });
+    return this.messages.some(m => {
+      if (!continuingInput && inputIds.has(m.id)) return true;
+      return (
+        responseIds.has(m.id) &&
+        (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary
+      );
+    });
   }
 
   private pushMessageToSource(messageV2: MastraDBMessage, messageSource: MessageSource) {
