@@ -6,7 +6,12 @@ import {
   KnowledgeImporterBase,
   parseKnowledgeImporterReplay,
 } from './define';
-import type { KnowledgeImporterClass, KnowledgeImporterContext, KnowledgeImporterReplayRecord } from './define';
+import type {
+  KnowledgeImporterBodies,
+  KnowledgeImporterClass,
+  KnowledgeImporterContext,
+  KnowledgeImporterReplayRecord,
+} from './define';
 import {
   KnowledgeImporterHostConflictError,
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
@@ -21,7 +26,6 @@ import type {
   KnowledgeImporterStartRunOptions,
 } from './host';
 import type {
-  KnowledgeImportDeclaration,
   KnowledgeImportItem,
   KnowledgeImportSequenceItem,
   KnowledgeImportRefusal,
@@ -417,6 +421,48 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
     return push(op);
   };
 
+  /** The pages `ctx.items.bodies.list` gave out, by ticket, and those filled since the last flush. */
+  const listed = new Map<string, string>();
+  const filling = new Set<string>();
+  /** `ctx.items.bodies`, on a host that takes it. */
+  const bodies = (listBodies: NonNullable<KnowledgeImporterHost['listBodies']>): KnowledgeImporterBodies => {
+    // A fill names its page only by ticket; `fingerprints` reads this run's own fills by sourceId.
+    return {
+      list: async ({ limit, cursor } = {}) => {
+        await flush();
+        const { items, nextCursor } = await withRetries(
+          () =>
+            listBodies({
+              runId,
+              generation,
+              ...(limit !== undefined ? { limit } : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+            }),
+          'mutation',
+        );
+        // A replay re-reads its selected records only.
+        const selected = replay ? items.filter(item => replay.some(r => r.sourceId === item.sourceId)) : items;
+        for (const { sourceId, ticket } of selected) listed.set(ticket, sourceId);
+        return { items: selected, ...(nextCursor !== undefined ? { nextCursor } : {}) };
+      },
+      fill: async ({ ticket, body, links, fingerprint }) => {
+        const sourceId = listed.get(ticket);
+        // Read back from the host once it lands: a fill that finds an edited page keeps no fingerprint.
+        if (sourceId !== undefined) {
+          sentFingerprints.delete(sourceId);
+          filling.add(sourceId);
+        }
+        await push({
+          op: 'fillBody',
+          ticket,
+          body,
+          ...(links !== undefined ? { links } : {}),
+          ...(fingerprint !== undefined ? { fingerprint } : {}),
+        });
+      },
+    };
+  };
+
   const finish = async (request: Omit<KnowledgeImporterFinishRequest, 'runId' | 'generation' | 'lastSeq'>) => {
     const result = await finishRun(
       host,
@@ -502,6 +548,8 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       },
     };
   };
+  const supportedBodies =
+    started.capabilities?.bodies && host.listBodies ? bodies(host.listBodies.bind(host)) : undefined;
   const ctx: KnowledgeImporterContext<any, string> = {
     signal: controller.signal,
     binding: { id: binding.id, target: binding.target },
@@ -532,8 +580,14 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       },
     },
     items: {
+      ...(supportedBodies && { bodies: supportedBodies }),
       upsert: (item: KnowledgeImportItem) => push({ op: 'upsert', item }),
-      declare: (item: KnowledgeImportDeclaration) => push({ op: 'declare', item }),
+      declare: async ({ deferBody, ...item }) => {
+        if (deferBody && !supportedBodies) {
+          throw new KnowledgeImporterHostConflictError('unsupported', 'This host does not support page fills.');
+        }
+        return push({ op: deferBody ? 'declareBody' : 'declare', item });
+      },
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
       sequenceItem: (sequence: string, sequenceItem: KnowledgeImportSequenceItem) =>
         sequenceOp({ op: 'sequenceItem', sequence, sequenceItem }),
@@ -552,6 +606,10 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
           }
         }
         if (!host.readFingerprints) return out;
+        if (unread.some(sourceId => filling.has(sourceId))) {
+          filling.clear();
+          await flush();
+        }
         for (let i = 0; i < unread.length; i += MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
           const sourceIds = unread.slice(i, i + MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ);
           // Only a shortcut: an item whose fingerprint can't be read is fetched again.

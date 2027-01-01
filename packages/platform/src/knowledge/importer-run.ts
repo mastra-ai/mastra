@@ -106,6 +106,8 @@ export function createImporterSessionHost(options: ImporterSessionHostOptions) {
     },
     flush: (flush: unknown) => call('flush', flush),
     heartbeat: (runId: string, generation: number) => call('heartbeat', { runId, generation }),
+    // Called only when the claim said the API takes bodies.
+    listBodies: (request: unknown) => call('bodies', request),
     finishRun: (request: unknown) => call('finish', request),
   };
 }

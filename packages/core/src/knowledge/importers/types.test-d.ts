@@ -9,6 +9,12 @@ import type {
 } from './index';
 
 describe('Knowledge importer public types', () => {
+  it('offers deferBody only on declarations', () => {
+    type Items = KnowledgeImporterContext['items'];
+    expectTypeOf<Parameters<Items['declare']>[0]['deferBody']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Parameters<Items['upsert']>[0]>().not.toHaveProperty('deferBody');
+  });
+
   it('types import() settings as the parsed side of the schema and credentials as the declared slots', () => {
     class HelpSpot extends KnowledgeImporter({
       id: 'helpspot',

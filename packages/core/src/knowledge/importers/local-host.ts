@@ -15,6 +15,7 @@ import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
 import { KnowledgeImporterHostError } from './define';
 import {
+  MAX_KNOWLEDGE_IMPORT_BODY_LIST,
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
   MAX_KNOWLEDGE_IMPORT_ITEM_READ,
   MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST,
@@ -43,11 +44,15 @@ import {
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
   knowledgeImportBodyHash,
+  knowledgeImportBodyQueue,
+  knowledgeImportBodyTicket,
   parseKnowledgeImportTarget,
 } from './sink';
 import type { ImportWork, KnowledgeImportEmbedJob } from './sink';
-import { isKnowledgeImporterSequenceOp } from './types';
+import { isKnowledgeImporterBodyOp, isKnowledgeImporterSequenceOp } from './types';
 import type {
+  KnowledgeImportBodyCounts,
+  KnowledgeImportBodyFill,
   KnowledgeImportCounts,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterFlush,
@@ -250,10 +255,17 @@ class AdmitRefusal extends Error {
   }
 }
 
-/** What this host takes: sequence ops only over a store that has sequence storage. */
+/** What this host takes: sequence and body ops only over a store that has their storage. */
 const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
   contract: 2,
   sequences: !!storage.sequences,
+  bodies: !!(
+    storage.importers?.listPageFills &&
+    storage.importers.declarePageFills &&
+    storage.importers.lockPageFills &&
+    storage.importers.dropPageFills &&
+    storage.importers.takeEditedPageFills
+  ),
 });
 
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
@@ -351,6 +363,10 @@ const ITEM_COUNTS = ['created', 'updated', 'unchanged', 'removed', 'refused'] as
 const flatItemCounts = (items: KnowledgeImportItemCounts) =>
   Object.fromEntries(ITEM_COUNTS.map(key => [`items.${key}`, items[key]]));
 
+const BODY_COUNTS = ['filled', 'skippedEdited', 'stale'] as const;
+const flatBodyCounts = (bodies: KnowledgeImportBodyCounts) =>
+  Object.fromEntries(BODY_COUNTS.map(key => [`bodies.${key}`, bodies[key]]));
+
 const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts => ({
   created: counts.created ?? 0,
   updated: counts.updated ?? 0,
@@ -368,6 +384,15 @@ const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts =>
           unchanged: counts['items.unchanged'] ?? 0,
           removed: counts['items.removed'] ?? 0,
           refused: counts['items.refused'] ?? 0,
+        },
+      }
+    : {}),
+  ...(BODY_COUNTS.some(key => `bodies.${key}` in counts)
+    ? {
+        bodies: {
+          filled: counts['bodies.filled'] ?? 0,
+          skippedEdited: counts['bodies.skippedEdited'] ?? 0,
+          stale: counts['bodies.stale'] ?? 0,
         },
       }
     : {}),
@@ -823,15 +848,31 @@ export function createLocalKnowledgeImporterHost(
       }
       const pageOps: KnowledgeImporterPageOp[] = [];
       const sequenceOps: KnowledgeImporterSequenceOp[] = [];
+      const fills: KnowledgeImportBodyFill[] = [];
+      // Declared items whose text is still to come, unless a later op in the flush says otherwise.
+      const awaiting = new Set<string>();
       for (const op of body.ops) {
         if (isKnowledgeImporterSequenceOp(op)) sequenceOps.push(op);
-        else pageOps.push(op);
+        else if (op.op === 'fillBody') {
+          const { op: _op, ...fill } = op;
+          fills.push(fill);
+        } else if (op.op === 'declareBody') {
+          awaiting.add(op.item.sourceId);
+          pageOps.push({ op: 'declare', item: op.item });
+        } else {
+          if (op.op !== 'declare') awaiting.delete(op.op === 'remove' ? op.sourceId : op.item.sourceId);
+          pageOps.push(op);
+        }
       }
+      const bodyOps = body.ops.some(isKnowledgeImporterBodyOp);
       // A store without sequence storage takes no sequence items or declarations: the whole flush is
       // refused before anything applies.
       const declaresSequence = pageOps.some(op => op.op !== 'remove' && op.item.sequence);
-      if ((sequenceOps.length > 0 || declaresSequence) && !localCapabilities(storage).sequences) {
+      if ((sequenceOps.length > 0 || declaresSequence) && !storage.sequences) {
         throw conflict('unsupported', 'This host takes no sequences; nothing in the flush was applied.');
+      }
+      if (bodyOps && !localCapabilities(storage).bodies) {
+        throw conflict('unsupported', 'This host takes no text for pages saved before it; nothing was applied.');
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
@@ -937,6 +978,8 @@ export function createLocalKnowledgeImporterHost(
                     ? { op: 'upsert' as const, item: { ...op.item, schema } }
                     : { op: 'declare' as const, item: { ...op.item, schema } };
                 }),
+                awaiting,
+                ...(fills.length ? { fills } : {}),
                 provenance: { author: resolvedAuthor.author },
                 // After a settle slice timed out, the next uses half as many nodes; after three in a
                 // row the run stops settling (O3 §C″).
@@ -983,6 +1026,19 @@ export function createLocalKnowledgeImporterHost(
               });
               enter('receipt');
               settling = wasSettling;
+              // Pages a person saved since the last run are reported by the first flush of this one.
+              const edited =
+                bodyOps || flush.seq === 1
+                  ? ((await importers.takeEditedPageFills?.(knowledgeImportBodyQueue(binding.id))) ?? 0)
+                  : 0;
+              const bodies =
+                applied.bodies || edited
+                  ? {
+                      filled: applied.bodies?.filled ?? 0,
+                      skippedEdited: (applied.bodies?.skippedEdited ?? 0) + edited,
+                      stale: applied.bodies?.stale ?? 0,
+                    }
+                  : undefined;
               const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
@@ -1037,6 +1093,7 @@ export function createLocalKnowledgeImporterHost(
                 seq: flush.seq,
                 ...applied.counts,
                 ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
+                ...(bodies ? { bodies } : {}),
                 refused: refused.map(({ sourceId, externalId, reason }) => ({
                   sourceId: storableText(sourceId),
                   ...(externalId !== undefined ? { externalId: storableText(externalId) } : {}),
@@ -1055,6 +1112,7 @@ export function createLocalKnowledgeImporterHost(
                 counts: {
                   ...applied.counts,
                   ...(sequenceOps.length > 0 ? flatItemCounts(sequenced.items) : {}),
+                  ...(bodies ? flatBodyCounts(bodies) : {}),
                   refused: refused.length,
                   settled: settled?.settled ?? 0,
                   ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
@@ -1166,6 +1224,29 @@ export function createLocalKnowledgeImporterHost(
         const out: Record<string, string> = Object.create(null);
         for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
         return out;
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async listBodies({ runId, generation, limit = MAX_KNOWLEDGE_IMPORT_BODY_LIST, cursor }) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_KNOWLEDGE_IMPORT_BODY_LIST) {
+        throw new KnowledgeImporterHostError(`limit must be 1 to ${MAX_KNOWLEDGE_IMPORT_BODY_LIST}.`, 400);
+      }
+      try {
+        const { importers, bindingId } = await readableTarget(runId, generation);
+        if (!importers.listPageFills) {
+          throw conflict('unsupported', 'This host keeps no list of pages waiting for their text.');
+        }
+        const { items, next } = await importers.listPageFills({
+          ...knowledgeImportBodyQueue(bindingId),
+          limit,
+          ...(cursor !== undefined ? { after: cursor } : {}),
+        });
+        return {
+          items: items.map(page => ({ sourceId: page.sourceId, ticket: knowledgeImportBodyTicket(page) })),
+          ...(next !== null ? { nextCursor: next } : {}),
+        };
       } catch (error) {
         throw hostError(error);
       }

@@ -12,7 +12,12 @@ import type {
 } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
-import type { KnowledgeImportDeclaration, KnowledgeImportItem, KnowledgeImportSequenceItem } from './types';
+import type {
+  KnowledgeImportBodyFill,
+  KnowledgeImportDeclaration,
+  KnowledgeImportItem,
+  KnowledgeImportSequenceItem,
+} from './types';
 
 /** @experimental */
 export interface KnowledgeImporterCredentialSlot {
@@ -22,12 +27,39 @@ export interface KnowledgeImporterCredentialSlot {
 }
 
 /**
+ * Saves the page tree first and each page's text later, over as many runs as it takes. Knowledge
+ * keeps the list of pages that still wait, so an importer needs no list of its own.
+ * @experimental
+ */
+export interface KnowledgeImporterBodies {
+  /**
+   * This binding's pages that still wait, by sourceId, from any run. Sends buffered writes first.
+   * Pass `nextCursor` back to read on; start without one to try skipped pages again.
+   */
+  list(options?: { limit?: number; cursor?: string }): Promise<{
+    items: { sourceId: string; ticket: string }[];
+    nextCursor?: string;
+  }>;
+  /**
+   * Writes the page's first text, unless someone saved its text since it was declared: theirs is
+   * kept, and the run counts it as `bodies.skippedEdited`. To replace a page's text whatever it
+   * holds, use `items.upsert`. When a fetch fails, don't fill: the page keeps waiting.
+   */
+  fill(fill: KnowledgeImportBodyFill): Promise<void>;
+}
+
+/**
  * Buffered writes. They reach Knowledge in the next flush: when the buffer fills, when
  * `state.set` is called, and when `import` returns. Await them, so a full buffer can flush.
  */
 export interface KnowledgeImporterItems {
   upsert(item: KnowledgeImportItem): Promise<void>;
-  declare(item: KnowledgeImportDeclaration): Promise<void>;
+  /**
+   * Creates an empty page or keeps an existing page's text. Set `deferBody: true` to list a new
+   * page for its first fill. On a sequence page this applies to the page, not its sequence items.
+   * This option refuses another owner's page as `occupied` and requires a host that supports fills.
+   */
+  declare(item: KnowledgeImportDeclaration & { deferBody?: boolean }): Promise<void>;
   /** Only on a positive signal from the source (archived, trashed), never because an item was missing. */
   remove(sourceId: string): Promise<void>;
   /**
@@ -55,6 +87,11 @@ export interface KnowledgeImporterItems {
    * @experimental
    */
   lookup?(sourceIds: string[]): Promise<Record<string, KnowledgeImporterItemView>>;
+  /**
+   * Undefined when the host does not support saving pages before their text.
+   * @experimental
+   */
+  bodies?: KnowledgeImporterBodies;
 }
 
 /**
