@@ -65,6 +65,19 @@ import type { Row, Statement, TransactionBody } from '../../transactions/plan';
 import { write } from '../../transactions/plan';
 import { deserializeValue, inJsonArray, isArrayOfRecords } from '../utils';
 
+// SQLite's BINARY collation compares UTF-8 bytes, not locale or UTF-16 order.
+const encoder = new TextEncoder();
+function compareIds(left: string, right: string) {
+  const a = encoder.encode(left);
+  const b = encoder.encode(right);
+  for (const [i, byte] of a.entries()) {
+    const other = b[i];
+    if (other === undefined) return 1;
+    if (byte !== other) return byte - other;
+  }
+  return a.length - b.length;
+}
+
 function addSqliteMetadataFilter(
   conditions: string[],
   params: unknown[],
@@ -167,9 +180,38 @@ export class MemoryStorageD1 extends MemoryStorage {
       ifNotExists: Object.keys(SIGNAL_THREAD_COLUMNS),
     });
     const messages = this.#db.getTableName(TABLE_MESSAGES);
-    await this.#db.executeQuery({
-      sql: `CREATE INDEX IF NOT EXISTS ${messages}_thread_createdat_idx ON ${messages} (thread_id, createdAt)`,
-    });
+    const index = `${messages}_thread_createdat_id_idx`;
+    try {
+      await this.#db.executeQuery({
+        sql: `CREATE INDEX IF NOT EXISTS ${index} ON ${messages} (thread_id, createdAt, id)`,
+      });
+    } catch (error) {
+      this.logger?.warn?.(
+        `Failed to create index ${index}. Message lookups will read more rows until it exists.`,
+        error,
+      );
+      return;
+    }
+
+    // With both indexes SQLite can pick the shorter one and sort the whole thread.
+    // Match only our exact definitions: SQLite omits IF NOT EXISTS in sqlite_master.
+    const previous = `${messages}_thread_createdat_idx`;
+    try {
+      const definitions = await this.#db.executeQuery({
+        sql: `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name IN (?, ?)`,
+        params: [messages, previous, index],
+      });
+      if (!isArrayOfRecords(definitions)) return;
+      const statements = definitions.map(row => row.sql);
+      if (
+        statements.includes(`CREATE INDEX ${previous} ON ${messages} (thread_id, createdAt)`) &&
+        statements.includes(`CREATE INDEX ${index} ON ${messages} (thread_id, createdAt, id)`)
+      ) {
+        await this.#db.executeQuery({ sql: `DROP INDEX IF EXISTS ${previous}` });
+      }
+    } catch (error) {
+      this.logger?.warn?.(`Could not retire index ${previous}. Message pages may read more rows.`, error);
+    }
   }
 
   async prune(policies: Record<string, TableRetentionPolicy>, options?: PruneOptions): Promise<PruneResult[]> {
@@ -969,7 +1011,7 @@ export class MemoryStorageD1 extends MemoryStorage {
       const bValue = isDateField ? new Date((b as any)[field]).getTime() : (b as any)[field];
 
       if (aValue === bValue) {
-        return a.id.localeCompare(b.id);
+        return direction === 'ASC' ? compareIds(a.id, b.id) : compareIds(b.id, a.id);
       }
 
       if (typeof aValue === 'number' && typeof bValue === 'number') {
@@ -994,84 +1036,39 @@ export class MemoryStorageD1 extends MemoryStorage {
     const tableName = this.#db.getTableName(TABLE_MESSAGES);
     const resourceCondition = resourceId ? ` AND resourceId = ?` : '';
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
-    const targetIds = include.map(inc => inc.id).filter(Boolean);
-    if (targetIds.length === 0) return null;
-
-    const targetResult = await this.#db.executeQuery({
-      sql: `SELECT id, thread_id, createdAt FROM ${tableName} WHERE ${inJsonArray('id')}${resourceCondition}`,
-      params: resourceId ? [JSON.stringify(targetIds), resourceId] : [JSON.stringify(targetIds)],
+    const columns = 'id, content, role, type, createdAt, thread_id AS threadId, resourceId';
+    const scope = resourceId ? [resourceId] : [];
+    const targets = await this.#db.executeQuery({
+      sql: `SELECT ${columns} FROM ${tableName} WHERE ${inJsonArray('id')}${resourceCondition}`,
+      params: [JSON.stringify(include.map(item => item.id)), ...scope],
+    });
+    if (!isArrayOfRecords(targets)) return [];
+    const byId = new Map(targets.map(row => [row.id, row]));
+    const allMessages = [...targets];
+    const windows = include.flatMap(({ id, withPreviousMessages = 0, withNextMessages = 0 }) => {
+      const target = byId.get(id);
+      if (!target) return [];
+      return [
+        { target, limit: withPreviousMessages, op: '<', direction: 'DESC' },
+        { target, limit: withNextMessages, op: '>', direction: 'ASC' },
+      ].filter(window => window.limit > 0);
     });
 
-    if (!Array.isArray(targetResult) || targetResult.length === 0) return null;
-
-    const targetMap = new Map(
-      targetResult.map((r: any) => [r.id as string, { threadId: r.thread_id as string, createdAt: r.createdAt }]),
-    );
-
-    // Phase 2: Build cursor-based subqueries and execute in batches to stay under
-    // D1's compound SELECT limit. D1 sets SQLITE_LIMIT_COMPOUND_SELECT well below
-    // SQLite's default of 500 — empirically it fails at 10 terms, so we use a
-    // conservative batch size of 5 terms.
-    const MAX_UNION_TERMS = 5;
-    const unionQueries: string[] = [];
-    const unionParams: any[] = [];
-    const allMessages: Record<string, any>[] = [];
-
-    const flushBatch = async () => {
-      if (unionQueries.length === 0) return;
-      const sql =
-        unionQueries.length === 1
-          ? unionQueries[0]!
-          : `${unionQueries.join(' UNION ALL ')} ORDER BY createdAt ASC, id ASC`;
-      const result = await this.#db.executeQuery({ sql, params: unionParams });
-      if (Array.isArray(result)) {
-        allMessages.push(...result);
-      }
-      unionQueries.length = 0;
-      unionParams.length = 0;
-    };
-
-    for (const inc of include) {
-      const { id, withPreviousMessages = 0, withNextMessages = 0 } = inc;
-      const target = targetMap.get(id);
-      if (!target) continue;
-
-      // Check if adding this target's subqueries would exceed the batch limit
-      const termsNeeded = withNextMessages > 0 ? 2 : 1;
-      if (unionQueries.length + termsNeeded > MAX_UNION_TERMS) {
-        await flushBatch();
-      }
-
-      unionQueries.push(`SELECT * FROM (
-        SELECT id, content, role, type, createdAt, thread_id AS threadId, resourceId
-        FROM ${tableName}
-        WHERE thread_id = ?
-          AND createdAt <= ?${resourceCondition}
-        ORDER BY createdAt DESC, id DESC
-        LIMIT ?
-      )`);
-      unionParams.push(target.threadId, target.createdAt);
-      if (resourceId) unionParams.push(resourceId);
-      unionParams.push(withPreviousMessages + 1);
-
-      if (withNextMessages > 0) {
-        unionQueries.push(`SELECT * FROM (
-          SELECT id, content, role, type, createdAt, thread_id AS threadId, resourceId
-          FROM ${tableName}
-          WHERE thread_id = ?
-            AND createdAt > ?${resourceCondition}
-          ORDER BY createdAt ASC, id ASC
-          LIMIT ?
-        )`);
-        unionParams.push(target.threadId, target.createdAt);
-        if (resourceId) unionParams.push(resourceId);
-        unionParams.push(withNextMessages);
-      }
+    // D1 allows at most five terms in a compound SELECT.
+    const maxTerms = 5;
+    for (let start = 0; start < windows.length; start += maxTerms) {
+      const params: (string | number)[] = [];
+      const terms = windows.slice(start, start + maxTerms).map(({ target, limit, op, direction }) => {
+        params.push(String(target.threadId), ...scope, String(target.createdAt), String(target.id), limit);
+        return `SELECT * FROM (
+          SELECT ${columns} FROM ${tableName}
+          WHERE thread_id = ?${resourceCondition} AND (createdAt, id) ${op} (?, ?)
+          ORDER BY createdAt ${direction}, id ${direction} LIMIT ?
+        )`;
+      });
+      const rows = await this.#db.executeQuery({ sql: terms.join(' UNION ALL '), params });
+      if (isArrayOfRecords(rows)) allMessages.push(...rows);
     }
-
-    await flushBatch();
 
     // Parse message content and deduplicate
     const seen = new Set<string>();
@@ -1273,7 +1270,7 @@ export class MemoryStorageD1 extends MemoryStorage {
         };
       }
 
-      query += ` ORDER BY "${field}" ${direction}`;
+      query += ` ORDER BY "${field}" ${direction}, id ${direction}`;
 
       // Apply pagination
       if (perPage !== Number.MAX_SAFE_INTEGER) {
