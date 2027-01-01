@@ -2,8 +2,8 @@ import type { AgentChannels } from '@mastra/core/channels';
 
 import { MEMORY_FAILURE_ABORT_REASON } from '../../tools/run-watch.js';
 import type { RunReportSession } from '../../tools/run-watch.js';
-import { sessionLink } from './channel-reply-processor.js';
 import { runErrorCard } from './run-error-card.js';
+import { sessionLink } from './session-links.js';
 
 /** What of a session the post needs: its events, and where its run happened. */
 export interface MemoryFailureSession extends RunReportSession {

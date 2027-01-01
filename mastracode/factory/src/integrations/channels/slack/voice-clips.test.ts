@@ -4,8 +4,8 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { factoryProjectSettingsUserId } from '../../storage/domains/projects/base.js';
-import { createFactoryStorageForTests } from '../../storage/test-utils.js';
+import { factoryProjectSettingsUserId } from '../../../storage/domains/projects/base.js';
+import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import { transcribeVoiceClips, VOICE_CLIP_TIMEOUT_MS, voiceClipFailureCard } from './voice-clips.js';
 import type { VoiceClipReport } from './voice-clips.js';
 

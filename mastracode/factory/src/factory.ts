@@ -95,6 +95,7 @@ import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
+import { observeSessionMemoryFailurePosts } from './integrations/channels/memory-failure-post.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import {
@@ -134,7 +135,6 @@ import { isPlatformConnectEventSource } from './integrations/platform/foundation
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
 import { postedRunErrorReset, withRunErrorsPostedOnce } from './integrations/posted-run-error.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
-import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';

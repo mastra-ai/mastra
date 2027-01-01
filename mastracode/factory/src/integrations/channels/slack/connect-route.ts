@@ -1,10 +1,12 @@
 import { registerApiRoute } from '@mastra/core/server';
 import type { ApiRoute } from '@mastra/core/server';
-import { loose } from '../../routes/route.js';
-import type { RouteAuth } from '../../routes/route.js';
-import type { StateSigner } from '../../state-signing.js';
-import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
-import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
+import { loose } from '../../../routes/route.js';
+import type { RouteAuth } from '../../../routes/route.js';
+import type { StateSigner } from '../../../state-signing.js';
+import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../../storage/domains/channel-identity/base.js';
+import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
+import { replayQuery } from '../gate.js';
+import type { ReplayRef } from '../gate.js';
 
 /**
  * Payload shape for the Connections list: the platform sender key +
@@ -65,45 +67,24 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
   }
 }
 
-/**
- * The Slack message a Connect card turned away, carried through the connect
- * flow so it can run once the sender is connected. Unsigned on purpose: the
- * replay only runs when the message's author is the Slack account that just
- * connected (see `replayTurnedAwayMention`), so a forged reference can at
- * most re-run the connecting user's own message.
- */
-export interface SlackReplayRef {
-  threadId: string;
-  messageId: string;
-}
-
 const MAX_REPLAY_REF_LENGTH = 200;
 
-function readReplayRef(threadId: string | undefined, messageId: string | undefined): SlackReplayRef | null {
+function readReplayRef(threadId: string | undefined, messageId: string | undefined): ReplayRef | null {
   if (!threadId || !messageId) return null;
   if (threadId.length > MAX_REPLAY_REF_LENGTH || messageId.length > MAX_REPLAY_REF_LENGTH) return null;
   return { threadId, messageId };
 }
 
-function replayQuery(ref: SlackReplayRef): string {
-  return new URLSearchParams({ thread: ref.threadId, message: ref.messageId }).toString();
-}
-
-function parseReplayState(value: string | undefined): SlackReplayRef | null {
+function parseReplayState(value: string | undefined): ReplayRef | null {
   if (!value) return null;
   try {
-    const parsed = JSON.parse(value) as Partial<SlackReplayRef>;
+    const parsed = JSON.parse(value) as Partial<ReplayRef>;
     return typeof parsed.threadId === 'string' && typeof parsed.messageId === 'string'
       ? readReplayRef(parsed.threadId, parsed.messageId)
       : null;
   } catch {
     return null;
   }
-}
-
-/** Link from a Connect card to the connect flow, naming the message to run afterwards. */
-export function slackConnectUrl(publicUrl: string, replay?: SlackReplayRef): string {
-  return `${publicUrl}/connect/slack${replay ? `?${replayQuery(replay)}` : ''}`;
 }
 
 /**
@@ -133,7 +114,7 @@ export function createSlackConnectRoutes(deps: {
    * default factory is set, to run the message that card turned away. Not
    * awaited: the redirect back to the web app doesn't wait for the run.
    */
-  onAccountLinked?: (key: ChannelAccountLinkKey, replay: SlackReplayRef) => Promise<void>;
+  onAccountLinked?: (key: ChannelAccountLinkKey, replay: ReplayRef) => Promise<void>;
 }): ApiRoute[] {
   const { auth, accountLinks, tenantStateSigner, oidc, projects, onAccountLinked } = deps;
   const oidcEnabled = Boolean(oidc && tenantStateSigner);
