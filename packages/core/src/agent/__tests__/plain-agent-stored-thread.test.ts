@@ -178,6 +178,31 @@ describe('replies of plain agents on several servers', () => {
     expect(await chat.holder()).toBeNull();
   }, 30_000);
 
+  it('do not lose a message they read when their time runs out during the next read', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    const store = (await chat.storage.getStore('memory'))!;
+    const list = store.listPendingSignals.bind(store);
+    const listen = vi.spyOn(agentThreadStreamRuntime, 'subscribePendingSignals');
+    const nextRead = chat.hold('next read');
+    let reads = 0;
+    vi.spyOn(store, 'listPendingSignals').mockImplementation(async args => {
+      // From here on, the model call is about to start.
+      if (listen.mock.calls.length > 0) reads++;
+      // Stored during this read, so it is taken now and announced, and the announcement causes another read.
+      if (reads === 1) await a.sendMessage('and this', target).accepted;
+      if (reads === 2) await nextRead.opened;
+      return list(args);
+    });
+
+    await readAll(await a.stream('first', { memory, modelSettings: { timeout: { totalMs: 500 } } }));
+
+    expect(reads).toBeGreaterThanOrEqual(2);
+    const waiting = JSON.stringify(await list({ threadId: memory.thread }));
+    expect([...(await chat.savedTexts()), waiting].join()).toContain('and this');
+    nextRead();
+  }, 30_000);
+
   // #27999: Redis still named the ended reply as the holder of the thread, so the message went to it and was lost.
   it('have a message that another server sends as they end answered once, also when the bus releases leases late', async () => {
     const chat = new Conversation();
