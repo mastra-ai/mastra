@@ -34,11 +34,16 @@ import type {
   VoiceSettingsResponse,
   WorkspaceChangePatches,
   WorkspaceChanges,
+  WorkspaceChangesRepository,
   WorkspaceChangesScope,
+  WorkspaceChangeStatus,
   WorkspaceFile,
   WorkspaceFileIndex,
+  WorkspacePatchOmission,
   WorkspaceRenderedListing,
+  WorkspaceTreeEntry,
   WorkspaceTreeListing,
+  WorkspaceUnavailableReason,
 } from '@internal/factory-contract';
 import type { ClientOptions } from '../types';
 
@@ -79,11 +84,16 @@ export type {
   VoiceSettingsResponse,
   WorkspaceChangePatches,
   WorkspaceChanges,
+  WorkspaceChangesRepository,
   WorkspaceChangesScope,
+  WorkspaceChangeStatus,
   WorkspaceFile,
   WorkspaceFileIndex,
+  WorkspacePatchOmission,
   WorkspaceRenderedListing,
+  WorkspaceTreeEntry,
   WorkspaceTreeListing,
+  WorkspaceUnavailableReason,
 };
 
 export interface FactoryWebOptions {

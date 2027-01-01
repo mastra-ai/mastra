@@ -1,26 +1,10 @@
 import type { WorkspaceChange } from '@mastra/client-js';
+import type { ReactNode } from 'react';
 
-/** Past this many files the overview draws one tile per file instead of a row each. */
-export const FILE_ROWS_LIMIT = 6;
+import { pluralize } from '@/lib/string';
 
-const MOSAIC_ROWS = 2;
-// The mosaic's `size-2.5` tiles and `gap-0.5`.
-const TILE_SIZE = 10;
-const TILE_GAP = 2;
-const LIGHTEST_TILE = 0.36;
-const DARKEST_TILE = 0.94;
-
-export type ChangeTone = 'conflict' | 'addition' | 'deletion' | 'unsized';
-
-export function changeLines({ additions, deletions }: WorkspaceChange): number {
-  return (additions ?? 0) + (deletions ?? 0);
-}
-
-export function changeTone(change: WorkspaceChange): ChangeTone {
-  if (change.status === 'conflicted') return 'conflict';
-  if (change.additions === undefined && change.deletions === undefined) return 'unsized';
-  return (change.deletions ?? 0) > (change.additions ?? 0) ? 'deletion' : 'addition';
-}
+/** The changes card draws a tile per file up to this many, then counts the rest. */
+export const CHANGE_TILES_LIMIT = 4;
 
 /** Conflicts lead: they are what blocks the branch. */
 export function overviewOrder(changes: readonly WorkspaceChange[]): WorkspaceChange[] {
@@ -41,18 +25,55 @@ export function splitPath(path: string): { name: string; directory: string } {
     : { name: path.slice(slash + 1), directory: path.slice(0, slash) };
 }
 
-export function mosaicCapacity(width: number): number {
-  return Math.max(1, Math.floor((width + TILE_GAP) / (TILE_SIZE + TILE_GAP))) * MOSAIC_ROWS;
-}
-
-/** Log scale, so one huge file does not wash every other tile out to the lightest shade. */
-export function tileOpacity(lines: number, largest: number): number {
-  if (largest <= 0) return LIGHTEST_TILE;
-  const share = Math.log1p(lines) / Math.log1p(largest);
-  return LIGHTEST_TILE + (DARKEST_TILE - LIGHTEST_TILE) * share;
-}
-
+/** The part of a file's changed lines that were added, from 0 to 1; undefined when its lines aren't known. */
 export function additionShare({ additions = 0, deletions = 0 }: WorkspaceChange): number | undefined {
   const lines = additions + deletions;
   return lines === 0 ? undefined : additions / lines;
+}
+
+interface WorkspaceRepositoryCounts {
+  total: number;
+  changed: number;
+  unreadable: number;
+}
+
+interface WorkspaceChangeStats {
+  files: readonly WorkspaceChange[];
+  additions?: number;
+  deletions?: number;
+  repositories?: WorkspaceRepositoryCounts;
+}
+
+/** Changes that open a workspace, even one whose files are all it can show. */
+export type OpenableChanges =
+  | { state: 'unread' }
+  | { state: 'loading' }
+  | { state: 'files-only' }
+  | { state: 'read'; stats: WorkspaceChangeStats };
+
+/** `unreachable`: neither changes nor files can be read, so the card says why instead of opening. */
+export type WorkspaceChangesSummary = OpenableChanges | { state: 'unreachable'; notice: ReactNode };
+
+function filesLabel({ files, repositories }: WorkspaceChangeStats): string {
+  const label = pluralize(files.length, 'file');
+  if (!repositories || files.length === 0) return label;
+  return `${label} in ${repositories.changed} of ${repositories.total} repos`;
+}
+
+function unreadableLabel({ repositories }: WorkspaceChangeStats): string | undefined {
+  return repositories?.unreadable ? `${pluralize(repositories.unreadable, 'repo')} unreadable` : undefined;
+}
+
+function conflictsLabel({ files }: WorkspaceChangeStats): string | undefined {
+  const conflicts = conflictCount(files);
+  return conflicts > 0 ? pluralize(conflicts, 'conflict') : undefined;
+}
+
+export function changesName(changes: OpenableChanges): string {
+  if (changes.state === 'loading') return 'Changes, loading';
+  if (changes.state === 'files-only') return 'Show files';
+  if (changes.state === 'unread') return 'Show changes';
+  return ['Changes', filesLabel(changes.stats), conflictsLabel(changes.stats), unreadableLabel(changes.stats)]
+    .filter(Boolean)
+    .join(', ');
 }

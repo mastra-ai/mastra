@@ -128,6 +128,16 @@
         "default": "./dist/fs-routing/index.cjs"
       }
     },
+    "./stored-agents": {
+      "import": {
+        "types": "./dist/stored-agents/index.d.ts",
+        "default": "./dist/stored-agents/index.js"
+      },
+      "require": {
+        "types": "./dist/stored-agents/index.d.cts",
+        "default": "./dist/stored-agents/index.cjs"
+      }
+    },
     "./tool-args-order": {
       "import": {
         "types": "./dist/tool-args-order/index.d.ts",

@@ -1,11 +1,11 @@
-import { Octokit } from '@octokit/rest';
 import fs from 'node:fs';
-import * as fsExtra from 'fs-extra/esm';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
-import dotenv from 'dotenv';
+import { execFileSync, spawnSync } from 'node:child_process';
 
-dotenv.config();
+// Local runs can keep their settings in a .env file; CI passes them as environment variables.
+if (fs.existsSync('.env')) {
+  process.loadEnvFile();
+}
 
 // Configuration
 const TEMPLATES_DIR = path.join(process.cwd(), 'templates');
@@ -13,6 +13,14 @@ const ORGANIZATION = process.env.ORGANIZATION;
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const USERNAME = process.env.USERNAME;
 const EMAIL = process.env.EMAIL;
+const GITHUB_API_URL = process.env.GITHUB_API_URL || 'https://api.github.com';
+// 'sync' (default): push template code to repositories that already exist. Needs only contents: write.
+// 'create': create missing template repositories and refresh descriptions. Needs administration: write,
+// so it only runs from the manually dispatched job in sync-templates.yml.
+const MODE = process.env.MODE || 'sync';
+
+// Only these directories are template repositories. Keep in sync with the list step in sync-templates.yml.
+const TEMPLATE_NAME = /^(template-[a-z0-9-]+|weather-agent)$/;
 
 // Validate required environment variables
 const requiredEnvVars = { ORGANIZATION, GITHUB_TOKEN, USERNAME, EMAIL };
@@ -22,196 +30,190 @@ for (const [name, value] of Object.entries(requiredEnvVars)) {
     process.exit(1);
   }
 }
+if (MODE !== 'sync' && MODE !== 'create') {
+  console.error(`Error: MODE must be 'sync' or 'create', got '${MODE}'`);
+  process.exit(1);
+}
 
-// Initialize Octokit
-const octokit = new Octokit({
-  auth: GITHUB_TOKEN,
-});
+async function github(method, apiPath, body) {
+  const response = await fetch(`${GITHUB_API_URL}${apiPath}`, {
+    method,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${GITHUB_TOKEN}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return response;
+}
+
+async function expectOk(response, action) {
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`${action} failed: HTTP ${response.status} ${text}`);
+  }
+}
 
 async function main() {
-  try {
-    // Get all template directories
-    const templateDirs = fs
-      .readdirSync(TEMPLATES_DIR)
-      .filter(file => fs.statSync(path.join(TEMPLATES_DIR, file)).isDirectory());
+  const allDirs = fs
+    .readdirSync(TEMPLATES_DIR)
+    .filter(file => fs.statSync(path.join(TEMPLATES_DIR, file)).isDirectory());
 
-    console.log(`Found ${templateDirs.length} templates: ${templateDirs.join(', ')}`);
+  const templateDirs = [];
+  for (const dir of allDirs) {
+    if (TEMPLATE_NAME.test(dir)) {
+      templateDirs.push(dir);
+    } else {
+      console.log(`::warning::Skipping templates/${dir}: not a template-* directory or weather-agent`);
+    }
+  }
 
-    // Process each template
-    for (const templateName of templateDirs) {
+  console.log(`Found ${templateDirs.length} templates: ${templateDirs.join(', ')}`);
+
+  const failed = [];
+  for (const templateName of templateDirs) {
+    try {
       //pick description text from package.json
       const packageJsonFile = fs.readFileSync(path.join(TEMPLATES_DIR, templateName, 'package.json'), 'utf-8');
       const packageJson = JSON.parse(packageJsonFile);
       const description = packageJson.description || '';
       console.log(`Description for ${templateName}: ${description}`);
       await processTemplate(templateName, description);
+    } catch (error) {
+      // Keep going so one broken template doesn't hold back the others, but fail the run at the end.
+      // Git command errors include the clone URL, so keep the token out of the log.
+      const message = String(error.message).replaceAll(GITHUB_TOKEN, '***');
+      console.log(`::error::Failed to process template ${templateName}: ${message}`);
+      failed.push(templateName);
     }
-  } catch (error) {
-    console.error('Error in main process:', error);
-    process.exit(1);
+  }
+
+  if (failed.length > 0) {
+    console.error(`${failed.length} template(s) failed: ${failed.join(', ')}`);
+    process.exitCode = 1;
   }
 }
 
 async function processTemplate(templateName, description) {
-  console.log(`Processing template: ${templateName}`);
+  console.log(`Processing template: ${templateName} (mode: ${MODE})`);
 
-  try {
-    // Check if repo exists
-    const repoExists = await checkRepoExists(templateName);
+  const repoExists = await checkRepoExists(templateName);
 
+  if (MODE === 'create') {
     if (repoExists) {
-      console.log(`Repository ${templateName} exists, updating...`);
-      await updateExistingRepo(templateName, description);
+      // Existing repositories get their code from the sync job; only the description needs admin rights.
+      await updateRepoDescription(templateName, description);
     } else {
       console.log(`Repository ${templateName} does not exist, creating...`);
       await createNewRepo(templateName, description);
     }
-  } catch (error) {
-    console.error(`Error processing template ${templateName}:`, error);
+  } else if (repoExists) {
+    console.log(`Repository ${templateName} exists, updating...`);
+    pushToRepo(templateName);
+  } else {
+    // The sync token cannot create repositories. Surface it as an annotation instead of failing every other template.
+    console.log(
+      `::warning::Template repository ${ORGANIZATION}/${templateName} does not exist. Run the "Sync Template Repositories" workflow manually with "create-repositories" enabled to create it.`,
+    );
   }
 }
 
 async function checkRepoExists(repoName) {
-  try {
-    await octokit.repos.get({
-      owner: ORGANIZATION,
-      repo: repoName,
-    });
-    return true;
-  } catch (error) {
-    if (error.status === 404) {
-      return false;
-    }
-    throw error;
+  const response = await github('GET', `/repos/${ORGANIZATION}/${repoName}`);
+  if (response.status === 404) {
+    return false;
   }
+  await expectOk(response, `Checking ${ORGANIZATION}/${repoName}`);
+  return true;
 }
 
 async function createNewRepo(repoName, description) {
-  // Create new repository
-  await octokit.repos.createInOrg({
-    org: ORGANIZATION,
+  const response = await github('POST', `/orgs/${ORGANIZATION}/repos`, {
     name: repoName,
     description: description || `Template repository for ${repoName}`,
     is_template: true, // Make it a template repository
     auto_init: false,
   });
+  await expectOk(response, `Creating ${ORGANIZATION}/${repoName}`);
 
   console.log(`Created new repository: ${repoName}`);
 
   // Push template code to the new repository
-  await pushToRepo(repoName);
+  pushToRepo(repoName);
 }
 
-async function updateExistingRepo(repoName, description) {
-  try {
-    console.log(`Updating ${repoName} description`);
-    // Update existing repo description
-    await octokit.repos.update({
-      owner: ORGANIZATION,
-      repo: repoName,
-      description: description || `Template repository for ${repoName}`,
-    });
+async function updateRepoDescription(repoName, description) {
+  console.log(`Updating ${repoName} description`);
+  // Updating repository settings requires administration: write
+  const response = await github('PATCH', `/repos/${ORGANIZATION}/${repoName}`, {
+    description: description || `Template repository for ${repoName}`,
+  });
+  await expectOk(response, `Updating ${ORGANIZATION}/${repoName} description`);
 
-    console.log(`Updated ${repoName} description`);
-  } catch (error) {
-    console.error(`Error updating ${repoName} description:`, error);
-  }
-  // Push updated template code to the existing repository
-  await pushToRepo(repoName);
+  console.log(`Updated ${repoName} description`);
 }
 
-async function pushToRepo(repoName) {
-  console.log(`Pushing to new repo: ${repoName}`);
+function git(args, cwd) {
+  execFileSync('git', args, { stdio: 'inherit', cwd });
+}
+
+function pushToRepo(repoName) {
+  console.log(`Pushing to repo: ${repoName}`);
   const templatePath = path.join(TEMPLATES_DIR, repoName);
   const tempRoot = path.join(process.cwd(), '.temp');
   const tempDir = path.join(tempRoot, repoName);
 
   try {
-    // Create temp directory
     console.log(`Creating temp directory: ${tempRoot}`);
-    fsExtra.ensureDirSync(tempRoot);
+    fs.mkdirSync(tempRoot, { recursive: true });
 
     console.log(`Cloning repo into temp directory: ${tempRoot}`);
-    execSync(
-      ` 
-      git config --global user.name "${USERNAME}" &&
-      git config --global user.email "${EMAIL}" && 
-      git clone https://x-access-token:${GITHUB_TOKEN}@github.com/${ORGANIZATION}/${repoName}.git &&
-      cd ${repoName} &&
-      git fetch origin
-      `,
-      {
-        stdio: 'inherit',
-        cwd: tempRoot,
-      },
-    );
+    git(['clone', `https://x-access-token:${GITHUB_TOKEN}@github.com/${ORGANIZATION}/${repoName}.git`], tempRoot);
+    git(['config', 'user.name', USERNAME], tempDir);
+    git(['config', 'user.email', EMAIL], tempDir);
 
-    try {
-      console.log(`Check out to main branch in local`);
-      execSync(
-        `
-      git checkout main &&
-      git pull origin main
-      `,
-        {
-          stdio: 'inherit',
-          cwd: tempDir,
-        },
-      );
-    } catch {
-      console.log(`No main branch found in local, creating new main branch`);
-      execSync(
-        `
-        git checkout -b main
-      `,
-        { stdio: 'inherit', cwd: tempDir },
-      );
+    // A newly created repository has no commits, so there is no main branch to check out yet.
+    const hasMain = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], {
+      cwd: tempDir,
+    });
+    if (hasMain.status === 0) {
+      git(['checkout', 'main'], tempDir);
+    } else {
+      console.log(`No main branch on the remote yet, creating it`);
+      git(['checkout', '-b', 'main'], tempDir);
     }
 
-    // remove everything in the temp directory except .git
-    console.log(`Removing everything (except .git) in the temp directory: ${tempDir}`);
-
-    // get all files and directories in the temp directory
-    const filesAndDirs = fs.readdirSync(tempDir);
-    console.log(`Found ${filesAndDirs.length} files and directories in the temp directory: ${tempDir}`);
-    // remove all files and directories in the temp directory except .git
-    for (const fileOrDir of filesAndDirs) {
+    // Replace everything except .git with the template's content
+    for (const fileOrDir of fs.readdirSync(tempDir)) {
       if (fileOrDir !== '.git') {
-        console.log(`Removing ${fileOrDir} in the temp directory: ${tempDir}`);
-        fsExtra.removeSync(path.join(tempDir, fileOrDir));
+        fs.rmSync(path.join(tempDir, fileOrDir), { recursive: true, force: true });
       }
     }
 
-    const filesAndDirsPostDelete = fs.readdirSync(tempDir);
-    console.log(`Files and directories left after delete: ${filesAndDirsPostDelete.join(', ')}`);
-
-    // Copy template content to temp directory
     console.log(`Copying template content to temp directory: ${tempDir}`);
-    fsExtra.copySync(templatePath, tempDir);
+    fs.cpSync(templatePath, tempDir, { recursive: true });
 
-    // Initialize git and push to repo
-    console.log(`Pushing to main branch`);
-    try {
-      execSync(
-        `
-      git add . &&
-      git commit -m "Update template from monorepo (main)" &&
-      git push origin main
-    `,
-        { stdio: 'inherit', cwd: tempDir },
-      );
-    } catch {
-      console.log(`No changes to push to beta branch, skipping`);
+    git(['add', '-A'], tempDir);
+
+    // Exit code 0 means nothing is staged. Anything other than 0 or 1 is a git error.
+    const diff = spawnSync('git', ['diff', '--cached', '--quiet'], { cwd: tempDir });
+    if (diff.status === 0) {
+      console.log(`No changes for ${repoName}, skipping`);
+      return;
+    }
+    if (diff.status !== 1) {
+      throw new Error(`git diff --cached failed with status ${diff.status}`);
     }
 
+    git(['commit', '-m', 'Update template from monorepo (main)', '--no-verify'], tempDir);
+    git(['push', 'origin', 'main'], tempDir);
+
     console.log(`Successfully pushed template to ${repoName}`);
-  } catch (error) {
-    console.error(`Error pushing template to ${repoName}`, error);
-    throw error;
   } finally {
-    // Clean up temp directory
-    console.log(`Cleaning up temp directory: ${tempDir}`);
-    fsExtra.removeSync(path.join(process.cwd(), '.temp'));
+    console.log(`Cleaning up temp directory: ${tempRoot}`);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 

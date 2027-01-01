@@ -141,6 +141,39 @@ type Story = StoryObj<typeof meta>;
 
 export const UserMessage: Story = { args: { message: userMessage('Where is order 4812?') } };
 
+const top = (element: Element) => element.getBoundingClientRect().top;
+const bottom = (element: Element) => element.getBoundingClientRect().bottom;
+
+/** Text keeps 12px from the tool row or text next to it. A part that draws nothing adds no room, and neither end does. */
+export const TextRhythm: Story = {
+  render: () => (
+    <div className="flex flex-col gap-4">
+      {[
+        reply([text('Before'), readOrder, text('After'), text('Again')], undefined, 'spaced'),
+        reply([text(''), readOrder, text('After'), text('\n\n')], undefined, 'blank'),
+        reply([text('Before'), settledCall('memory', 'updateWorkingMemory', {}, 'ok')], undefined, 'hidden'),
+      ].map(message => (
+        <MessageRow key={message.id} message={message} />
+      ))}
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const drawn = async (id: string) => {
+      const message = canvasElement.querySelector(`[data-message-id="${id}"]`);
+      const content = message?.querySelector('[data-slot="message-content"]');
+      if (!message || !content) throw new Error(`Missing the ${id} reply`);
+      const parts = Array.from(content.children).filter(part => part.getBoundingClientRect().height > 0);
+      await expect(top(parts[0] ?? content)).toBe(top(message));
+      await expect(bottom(parts.at(-1) ?? content)).toBe(bottom(message));
+      return parts.slice(1).map((part, index) => top(part) - bottom(parts[index] ?? part));
+    };
+
+    await waitFor(async () => expect(await drawn('spaced')).toEqual([12, 12, 12]));
+    await expect(await drawn('blank')).toEqual([12]);
+    await expect(await drawn('hidden')).toEqual([]);
+  },
+};
+
 /** Sent while the agent works on something else, and waiting for it to be read. */
 export const PendingUserMessage: Story = {
   args: { message: userMessage('Also check order 4813.', { status: 'pending' }) },

@@ -7,6 +7,7 @@ import { waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { renderThread, stubPreparingSession } from './composer-session-test-fixture';
 
 const QUESTION = 'walk me through the auth flow';
+const REPLIED_AT = '2026-07-15T10:00:00.000Z';
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -22,7 +23,7 @@ function assistantText(text: string) {
   return {
     id: 'assistant-1',
     role: 'assistant',
-    createdAt: '2026-07-15T10:00:00.000Z',
+    createdAt: REPLIED_AT,
     content: { format: 2, parts: [{ type: 'text', text }] },
   };
 }
@@ -31,6 +32,12 @@ function assistantText(text: string) {
 async function ready(finishWorkspace: () => void, client: QueryClient) {
   finishWorkspace();
   await waitForMutationsIdle(client);
+}
+
+/** A reply shows the time it was sent once it is finished. */
+async function replyFinished() {
+  const time = () => document.querySelector(`time[datetime="${REPLIED_AT}"]`);
+  await waitFor(() => expect(time()).not.toBeNull(), { timeout: 3000 });
 }
 
 function fadeOut(said: HTMLElement) {
@@ -176,8 +183,9 @@ describe('ActivityLine', () => {
 
     expect(screen.queryByText('Updating memory')).not.toBeInTheDocument();
 
+    await session.emit({ type: 'message_end', id: 'assistant-1' });
     await session.emit({ type: 'agent_end' });
-    await screen.findByRole('button', { name: 'Copy message' }, { timeout: 3000 });
+    await replyFinished();
 
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
   });
@@ -272,8 +280,9 @@ describe('ActivityLine', () => {
       id: 'assistant-1',
       event: { type: 'text-delta', delta: 'Auth starts at the composer' },
     });
+    await session.emit({ type: 'message_end', id: 'assistant-1' });
     await session.emit({ type: 'agent_end' });
-    await screen.findByRole('button', { name: 'Copy message' }, { timeout: 3000 });
+    await replyFinished();
 
     await session.emit({ type: 'agent_start' });
 
@@ -295,8 +304,9 @@ describe('ActivityLine', () => {
     });
     await waitFor(() => expect(document.body).toHaveTextContent('Auth starts at the composer'), { timeout: 3000 });
 
+    await session.emit({ type: 'message_end', id: 'assistant-1' });
     await session.emit({ type: 'agent_end' });
-    await screen.findByRole('button', { name: 'Copy message' }, { timeout: 3000 });
+    await replyFinished();
 
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
     expect(document.querySelector('.agent-indicator')).toBeNull();

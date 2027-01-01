@@ -727,7 +727,8 @@ export function describeFinishedOccurrenceCases({
             .commit();
         };
 
-        // A stops right after saving the second suspended branch, before it aggregates the entry.
+        // A stops right after saving both suspended branches, before it aggregates the entry. Both saves
+        // are held: over a network the first reply can already show both branches as suspended.
         const bothSaved = deferred<void>();
         const suspended = new Set<string>();
         const a = await startReplica(build('A'), undefined, ({ stepId, result }) => {
@@ -736,11 +737,9 @@ export function describeFinishedOccurrenceCases({
           }
 
           suspended.add(stepId);
-          if (suspended.size < 2) {
-            return undefined;
+          if (suspended.size === 2) {
+            bothSaved.resolve();
           }
-
-          bothSaved.resolve();
           return new Promise<never>(() => {});
         });
         const run = await a.workflow.createRun({ runId: uniqueRunId() });

@@ -9,7 +9,7 @@ import * as texts from '../texts.js';
 import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn } from './runtime.js';
-import { errorLine } from './status.js';
+import { errorLine, withoutRepeat } from './status.js';
 import type { StatusStore } from './status.js';
 import { temporalGapHookMessage } from './temporal.js';
 import type { LiveSource } from './turn-state.js';
@@ -238,7 +238,7 @@ export function continuationMessage(volatile: string[], reverted = false): Sessi
  * summary may be the only trace of history the plugin never saw.
  */
 export function isPluginCheckpoint(message: MastraDBMessage | undefined): boolean {
-  const own = (message?.content.metadata as Record<string, unknown> | undefined)?.[CHECKPOINT_METADATA_KEY];
+  const own = message?.content.metadata?.[CHECKPOINT_METADATA_KEY];
   return typeof own === 'object' && own !== null && typeof (own as { cursor?: unknown }).cursor === 'number';
 }
 
@@ -349,20 +349,12 @@ function finalModelFailure(part: unknown): ModelFailure | undefined {
   if (typeof part !== 'object' || part === null) return undefined;
   const { type, data } = part as { type?: unknown; data?: unknown };
   if (typeof type !== 'string' || typeof data !== 'object' || data === null) return undefined;
-  const event = omEventFromChunk({ type, data } as Parameters<typeof omEventFromChunk>[0]);
+  const event = omEventFromChunk({ type, data });
   if (event?.type !== 'om_observation_failed' && event?.type !== 'om_reflection_failed') return undefined;
   const raw = data as { retrying?: unknown; failureKind?: unknown };
   if (raw.retrying === true) return undefined;
   if (raw.failureKind !== 'observer-model' && raw.failureKind !== 'reflector-model') return undefined;
   return { role: raw.failureKind === 'observer-model' ? 'observer' : 'reflector', error: withoutRepeat(event.error) };
-}
-
-// Mastra's formatOmError should not repeat the text; drop this when it stops.
-function withoutRepeat(text: string): string {
-  for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
-    if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);
-  }
-  return text;
 }
 
 /**

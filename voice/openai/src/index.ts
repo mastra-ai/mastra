@@ -150,7 +150,7 @@ export class OpenAIVoice extends MastraVoice {
 
     const { speaker, responseFormat, speed, ...otherOptions } = options || {};
 
-    const response = await this.speechClient!.audio.speech.create({
+    const response = await this.speechClient.audio.speech.create({
       model: this.speechModel?.name ?? 'tts-1',
       voice: (speaker ?? this.speaker) as OpenAIVoiceId,
       response_format: responseFormat ?? 'mp3',
@@ -215,7 +215,7 @@ export class OpenAIVoice extends MastraVoice {
       language === undefined ? {} : model === 'gpt-transcribe' ? { languages: [language] } : { language };
     const file = new File([audioBuffer], `audio.${filetype || 'mp3'}`);
 
-    const response = await this.listeningClient!.audio.transcriptions.create({
+    const response = await this.listeningClient.audio.transcriptions.create({
       file: file as any,
       ...languageOptions,
       ...otherOptions,

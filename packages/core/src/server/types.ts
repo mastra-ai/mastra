@@ -441,14 +441,16 @@ export type ServerConfig = {
    */
   drain?: 'run' | 'step';
   /**
-   * Whether the generated server installs its own SIGINT/SIGTERM handlers
-   * (drain in-flight requests + `mastra.shutdown()` + `process.exit`). Set
-   * false to manage signals yourself (e.g. a handler registered in your
-   * Mastra config module that calls `mastra.shutdown()`). Note: user code
+   * Whether the generated server and `mastra worker` processes install their
+   * own SIGINT/SIGTERM handlers (drain in-flight requests on the server +
+   * `mastra.shutdown()` + `process.exit`). Set false to manage signals
+   * yourself: register a handler in your Mastra config module, which both
+   * load, that calls `mastra.shutdown()` and exits. Note: user code
    * has no access to the HTTP server handle in the generated entry, so HTTP
    * drain is unavailable with false — prefer `drainTimeout`, or a server
    * adapter for full custom lifecycle. With false and no user handler,
-   * Node's default signal behavior applies (immediate termination, no drain).
+   * nothing drains: the signal ends the process immediately, or is ignored
+   * when the process is a container's main process (PID 1).
    * @default true
    */
   handleShutdownSignals?: boolean;

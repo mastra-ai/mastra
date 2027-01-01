@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -282,9 +282,31 @@ test('a trusted publisher restricted to a GitHub environment is reported as unab
   });
   assert.equal(result.status, 1, result.output);
   assert.doesNotMatch(result.stdout, /already configured/);
-  assert.match(result.stderr, /cfg-0: it is restricted to GitHub environment "production"/);
+  assert.match(
+    result.stderr,
+    /cfg-0: it is restricted to GitHub environment "production", but the publish jobs .* run in none/,
+  );
   assert.match(result.stderr, /trust revoke @mastra\/sprites --id cfg-0/);
   assert.ok(!registry.requests.some(request => request.method === 'POST'));
+});
+
+test('npm-publish.yml runs only the GitHub pushes in CI_ENV', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/npm-publish.yml', import.meta.url), 'utf8');
+  const [, ...parts] = workflow.slice(workflow.indexOf('\njobs:\n')).split(/^ {2}(\w+):\n/m);
+  const npm = {};
+  const github = {};
+  for (let i = 0; i < parts.length; i += 2) {
+    const environment = parts[i + 1].match(/^ {4}environment: (\S+)$/m)?.[1];
+    if (/publish-packages\.mjs|--oidc/.test(parts[i + 1])) npm[parts[i]] = environment;
+    if (/uses: \.\/\.github\/actions\/vault-github/.test(parts[i + 1])) github[parts[i]] = environment;
+  }
+  assert.deepEqual(npm, {
+    prerelease: undefined,
+    stable_preflight: undefined,
+    stable: undefined,
+    snapshot: undefined,
+  });
+  assert.deepEqual(github, { stable_version: 'CI_ENV', stable_tags: 'CI_ENV', enter_prerelease_push: 'CI_ENV' });
 });
 
 test('a trusted publisher from before npm had permissions is accepted', async t => {

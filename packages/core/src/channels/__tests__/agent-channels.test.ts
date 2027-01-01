@@ -661,6 +661,94 @@ describe('AgentChannels', () => {
 
       expect(await render).toMatchObject({ platform: 'slack' });
     });
+
+    /**
+     * An agent whose platform starts with `connect`, and a way to time a run on a thread linked to it.
+     * `threadRead` settles once the run has read that thread, which it does right before it waits for the start.
+     */
+    async function agentStartingWith(connect: (threadRead: Promise<void>) => Promise<void>) {
+      const { MockLanguageModelV2, convertArrayToReadableStream } = await import('@internal/ai-sdk-v5/test');
+      const { Mastra } = await import('../../mastra');
+      const { InMemoryStore } = await import('../../storage/mock');
+      const { MockMemory } = await import('../../memory/mock');
+      const storage = new InMemoryStore();
+      const threads = (await storage.getStore('memory'))!;
+      await threads.saveThread({
+        thread: {
+          id: 'woken-thread',
+          resourceId: 'r',
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
+        },
+      });
+      const threadRead = Promise.withResolvers<void>();
+      const readThread = threads.getThreadById.bind(threads);
+      vi.spyOn(threads, 'getThreadById').mockImplementation(async args => {
+        const thread = await readThread(args);
+        threadRead.resolve();
+        return thread;
+      });
+      const adapter = createMockAdapter('slack');
+      adapter.initialize = () => connect(threadRead.promise);
+      const agent = new Agent({
+        id: 'bot',
+        name: 'bot',
+        instructions: 'Answer briefly.',
+        // Its own store, so that only the channel lookup reads the thread above.
+        memory: new MockMemory({ storage: new InMemoryStore() }),
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'Done' },
+              { type: 'text-end', id: 't' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          }),
+        }),
+        channels: { adapters: { slack: adapter } },
+      });
+      const mastra = new Mastra({ agents: { agent }, storage, logger: false });
+      const run = async () => {
+        const startedAt = Date.now();
+        const output = await agent.stream('Hello', { memory: { thread: 'woken-thread', resource: 'r' } });
+        expect(await output.text).toBe('Done');
+        return Date.now() - startedAt;
+      };
+      return { adapter, mastra, run };
+    }
+
+    it('delays runs by at most 10 seconds in total when a platform never finishes starting', async () => {
+      const { mastra, run } = await agentStartingWith(() => new Promise(() => {}));
+      try {
+        expect(await run()).toBeLessThan(15_000);
+        expect(await run()).toBeLessThan(5_000);
+      } finally {
+        await mastra.shutdown({ drainTimeout: 0 });
+      }
+    }, 60_000);
+
+    it('goes on without the channel as soon as a platform fails to start', async () => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      const { adapter, mastra, run } = await agentStartingWith(async threadRead => {
+        await threadRead;
+        // Lets the run get from the read to the wait.
+        await new Promise(resolve => setImmediate(resolve));
+        throw new Error('invalid token');
+      });
+      try {
+        expect(await run()).toBeLessThan(5_000);
+        expect(adapter.postMessage).not.toHaveBeenCalled();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+        await mastra.shutdown({ drainTimeout: 0 });
+      }
+    }, 30_000);
   });
 
   describe('repeated initialization', () => {

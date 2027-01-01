@@ -1,0 +1,52 @@
+---
+title: "Reference: Storage compatibility | Storage"
+description: "Compare how each storage supports durable agents and workflows, schedules, memory, Observational Memory, traces, metrics, and logs."
+packages:
+  - "@mastra/core"
+---
+
+import { CompatibilityIcon, CompatibilityTable } from '@site/src/components/CompatibilityTable'
+
+# Storage compatibility
+
+If you aren't sure which storage to use, choose [PostgreSQL](/integrations/databases/postgresql). <CompatibilityIcon word="Yes" /> means that you can use the feature. <CompatibilityIcon word="Partial" /> means that an important part is missing, which the note explains.
+
+Some features need extra setup, which is on the storage's page. To use more than one storage, combine them with [composite storage](/reference/storage/composite).
+
+<CompatibilityTable>
+  | Storage | [Durable agents & workflows](/docs/harness/durable-agents) | [Schedules](/docs/harness/schedules) | [Memory](/docs/memory/overview) | [Observational Memory](/docs/memory/observational-memory) | [Traces](/docs/observability/tracing/overview) | [Metrics & logs](/docs/observability/metrics/overview) |
+  | - | :-: | :-: | :-: | :-: | :-: | :-: |
+  | [PostgreSQL](/integrations/databases/postgresql) | Yes | Yes | Yes | Yes | Yes[^vnext] | Yes[^vnext] |
+  | [libSQL](/integrations/databases/libsql) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [MongoDB](/integrations/databases/mongodb) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [MySQL](/integrations/databases/mysql) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [MSSQL](/integrations/databases/mssql) | Yes | No | Yes | Yes | Partial[^trace-queries] | No |
+  | [Cloudflare D1](/integrations/databases/cloudflare-d1) | Yes | No | Yes | No | No | No |
+  | [Durable Objects](/integrations/databases/cloudflare-durable-objects) | Yes | No | Yes | No | No | No |
+  | [Aurora DSQL](/integrations/databases/aurora-dsql) | Partial[^one-process] | No | Yes | No | Partial[^trace-queries] | No |
+  | [Convex](/integrations/databases/convex) | Partial[^one-process] | Yes | Yes | Yes | No | No |
+  | [DynamoDB](/integrations/databases/dynamodb) | Partial[^one-process] | No | Yes | No | No | No |
+  | [Spanner](/integrations/databases/spanner) | Partial[^one-process] | Yes | Yes | No | Partial[^trace-queries] | Partial[^one-signal] |
+  | [OracleDB](/integrations/databases/oracledb) | Partial[^one-process] | No | Yes | Yes | Partial[^trace-queries] | Partial[^one-signal] |
+  | [Redis](/integrations/databases/redis) | Partial[^no-evented] | No | Yes | No | No | No |
+  | [Turso](/reference/storage/turso) | Partial[^local-file] | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [Upstash](/integrations/databases/upstash) | Partial[^one-process] | No | Yes | No | No | No |
+  | [Valkey](/integrations/databases/valkey) | Partial[^no-evented] | No | Yes | No | No | No |
+  | [ClickHouse](/integrations/databases/clickhouse) | Deprecated | No | Deprecated | No | Yes[^vnext] | Yes[^vnext] |
+  | [DuckDB](/integrations/databases/duckdb) | No | No | No | No | Yes | Yes |
+  | [Cloudflare KV](/integrations/databases/cloudflare-kv) | Deprecated | No | Deprecated | No | No | No |
+  | [Elasticsearch](/integrations/databases/elasticsearch) | Deprecated | No | Deprecated | No | No | No |
+  | [LanceDB](/integrations/databases/lancedb) | Deprecated | No | Deprecated | No | No | No |
+</CompatibilityTable>
+
+[^vnext]: Use `PostgresStoreVNext` or `ClickhouseStoreVNext`. The regular stores only save and list traces.
+
+[^trace-queries]: You can't [search or group traces with queries](/reference/observability/tracing/advanced-queries).
+
+[^one-process]: Evented workflows and agents run in one process only. Other durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers.
+
+[^one-signal]: Spanner stores only metrics, with `disableMetrics: false`. OracleDB stores only logs.
+
+[^no-evented]: Evented workflows and agents aren't supported. Other durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers.
+
+[^local-file]: Only one process can use the database.

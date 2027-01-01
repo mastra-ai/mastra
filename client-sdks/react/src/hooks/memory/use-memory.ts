@@ -148,9 +148,11 @@ export const useDeleteThread = ({
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ threadId, agentId }: { threadId: string; agentId: string }) => {
+    mutationFn: async ({ threadId, agentId }: { threadId: string; agentId: string }) => {
       const thread = client.getMemoryThread({ threadId, agentId });
-      return thread.delete({ requestContext });
+      const deleted = await thread.delete({ requestContext });
+      queryClient.removeQueries({ queryKey: ['memory', 'messages', threadId] });
+      return deleted;
     },
     onSuccess: (_, variables) => {
       const { agentId } = variables;

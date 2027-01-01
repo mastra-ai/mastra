@@ -84,10 +84,26 @@ function operationName(role: Role | undefined): string {
   return texts.OPERATION_NAMES[role ?? 'other'];
 }
 
-/** First non-empty line, cut to 200 characters; provider errors can be multi-line JSON. */
+/** First non-empty line, at most 200 characters; provider errors can be multi-line JSON. */
 export function errorLine(error: string): string {
-  const line = error.split(/\r?\n/).find(text => text.trim() !== '') ?? error;
-  return line.trim().slice(0, ERROR_LIMIT);
+  const text = withoutRepeat(error);
+  const line = (text.split(/\r?\n/).find(part => part.trim() !== '') ?? text).trim();
+  return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT - 3).trimEnd()}...` : line;
+}
+
+/**
+ * `X: X` and `X: HTTP 400: X` as `X` and `X: HTTP 400`. Mastra's formatOmError joins an error's
+ * text with that of its cause; drop this when it stops.
+ */
+export function withoutRepeat(text: string): string {
+  for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
+    const head = text.slice(0, index);
+    const rest = text.slice(index + 2);
+    // A sentence before the status keeps its full stop: `Try again.: HTTP 400`.
+    const tidy = head.replace(/\.(: HTTP \d{3})$/, '$1');
+    if (rest === head || rest === head.replace(/: HTTP \d{3}$/, '')) return tidy;
+  }
+  return text;
 }
 
 export function initialStatus(sessionID: string): RpcStatus {

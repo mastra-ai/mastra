@@ -717,27 +717,109 @@ describe('branch mutation integrity', () => {
     expect(saveStorage).not.toHaveBeenCalled();
   });
 
-  it('accepts re-saving a mixed batch whose stored rows were already reordered by generated normalization', async () => {
-    await memory.createThread({ threadId: 'ordinary', resourceId });
-    const at = (ms: number) => new Date(forkTime.getTime() + ms);
-    const lateSignal = message('late-signal', 'ordinary', at(11));
-    await memory.saveMessages({ messages: [lateSignal] });
-    const earlyUser = message('early-user', 'ordinary', at(1));
-    const reply = message('reply', 'ordinary', at(5));
-    // The reply is placed after the stored tail, so it now sorts after the signal.
-    await persistGeneratedMessages(memory, { messages: [earlyUser, reply] }, [reply.id]);
-    const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
-    expect(storedReply.createdAt.getTime()).toBeGreaterThan(lateSignal.createdAt.getTime());
+  it.each(['server', 'message-list'] as const)(
+    'rejects a generated timestamp beyond the Date limit before writing (%s)',
+    async generatedTimestampSource => {
+      const last = new Date(8_640_000_000_000_000);
+      const user = message('user', 'root', last);
+      const first = message('first', 'root', generatedTimestampSource === 'server' ? forkTime : last);
+      const second = message('second', 'root', forkTime);
+      const saveStorage = vi.spyOn(store, 'saveMessages');
+
+      // Check the prefix first: letting the overflow reach the second reply used to hang the save.
+      for (const replies of [[first], [first, second]]) {
+        await expect(
+          persistGeneratedMessages(
+            memory,
+            { messages: [user, ...replies], generatedTimestampSource },
+            replies.map(reply => reply.id),
+          ),
+        ).rejects.toMatchObject({ id: 'BRANCH_INVALID_REQUEST' });
+      }
+      expect(saveStorage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a non-finite generated timestamp before checking collisions', async () => {
+    const user = message('user', 'root', forkTime);
+    const reply = message('reply', 'root', new Date(NaN));
+    const saveStorage = vi.spyOn(store, 'saveMessages');
 
     await expect(
-      persistGeneratedMessages(memory, { messages: [earlyUser, reply, lateSignal] }, [reply.id]),
-    ).resolves.toBeDefined();
-
-    const backdated = message('zzz-backdated', 'ordinary', at(2));
-    await expect(
-      persistGeneratedMessages(memory, { messages: [earlyUser, reply, backdated] }, [reply.id]),
-    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+      persistGeneratedMessages(memory, { messages: [user, reply], generatedTimestampSource: 'message-list' }, [
+        reply.id,
+      ]),
+    ).rejects.toMatchObject({ id: 'BRANCH_INVALID_REQUEST' });
+    expect(saveStorage).not.toHaveBeenCalled();
   });
+
+  it('rejects an invalid stored timestamp before reusing it for a generated row', async () => {
+    const reply = message('reply', 'root', forkTime);
+    await store.saveMessages({ messages: [{ ...reply, createdAt: new Date(NaN) }] });
+    const saveStorage = vi.spyOn(store, 'saveMessages');
+
+    await expect(persistGeneratedMessages(memory, { messages: [reply] }, [reply.id])).rejects.toMatchObject({
+      id: 'BRANCH_INVALID_REQUEST',
+    });
+    expect(saveStorage).not.toHaveBeenCalled();
+  });
+
+  it('uses the last valid millisecond after consecutive timestamp collisions', async () => {
+    const last = 8_640_000_000_000_000;
+    const user = message('user', 'root', new Date(last - 2));
+    const signal = message('signal', 'root', new Date(last - 1));
+    const reply = message('reply', 'root', new Date(last - 2));
+    await persistGeneratedMessages(
+      memory,
+      { messages: [user, signal, reply], generatedTimestampSource: 'message-list' },
+      [reply.id],
+    );
+    const stored = await store.listMessagesById({ messageIds: [reply.id] });
+    expect(stored.messages[0]!.createdAt.getTime()).toBe(last);
+  });
+
+  it('places an unmarked generated timestamp after a later client timestamp in a mixed save', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const user = message('user', 'ordinary', new Date(5000));
+    const reply = message('reply', 'ordinary', new Date(0));
+    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(row => [row.id, row.createdAt.getTime()])).toEqual([
+      ['user', 5000],
+      ['reply', 5001],
+    ]);
+  });
+
+  it.each([
+    { generatedTimestampSource: 'message-list' as const, replyTime: 5 },
+    { generatedTimestampSource: undefined, replyTime: 12 },
+  ])(
+    'keeps the saved order on a mixed re-save (timestamp source: $generatedTimestampSource)',
+    async ({ generatedTimestampSource, replyTime }) => {
+      await memory.createThread({ threadId: 'ordinary', resourceId });
+      const at = (ms: number) => new Date(forkTime.getTime() + ms);
+      const lateSignal = message('late-signal', 'ordinary', at(11));
+      await memory.saveMessages({ messages: [lateSignal] });
+      const earlyUser = message('early-user', 'ordinary', at(1));
+      const reply = message('reply', 'ordinary', at(5));
+      // Only the message list knows the reply started before the signal arrived.
+      await persistGeneratedMessages(memory, { messages: [earlyUser, reply], generatedTimestampSource }, [reply.id]);
+      const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
+      expect(storedReply.createdAt).toEqual(at(replyTime));
+
+      await expect(
+        persistGeneratedMessages(memory, { messages: [earlyUser, reply, lateSignal] }, [reply.id]),
+      ).resolves.toBeDefined();
+
+      const backdated = message('zzz-backdated', 'ordinary', at(2));
+      await expect(
+        persistGeneratedMessages(memory, { messages: [earlyUser, reply, backdated] }, [reply.id]),
+      ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    },
+  );
 
   it('accepts a mixed batch whose input rows are out of order with each other', async () => {
     // A reminder anchored before another input row is stamped 1 ms earlier but added after it.
@@ -759,12 +841,12 @@ describe('branch mutation integrity', () => {
   it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const at = (ms: number) => new Date(forkTime.getTime() + ms);
-    // The reply starts streaming, then the user sends a message before the reply is saved.
+    // The reply shares the user message's time, so the save moves it one step later.
+    const userMessage = message('user', 'ordinary', at(1));
     const reply = message('reply', 'ordinary', at(1));
-    const userMessage = message('user', 'ordinary', at(2));
     await persistGeneratedMessages(memory, { messages: [userMessage, reply] }, [reply.id]);
     const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
-    expect(storedReply.createdAt.getTime()).toBeGreaterThan(userMessage.createdAt.getTime());
+    expect(storedReply.createdAt).toEqual(at(2));
 
     // Observational memory moved the reply out of the run's output, so it is re-saved as input
     // with its in-memory timestamp, next to a newly generated continuation.
@@ -822,23 +904,154 @@ describe('branch mutation integrity', () => {
     ).toEqual([]);
   });
 
-  it('places a generated reply after the stored tail without reading the whole thread', async () => {
+  it('keeps a reply after the input it answers when both have the same time, and before a later signal', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
-    const tailTime = new Date(forkTime.getTime() + 19_000);
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [message('late-signal', 'ordinary', at(50))] });
+    // The reply ids sort before the question's id, so a shared time would load them first.
+    const question = message('question', 'ordinary', at(1));
+    const first = message('a-first', 'ordinary', at(1));
+    const second = message('b-second', 'ordinary', at(1));
+
+    await persistGeneratedMessages(
+      memory,
+      { messages: [question, first, second], generatedTimestampSource: 'message-list' },
+      [first.id, second.id],
+    );
+
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(item => item.id)).toEqual(['question', 'a-first', 'b-second', 'late-signal']);
+    expect(new Set(stored.messages.map(item => item.createdAt.getTime())).size).toBe(4);
+  });
+
+  it('places a branch reply stamped at its branch point after the stored tail without reading the whole thread', async () => {
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const tailTime = new Date(forkTime.getTime() + 20_000);
     await memory.saveMessages({
       messages: Array.from({ length: 20 }, (_, index) =>
-        message(`stored-${String(index).padStart(2, '0')}`, 'ordinary', new Date(forkTime.getTime() + index * 1000)),
+        message(
+          `stored-${String(index).padStart(2, '0')}`,
+          branch.thread.id,
+          new Date(forkTime.getTime() + (index + 1) * 1000),
+        ),
       ),
     });
     const listMessages = vi.spyOn(store, 'listMessages');
-    const user = message('new-user', 'ordinary', new Date(forkTime.getTime() + 1000));
-    const reply = message('new-reply', 'ordinary', new Date(forkTime.getTime() + 2000));
+    const user = message('new-user', branch.thread.id, new Date(forkTime.getTime() + 1500));
+    const reply = message('new-reply', branch.thread.id, forkTime);
 
-    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+    await persistGeneratedMessages(memory, { messages: [user, reply], generatedTimestampSource: 'message-list' }, [
+      reply.id,
+    ]);
 
     const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
     expect(storedReply.createdAt.getTime()).toBe(tailTime.getTime() + 1);
     expect(listMessages.mock.calls.filter(([input]) => input.perPage === false)).toEqual([]);
+  });
+
+  it('keeps generated replies in order across separate branch saves', async () => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [message('tail', thread.id, at(20_000))] });
+    const first = { ...message('A', thread.id, forkTime), role: 'assistant' as const };
+    const second = { ...message('B', thread.id, at(1)), role: 'assistant' as const };
+
+    await memory.persistMessages([first], [first.id]);
+    await memory.persistMessages([second], [second.id]);
+
+    const stored = await store.listMessages({ threadId: thread.id, orderBy: { field: 'createdAt', direction: 'ASC' } });
+    expect(stored.messages.map(row => [row.id, row.createdAt.getTime() - forkTime.getTime()])).toEqual([
+      ['tail', 20_000],
+      ['A', 20_001],
+      ['B', 20_002],
+    ]);
+  });
+
+  it('keeps a branch continuation after the stored reply but before later signals', async () => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    const first = { ...message('z-first', thread.id, forkTime), role: 'assistant' as const };
+    await memory.persistMessages([first], [first.id]);
+    const signals = Array.from({ length: 50 }, (_, index) => ({
+      ...message(`signal-${index}`, thread.id, at(100 + index)),
+      role: 'signal' as const,
+    }));
+    await memory.saveMessages({ messages: signals });
+
+    const next = { ...message('a-next', thread.id, at(1)), role: 'assistant' as const };
+    await memory.persistMessages([next], [next.id]);
+
+    const stored = await store.listMessages({
+      threadId: thread.id,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(row => row.id)).toEqual([first.id, next.id, ...signals.map(signal => signal.id)]);
+    expect(stored.messages[1]!.createdAt).toEqual(at(2));
+  });
+
+  it.each([
+    {
+      name: 'keeps A → tail → B with 64 earlier rows and 300 later signals',
+      earlier: 64,
+      hasReply: true,
+      later: 300,
+      expectedTime: 400,
+    },
+    { name: 'keeps upstream order after 300 signals', earlier: 0, hasReply: true, later: 300, expectedTime: 400 },
+    { name: 'appends on an exactly full page', earlier: 0, hasReply: true, later: 63, expectedTime: 163 },
+    {
+      name: 'appends after 300 signals without a stored reply',
+      earlier: 0,
+      hasReply: false,
+      later: 300,
+      expectedTime: 400,
+    },
+    { name: 'keeps live time without a stored reply', earlier: 0, hasReply: false, later: 1, expectedTime: 1 },
+    { name: 'follows the newest row when it is a reply', earlier: 0, hasReply: true, later: 0, expectedTime: 2 },
+  ])('one branch page: $name', async ({ earlier, hasReply, later, expectedTime }) => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [{ ...message('unrelated', 'root', at(1000)), role: 'assistant' }] });
+    const rows = Array.from({ length: earlier }, (_, i) => message(`earlier-${i}`, thread.id, at(i + 2)));
+    if (rows.length) await memory.saveMessages({ messages: rows });
+    const first = { ...message('A', thread.id, forkTime), role: 'assistant' as const };
+    if (hasReply) await memory.persistMessages([first], [first.id]);
+    const signals = Array.from({ length: later }, (_, i) => ({
+      ...message(`signal-${i}`, thread.id, at(i + 100)),
+      role: 'signal' as const,
+    }));
+    if (signals.length) await memory.saveMessages({ messages: signals });
+
+    const second = { ...message('B', thread.id, at(1)), role: 'assistant' as const };
+    const pages = vi.spyOn(store, 'listMessages');
+    await memory.persistMessages([second], [second.id]);
+    expect(pages).toHaveBeenCalledTimes(1);
+    expect(pages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: thread.id,
+        page: 0,
+        perPage: 64,
+        includeTotal: false,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      }),
+    );
+
+    const stored = await store.listMessages({
+      threadId: thread.id,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    const signalIds = signals.map(row => row.id);
+    expect(stored.messages.map(row => row.id)).toEqual([
+      ...rows.map(row => row.id),
+      ...(hasReply ? ['A'] : []),
+      ...(expectedTime === 1 ? ['B', ...signalIds] : [...signalIds, 'B']),
+    ]);
+    expect(stored.messages.find(row => row.id === 'B')!.createdAt).toEqual(at(expectedTime));
   });
 
   it('does not let message properties activate generated timestamp normalization', async () => {

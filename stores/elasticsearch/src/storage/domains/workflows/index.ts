@@ -49,6 +49,9 @@ function parseWorkflowRun(row: Record<string, unknown>): WorkflowRun {
   };
 }
 
+/**
+ * @deprecated Use another storage for workflows instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class WorkflowsElasticSearch extends WorkflowsStorage {
   private db: ElasticSearchDB;
 

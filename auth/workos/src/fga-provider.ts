@@ -335,7 +335,7 @@ export class MastraFGAWorkos implements IFGAManager<WorkOSUser> {
     } else if ('externalId' in params && params.externalId && params.resourceTypeSlug) {
       await this.workos.authorization.deleteResourceByExternalId({
         externalId: params.externalId,
-        resourceTypeSlug: params.resourceTypeSlug!,
+        resourceTypeSlug: params.resourceTypeSlug,
         organizationId: params.organizationId!,
       });
     }

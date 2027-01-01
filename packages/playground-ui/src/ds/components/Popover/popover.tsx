@@ -48,6 +48,11 @@ type PopoverContentProps = PopoverPopupProps &
     fill?: boolean;
     /** Eases the popup between sizes when its size changes (a panel that grows from compact to full). */
     animateSize?: boolean;
+    /**
+     * For content made of cards with their own surface. The popup drops its edge and shadow, and shows the page's
+     * fill between the cards, so what it covers doesn't.
+     */
+    cards?: boolean;
   };
 
 const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
@@ -58,6 +63,7 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
       padding,
       fill = false,
       animateSize = false,
+      cards = false,
       align = 'center',
       alignOffset = 0,
       side = 'bottom',
@@ -75,7 +81,7 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
     ref,
   ) => {
     const classNameString = typeof className === 'string' ? className : undefined;
-    // Default to the nearest SideDialog/Drawer popup so the content stays
+    // Default to the nearest DataPanel drawer so the content stays
     // interactive inside a modal drawer; an explicit `container` still wins.
     const resolvedContainer = usePortalContainer(container);
     const positionerProps: PopoverContentPositionerProps = {
@@ -102,7 +108,7 @@ const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(
             className={cn(
               // `scrollbar-inset-xl`: a flush (`p-0`) popover's ScrollArea reaches the corners.
               'z-50 w-72 origin-[var(--transform-origin)] rounded-xl text-foreground scrollbar-inset-xl focus-visible:outline-hidden',
-              overlaySurfaceStyle,
+              cards ? 'bg-background' : overlaySurfaceStyle,
               'data-[closed]:animate-out data-[closed]:fade-out-0 data-[closed]:zoom-out-95 data-[open]:animate-in data-[open]:fade-in-0 data-[open]:zoom-in-95',
               'data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1',
               // Without `padding`, a padding class from a design-system part still replaces the default inset.

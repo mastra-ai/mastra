@@ -54,7 +54,6 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 if (process.env.ENABLE_TESTS === 'true') {
   createTestSuite(new MSSQLStore(TEST_CONFIG), {
     deterministicScorePagination: true,
-    workflowResultsNoopWhenRunMissing: false,
   });
 
   // Pre-configured client (pool) acceptance tests

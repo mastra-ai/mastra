@@ -23,6 +23,7 @@ import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   closingPhases,
   pullRequestReviewPhase,
+  REVIEW_CONTEXT,
   boardForWorkItem,
   resolveBoardToolRule,
   reviewsPullRequest,
@@ -46,6 +47,7 @@ import { changeRequestFacts, changeRequestFactsText } from './change-request-fac
 import { readExitResult } from './exit-result.js';
 import type { FactoryExitResult } from './exit-result.js';
 import { mirrorOnAuthoringCard, recordPhaseOutcome } from './outcome-writer.js';
+import { reportedOutcomeThisRun } from './run-outcome.js';
 import {
   assertFactoryDecisionTarget,
   normalizeFactoryRuleJsonValue,
@@ -308,6 +310,7 @@ async function phaseCacheKey(
   exitTool: { id: string; approved?: string; refused?: string } | undefined,
   grants: readonly (readonly [string, readonly string[]])[],
   grantingPhases: readonly (readonly [string, string | null, string | null])[],
+  completedThisRun: boolean,
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
@@ -319,6 +322,8 @@ async function phaseCacheKey(
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
+    // A later run on the same card must not read that its own work is complete.
+    ...(completedThisRun ? { completedThisRun } : {}),
   });
   return Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(serialized))).toString(
     'hex',
@@ -605,7 +610,27 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       const candidate = definition?.phases[key];
       return [key, candidate?.name ?? null, candidate?.kind === 'working' ? candidate.runner.context : null] as const;
     });
-    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants, grantingPhases);
+    const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
+    // A review covers the head it named: one pushed since still needs its own outcome.
+    const reportedHead = reportedPhaseOutcome(item, stage)?.headSha;
+    const currentHead = item.metadata?.pullRequestHeadSha;
+    const headMoved =
+      phase?.kind === 'working' &&
+      phase.runner.context === REVIEW_CONTEXT &&
+      reportedHead !== undefined &&
+      typeof currentHead === 'string' &&
+      currentHead.toLowerCase() !== reportedHead.toLowerCase();
+    const completedThisRun = pending !== undefined && !headMoved && reportedOutcomeThisRun(args.steps, item);
+    const cacheKey = await phaseCacheKey(
+      value,
+      linked,
+      outcomes,
+      facts,
+      exitTool,
+      grants,
+      grantingPhases,
+      completedThisRun,
+    );
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -638,7 +663,6 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
               : 'a refused one keeps the card here: address the refusal and call it again.'
           }${approvedOutcome || refusedOutcome ? ' Never report those outcomes with factory_report_outcome;' : ''} A call that fails reports nothing.\n`
       : '';
-    const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
     // Skills route by where an outcome goes, never by phase key: each arrow names the phase's kind
     // (with a working phase's context, so a review phase reads as one).
     const closing = definition ? closingPhases(definition) : {};
@@ -666,11 +690,19 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
               }`,
           )
           .join('; ')}\n` +
-        (exitTool
-          ? `End this phase with ${escapeText(exitTool.id)}. Report another outcome with factory_report_outcome only when the skill says to. Factory moves the card once your run ends; you never move it yourself.\n`
-          : "Report one with factory_report_outcome when this phase's work ends. Factory moves the card once your run ends; you never move it yourself.\n") +
+        // Asking for an outcome, or offering to change it, right after the run reported one
+        // invites it to report again.
+        (completedThisRun
+          ? ''
+          : exitTool
+            ? `End this phase with ${escapeText(exitTool.id)}. Report another outcome with factory_report_outcome only when the skill says to. Factory moves the card once your run ends; you never move it yourself.\n`
+            : "Report one with factory_report_outcome when this phase's work ends. Factory moves the card once your run ends; you never move it yourself.\n") +
         (pending
-          ? `Reported outcome: ${escapeText(pending.outcome)} (${escapeText(pending.label)}) → ${phaseName(pending.to)}. Report again to change it.\n`
+          ? `Reported outcome: ${escapeText(pending.outcome)} (${escapeText(pending.label)}) → ${phaseName(pending.to)}. ${
+              completedThisRun
+                ? 'You reported it in this run, so this phase is complete: finish your reply, then stop. Do not report the same outcome again.'
+                : 'Report again to change it.'
+            }\n`
           : '')
       : '';
     // Where change requests may open from, once a phase of the board restricts opening them.

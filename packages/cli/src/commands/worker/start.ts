@@ -74,7 +74,8 @@ export async function startWorker(options: StartWorkerOptions = {}) {
   });
 
   process.on('SIGINT', () => {
-    child.kill('SIGINT');
+    // On Windows, Ctrl-C already reaches the worker, and kill() would end it before it can shut down.
+    if (process.platform !== 'win32') child.kill('SIGINT');
   });
   process.on('SIGTERM', () => {
     child.kill('SIGTERM');

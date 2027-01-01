@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -101,13 +110,41 @@ function makeConsumer(t, name, coreRange, imports) {
   return root;
 }
 
-function run(t, registryUrl, packageRoots) {
+// A copy of the script in a repository whose built packages/core has `version` and exports `exportsNames`.
+function makeRepo(t, version, exportsNames) {
+  const root = tempDir(t, 'core-import-repo-');
+  const core = path.join(root, 'packages', 'core');
+  mkdirSync(path.join(root, 'scripts'));
+  mkdirSync(path.join(core, 'dist'), { recursive: true });
+  mkdirSync(path.join(root, 'node_modules'));
+  for (const name of ['semver', 'typescript-classic']) {
+    symlinkSync(
+      realpathSync(path.join(repoRoot, 'node_modules', name)),
+      path.join(root, 'node_modules', name),
+      'junction',
+    );
+  }
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(
+    path.join(core, 'package.json'),
+    JSON.stringify({ name: '@mastra/core', version, exports: { '.': { types: './dist/index.d.ts' } } }),
+  );
+  writeFileSync(
+    path.join(core, 'dist', 'index.d.ts'),
+    exportsNames.map(name => `export declare const ${name}: number;`).join('\n') + '\n',
+  );
+  const copy = path.join(root, 'scripts', 'check-core-imports.ts');
+  copyFileSync(script, copy);
+  return copy;
+}
+
+function run(t, registryUrl, packageRoots, scriptPath = script) {
   const cache = tempDir(t, 'core-import-npm-cache-');
   const npmrc = path.join(cache, '.npmrc');
   writeFileSync(npmrc, '');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)));
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', script, ...packageRoots], {
+    const child = spawn(process.execPath, ['--import', 'tsx', scriptPath, ...packageRoots], {
       cwd: repoRoot,
       env: {
         ...env,
@@ -161,6 +198,25 @@ test('rejects an import the selected fallback artifact does not export', async t
   assert.equal(result.status, 1, result.output);
   assert.match(result.stderr, /has no exported member named 'added'|'"@mastra\/core"' has no exported member 'added'/);
   assert.match(result.stderr, /✗ @fixture\/consumer @mastra\/core value imports are not compatible/);
+});
+
+test('accepts an export only the local core has when the -0 floor is the version it is a prerelease of', async t => {
+  const registry = await startRegistry(t, { '0.9.0': ['old'], '0.9.1-alpha.0': ['old'] });
+  const consumer = makeConsumer(t, '@fixture/consumer', prereleaseFloor, ['old', 'added']);
+  const result = await run(t, registry.url, [consumer], makeRepo(t, '0.9.1-alpha.5', ['old', 'added']));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /packing local .*\(0\.9\.1-alpha\.5\)/);
+  assert.deepEqual(registry.downloads, []);
+});
+
+test('rejects an export only the local core has when the floor is older', async t => {
+  const registry = await startRegistry(t, { '0.9.0': ['old'], '0.9.1-alpha.0': ['old'] });
+  const consumer = makeConsumer(t, '@fixture/consumer', '>=0.9.0-0 <1.0.0-0', ['old', 'added']);
+  const result = await run(t, registry.url, [consumer], makeRepo(t, '0.9.1-alpha.5', ['old', 'added']));
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.stderr, /no exported member (named )?'added'/);
+  assert.match(result.stderr, /floor must be a stable version written like ">=1\.92\.0-0 <2\.0\.0-0", never an alpha/);
+  assert.deepEqual(registry.downloads, ['0.9.0']);
 });
 
 test('does not fall back to a newer version than the floor', async t => {

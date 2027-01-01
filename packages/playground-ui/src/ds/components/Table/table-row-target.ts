@@ -1,12 +1,4 @@
 import type { MouseEvent } from 'react';
-import type { TableVariant } from './table-context';
-
-const rowTargetStyles = ['outline-none'];
-
-export function tableRowTargetStyles(variant: TableVariant) {
-  if (variant === 'inset') return rowTargetStyles;
-  return [];
-}
 
 // Things in a row that take their own clicks.
 const ROW_CONTROLS = [
@@ -23,7 +15,7 @@ export function isForwardedRowClick(event: MouseEvent<HTMLTableRowElement>) {
 }
 
 /**
- * Hands a plain click elsewhere in an inset row to its `Table.RowLink` or `Table.RowButton`, a real
+ * Hands a plain click elsewhere in a row to its `Table.RowLink` or `Table.RowButton`, a real
  * `a` or `button`, instead of stretching an overlay over the row. Modified and middle clicks are
  * left alone, since browsers open no new tab for a click a script makes.
  */

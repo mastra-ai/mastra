@@ -98,7 +98,8 @@ export async function start(options: StartOptions = {}) {
     // immediately here would orphan the server mid graceful shutdown and drop
     // its exit code.
     process.on('SIGINT', () => {
-      server.kill('SIGINT');
+      // On Windows, Ctrl-C already reaches the server, and kill() would end it before it can shut down.
+      if (process.platform !== 'win32') server.kill('SIGINT');
     });
 
     process.on('SIGTERM', () => {

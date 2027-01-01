@@ -144,6 +144,18 @@ export class MongoDBStore extends MastraCompositeStore {
   }
 
   /**
+   * Core reads which features these domains support synchronously, and with `disableInit` no `init()`
+   * has asked the deployment yet.
+   */
+  override async getStore<K extends keyof StorageDomains>(storeName: K): Promise<StorageDomains[K] | undefined> {
+    const store = this.stores[storeName];
+    if (store instanceof MemoryStorageMongoDB || store instanceof WorkflowsStorageMongoDB) {
+      await this.#connector.probeTransactions();
+    }
+    return super.getStore(storeName);
+  }
+
+  /**
    * Closes the MongoDB client connection.
    *
    * This will close the MongoDB client, including pre-configured clients.

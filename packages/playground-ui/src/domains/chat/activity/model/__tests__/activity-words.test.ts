@@ -24,6 +24,12 @@ describe('liveWords', () => {
     expect(wordsName(words)).toBe('Reading src/b.ts');
   });
 
+  it('names the file being written alone, then where it is once written', () => {
+    const edit = call('string_replace_lsp', { path: 'packages/react/src/use-chat.ts' });
+    expect(wordsName(liveWords([{ ...edit, status: 'running' }]))).toBe('Editing use-chat.ts');
+    expect(wordsName(settledWords([edit]))).toBe('Edited packages/react/src/use-chat.ts');
+  });
+
   it("prefers the call's own description", () => {
     const words = liveWords([run('rg -n tool', 'running', 'Inspecting tool output rendering')]);
     expect(wordsName(words)).toBe('Inspecting tool output rendering');
