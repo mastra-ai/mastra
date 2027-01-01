@@ -1,3 +1,4 @@
+import { assertNewWorkflowDefinition, toWorkflowDefinition } from '@internal/core/workflow-storage';
 import { TABLE_SCHEMAS, TABLE_WORKFLOW_DEFINITIONS, WorkflowDefinitionsStorage } from '@mastra/core/storage';
 import type {
   CreateIndexOptions,
@@ -12,38 +13,18 @@ import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
-import { getSchemaName, getTableName, parseJsonResilient } from '../utils';
+import { getSchemaName, getTableName, transformFromSqlRow } from '../utils';
 
 function rowToDefinition(row: Record<string, unknown>): WorkflowDefinition {
-  const inputSchema = parseJsonResilient(row.inputSchema);
-  const outputSchema = parseJsonResilient(row.outputSchema);
-  const graph = parseJsonResilient(row.graph);
-  if (inputSchema === undefined || outputSchema === undefined || graph === undefined) {
+  const decoded = transformFromSqlRow<Record<string, any>>({ tableName: TABLE_WORKFLOW_DEFINITIONS, sqlRow: row });
+  if (decoded.inputSchema == null || decoded.outputSchema == null || decoded.graph == null) {
     throw new Error(`Workflow definition row "${String(row.id)}" is missing required JSON columns.`);
   }
-  const def: WorkflowDefinition = {
-    id: String(row.id),
-    inputSchema,
-    outputSchema,
-    graph: graph as WorkflowDefinition['graph'],
-    status: String(row.status) as WorkflowDefinition['status'],
-    source: String(row.source) as WorkflowDefinition['source'],
-    createdAt: new Date((row.createdAtZ ?? row.createdAt) as string | number | Date),
-    updatedAt: new Date((row.updatedAtZ ?? row.updatedAt) as string | number | Date),
-  };
-  if (row.description != null) def.description = String(row.description);
-  const metadata = parseJsonResilient(row.metadata);
-  if (metadata !== undefined && metadata !== null) def.metadata = metadata as Record<string, unknown>;
-  const stateSchema = parseJsonResilient(row.stateSchema);
-  if (stateSchema !== undefined && stateSchema !== null) def.stateSchema = stateSchema;
-  const requestContextSchema = parseJsonResilient(row.requestContextSchema);
-  if (requestContextSchema !== undefined && requestContextSchema !== null) {
-    def.requestContextSchema = requestContextSchema;
-  }
-  const schedule = parseJsonResilient(row.schedule);
-  if (schedule !== undefined && schedule !== null) def.schedule = schedule as WorkflowDefinition['schedule'];
-  if (row.authorId != null) def.authorId = String(row.authorId);
-  return def;
+  return toWorkflowDefinition({
+    ...decoded,
+    createdAt: row.createdAtZ ?? row.createdAt,
+    updatedAt: row.updatedAtZ ?? row.updatedAt,
+  });
 }
 
 export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
@@ -140,12 +121,7 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
     const existing = await this.#get(this.#db.client, input.id);
 
     if (!existing) {
-      if (!('inputSchema' in input) || !input.inputSchema)
-        throw new Error(`Cannot create workflow definition "${input.id}": inputSchema is required.`);
-      if (!('outputSchema' in input) || !input.outputSchema)
-        throw new Error(`Cannot create workflow definition "${input.id}": outputSchema is required.`);
-      if (!('graph' in input) || !input.graph)
-        throw new Error(`Cannot create workflow definition "${input.id}": graph is required.`);
+      assertNewWorkflowDefinition(input);
 
       const record: Record<string, any> = {
         id: input.id,

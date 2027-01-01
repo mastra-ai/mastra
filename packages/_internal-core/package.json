@@ -148,6 +148,16 @@
         "default": "./dist/tool-args-order/index.cjs"
       }
     },
+    "./workflow-storage": {
+      "import": {
+        "types": "./dist/workflow-storage/index.d.ts",
+        "default": "./dist/workflow-storage/index.js"
+      },
+      "require": {
+        "types": "./dist/workflow-storage/index.d.cts",
+        "default": "./dist/workflow-storage/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

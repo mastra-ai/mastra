@@ -112,6 +112,20 @@ export function createWorkflowDefinitionsTests({ storage }: WorkflowDefinitionsT
       expect(await store.get('wf-1')).toBeNull();
     });
 
+    // `false` is a valid JSON Schema: nothing matches it.
+    it('keeps false as a schema', async () => {
+      const schemas = { inputSchema: false, outputSchema: false, stateSchema: false, requestContextSchema: false };
+      await store.upsert({ ...baseInput('wf-1'), ...schemas });
+      expect(await store.get('wf-1')).toMatchObject(schemas);
+
+      await store.upsert(baseInput('wf-2'));
+      await store.upsert({ id: 'wf-2', ...schemas });
+      expect((await store.list()).definitions).toEqual([
+        expect.objectContaining(schemas),
+        expect.objectContaining(schemas),
+      ]);
+    });
+
     it('lists workflows and filters by status', async () => {
       await store.upsert(baseInput('wf-1'));
       await store.upsert(baseInput('wf-2'));
