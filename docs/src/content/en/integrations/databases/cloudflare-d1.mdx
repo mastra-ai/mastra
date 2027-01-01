@@ -59,7 +59,7 @@ export default {
 
 With `CloudflareDeployer`, create the store [inside `new Mastra()`](/reference/deployer/cloudflare#cloudflare-bindings).
 
-A message can have up to 2 MB in D1, so keep images and other [large attachments](/docs/memory/memory-processors#handling-large-attachments) in external storage.
+A message or workflow run can have up to 2 MB in D1, so keep images and other [large attachments](/docs/memory/memory-processors#handling-large-attachments) in external storage.
 
 ### Connect from Node.js
 
@@ -150,7 +150,7 @@ To create the tables from a deployment step instead, set `disableInit: true` on 
 
 ## Upgrading
 
-When you upgrade `@mastra/cloudflare-d1`, deploy all Workers that share the database together, to 100% of traffic instead of with a gradual deployment.
+To upgrade `@mastra/cloudflare-d1`, pause new requests, let running ones finish, then deploy all Workers that share the database to 100% of traffic.
 
 ## Constructor parameters
 
