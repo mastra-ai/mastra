@@ -154,8 +154,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
-    // Four more than a plain save: the stored property schemas are read once, then the one definition
-    // used is kept (one insert inside a savepoint).
+    // Fixed overhead: the stored property schemas are read once, then first use checks, locks,
+    // rechecks and inserts the definition without a separate savepoint.
     expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(63);
   });
 

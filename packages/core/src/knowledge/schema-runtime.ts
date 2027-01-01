@@ -47,8 +47,6 @@ export class KnowledgeSchemaRuntime {
   #stored?: { readAt: number; schemas: Promise<Record<string, KnowledgePropertySchema>> };
   /** Store entries already warned about, by name and reason, so a bad entry warns once, not every read. */
   readonly #warned: Set<string>;
-  /** Definitions the root store is known to hold; saved again after a short window, in case it was cleared. */
-  #definitions = { readAt: -Infinity, saved: new Set<string>() };
 
   constructor(
     config: Record<string, KnowledgePropertySchema>,
@@ -163,31 +161,19 @@ export class KnowledgeSchemaRuntime {
     return resolved;
   }
 
-  /**
-   * Keeps these definitions in the store, before a page is saved with one. Pass the definitions the
-   * pages are checked against: a second read could find a schema that changed in between. A
-   * definition whose page then isn't saved does no harm.
-   */
+  /** Check the transaction itself: a cached save may have rolled back or the store may have been cleared. */
   async saveDefinitions(
     storage: KnowledgeStorage,
     definitions: ReadonlyMap<string, KnowledgePropertySchema>,
+    beforeInsert?: () => void,
   ): Promise<void> {
     if (!storage.saveSchemaDefinition) return;
-    // Only what the root store saved is remembered: a transaction can still roll back.
-    const root = storage === (await this.getStorage());
-    const now = Date.now();
-    if (now < this.#definitions.readAt || now - this.#definitions.readAt >= KNOWLEDGE_STORE_SCHEMAS_TTL_MS) {
-      this.#definitions = { readAt: now, saved: new Set() };
-    }
-    const saved = root ? this.#definitions.saved : new Set<string>();
-    // Sorted, so two transactions saving the same definitions never wait for each other in a circle.
     for (const name of [...definitions.keys()].sort()) {
       const definition = definitions.get(name)!;
       const fingerprint = knowledgeSchemaFingerprint(definition);
-      const key = `${name}\0${fingerprint}`;
-      if (saved.has(key)) continue;
+      if (await storage.getSchemaDefinition?.({ name, fingerprint })) continue;
+      beforeInsert?.();
       await storage.saveSchemaDefinition({ name, fingerprint, definition });
-      saved.add(key);
     }
   }
 

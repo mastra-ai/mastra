@@ -486,6 +486,7 @@ function fallbackReason(reason: string): ImportWork['fallbackReason'] {
 
 export interface KnowledgeImportSinkInput {
   work?: ImportWork;
+  beforeDefinitionInsert?: () => void;
   schemas?: KnowledgeSchemaRuntime;
   /** A transaction view. */
   storage: KnowledgeStorage;
@@ -536,7 +537,7 @@ export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput)
   };
   const result = await applyOps(input);
   // Outside the savepoints in `applyOps`: a refused item must not take back a definition another page uses.
-  if (definitions.size) await input.schemas?.saveDefinitions(input.storage, definitions);
+  if (definitions.size) await input.schemas?.saveDefinitions(input.storage, definitions, input.beforeDefinitionInsert);
   return result;
 }
 

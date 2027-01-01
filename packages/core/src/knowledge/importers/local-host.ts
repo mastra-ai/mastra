@@ -9,6 +9,7 @@ import type {
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
+import { knowledgeSchemaFingerprint } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
@@ -272,6 +273,9 @@ function runStateConflict(error: KnowledgeImporterRunStateError): KnowledgeImpor
   }
 }
 
+// A first use can be implicit (an edit inheriting its schema). Never upgrade a lock after writing pages.
+class MissingImportDefinitions extends Error {}
+
 /** Failures a resend can get past: lock and serialization aborts, deadlines, lost connections. */
 function transient(error: unknown): boolean {
   const e = error as { name?: string; code?: string } | undefined;
@@ -451,6 +455,8 @@ export function createLocalKnowledgeImporterHost(
 
   // Runs already told their store can't place items by path; cleared when the run ends.
   const pathWarned = new Set<string>();
+  // Older pages may use a saved revision instead. A hint can only cause a late restart, never skip validation.
+  const unusedDefinitions = new Map<string, string>();
 
   const storageAndImporters = async (): Promise<{
     storage: KnowledgeStorage;
@@ -846,9 +852,9 @@ export function createLocalKnowledgeImporterHost(
       // Resolved before the transaction, since a bindings function may do its own I/O, but only
       // surfaced once the locked checks below find new work: a concurrent identical flush may commit
       // meanwhile, and its replay must not depend on the bindings function.
-      const resolvedAuthor: { author: string } | { error: unknown } = peekRun
+      const resolvedAuthor: { author: string; importer: string } | { error: unknown } = peekRun
         ? await bindingFor(peekRun.bindingId)
-            .then(binding => ({ author: author(binding) }))
+            .then(binding => ({ author: author(binding), importer: binding.importer }))
             .catch((error: unknown) => ({ error }))
         : { error: conflict('run_not_active', 'The run is not running.') };
       // One absolute deadline for the whole write transaction (O3 §C‴), capped by the run's.
@@ -873,12 +879,41 @@ export function createLocalKnowledgeImporterHost(
       let fallbackWarning: string | undefined;
       let pathsUnsupported = false;
       try {
+        const missing = new Map<string, string>();
+        const preflight = async (tx: KnowledgeStorage) => {
+          missing.clear();
+          if (!storage.lockImportDefinitions || !tx.getSchemaDefinition || 'error' in resolvedAuthor) return;
+          const names = new Set(pageOps.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : [])));
+          if (!names.size) return;
+          const { importer } = resolvedAuthor;
+          const declared = options.propertySchemas?.(importer);
+          const schemas = writer.schemas?.inTransaction(tx);
+          for (const key of names) {
+            const local = declared && Object.hasOwn(declared, key);
+            const name = local ? `${importer}/${key}` : key;
+            const definition = local ? declared[key] : await schemas?.schema(name);
+            if (!definition) continue;
+            const fingerprint = knowledgeSchemaFingerprint(definition);
+            if (unusedDefinitions.get(name) === fingerprint) continue;
+            if (!(await tx.getSchemaDefinition({ name, fingerprint }))) missing.set(name, fingerprint);
+          }
+        };
+        let needDefinitions = false;
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
               const work: ImportWork = { moves: 0, linkingVisits: 0, fallbackReason: 'none' };
               currentWrite = { tx: unwrapKnowledgeStorage(tx), work };
               enter('locks');
+              settling = false;
+              await preflight(tx);
+              const locked = needDefinitions || missing.size > 0;
+              if (locked && !(await storage.lockImportDefinitions?.(tx))) {
+                throw new KnowledgeImporterHostError(
+                  'Restart the outer transaction and call lockImportDefinitions(tx) on the root store before any page write.',
+                  503,
+                );
+              }
               await tx.lockStructure();
               fallbackWarning = undefined;
               pathsUnsupported = false;
@@ -924,6 +959,10 @@ export function createLocalKnowledgeImporterHost(
               const applied = await applyKnowledgeImportFlush({
                 work,
                 schemas: writer.schemas,
+                beforeDefinitionInsert: () => {
+                  if (storage.lockImportDefinitions && !locked) throw new MissingImportDefinitions();
+                  missing.clear();
+                },
                 storage: tx,
                 importers,
                 binding,
@@ -1076,6 +1115,14 @@ export function createLocalKnowledgeImporterHost(
             enter('begin');
             receipt = await write(deadlineAt);
           } catch (error) {
+            if (error instanceof MissingImportDefinitions && !needDefinitions) {
+              // Retry the entire flush once under the same deadline. The table lock covers every
+              // missing definition, including ones first seen later in this batch.
+              needDefinitions = true;
+              settling = false;
+              attempt--;
+              continue;
+            }
             // A binding error surfaced under the lock was captured before transaction entry.
             warnTimeout(error, 'error' in resolvedAuthor && error === resolvedAuthor.error ? 'begin' : stage);
             if (!(error instanceof LeaseCutoff)) throw error;
@@ -1085,6 +1132,7 @@ export function createLocalKnowledgeImporterHost(
             deadlineAt = Math.min(budgetAt, error.cutoff - LEASE_CUTOFF_MARGIN_MS);
           }
         }
+        for (const [name, fingerprint] of missing) unusedDefinitions.set(name, fingerprint);
         if (fallbackWarning) writer.warn(fallbackWarning);
         if (pathsUnsupported && !pathWarned.has(flush.runId)) {
           pathWarned.add(flush.runId);

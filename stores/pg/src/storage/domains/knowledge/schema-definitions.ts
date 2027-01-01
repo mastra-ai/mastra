@@ -22,14 +22,23 @@ export class PgKnowledgeSchemaDefinitions {
     private readonly schemaName?: string,
   ) {}
 
+  #importLocked = false;
+
+  get importLocked() {
+    return this.#importLocked;
+  }
+
+  async lockForImport(): Promise<void> {
+    await this.client.query(`LOCK TABLE ${table(this.schemaName)} IN SHARE ROW EXCLUSIVE MODE`);
+    this.#importLocked = true;
+  }
+
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<void> {
-    // Inside a caller's transaction this is a savepoint, so a failure undoes only this insert.
-    await this.client.tx(tx =>
-      tx.query(
-        `INSERT INTO ${table(this.schemaName)} ("name", "fingerprint", "definition") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [input.name, input.fingerprint, JSON.stringify(input.definition)],
-      ),
-    );
+    const sql = `INSERT INTO ${table(this.schemaName)} ("name", "fingerprint", "definition") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`;
+    const values = [input.name, input.fingerprint, JSON.stringify(input.definition)];
+    // A flush rolls back as a whole. Other callers can catch a failed insert at a savepoint.
+    if (this.#importLocked) await this.client.query(sql, values);
+    else await this.client.tx(tx => tx.query(sql, values));
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
