@@ -85,7 +85,8 @@ import {
   messageText,
 } from './thread-history';
 import type { ThreadHistoryLogContext, ThreadHistoryWindow } from './thread-history';
-import { ChannelThreadLinkProcessor, markNewChannelThread } from './thread-link-processor';
+import { ChannelThreadLinkButtonProcessor } from './thread-link-button-processor';
+import { ChannelThreadLinkProcessor, markNewChannelThread, THREAD_LINK_PROCESSOR_ID } from './thread-link-processor';
 import { resolveChannelRenderContext } from './thread-lookup';
 import type {
   ChannelAdapterConfig,
@@ -1547,6 +1548,18 @@ export class AgentChannels {
       processors.push(
         new ChannelReplyModeProcessor({
           resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
+          adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
+        }),
+      );
+    }
+    const startsWithLink = Object.values(this.adapterConfigs).some(
+      cfg => threadLinkOptions(cfg.threadLink)?.placement === 'start',
+    );
+    if (startsWithLink && !has(THREAD_LINK_PROCESSOR_ID)) {
+      processors.push(
+        new ChannelThreadLinkButtonProcessor({
+          resolveRender: requestContext => this.resolveRunRender(requestContext),
           adapter: platform => this.adapterConfigs[platform],
           memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
         }),
@@ -3646,7 +3659,6 @@ async function storedAttachmentBytes(fs: WorkspaceFilesystem, dir: string, root 
 
 const REPLY_MODE_PROCESSOR_ID = 'channel-reply-mode';
 const REPLY_STREAM_PROCESSOR_ID = 'channel-reply-stream';
-const THREAD_LINK_PROCESSOR_ID = 'channel-thread-link';
 
 /** Reply mode keeps reply text and tool calls out of the thread and shows progress in the status, unless set. */
 function withReplyModeDefaults(cfg: ChannelAdapterConfig): ChannelAdapterConfig {

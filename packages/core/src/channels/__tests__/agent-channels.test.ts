@@ -290,6 +290,24 @@ describe('AgentChannels', () => {
       expect((channels as any).adapterConfigs.slack).toMatchObject({ textDisplay: 'hidden', toolDisplay: 'hidden' });
     });
 
+    it('installs the start button only when an adapter places its thread link at the start', () => {
+      const inputs = (placement?: 'reply' | 'start') =>
+        new AgentChannels({
+          adapters: {
+            slack: {
+              adapter: createMockAdapter('slack'),
+              threadLink: { placement, link: () => 'https://app.test/threads/t1' },
+            },
+          },
+          threadContext: { addSystemMessage: false },
+        })
+          .getInputProcessors()
+          .map(p => p.id);
+      expect(inputs('start')).toEqual(['channel-thread-link']);
+      expect(inputs('reply')).toEqual([]);
+      expect(inputs()).toEqual([]);
+    });
+
     it('treats display settings passed as undefined as unset', () => {
       const channels = new AgentChannels({
         adapters: {

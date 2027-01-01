@@ -15,7 +15,8 @@ import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../../../channels/output-proces
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
 import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME, createChannelReplyTool } from '../../../channels/reply-tool';
-import { markNewChannelThread } from '../../../channels/thread-link-processor';
+import { ChannelThreadLinkButtonProcessor } from '../../../channels/thread-link-button-processor';
+import { ChannelThreadLinkProcessor, markNewChannelThread } from '../../../channels/thread-link-processor';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -76,6 +77,55 @@ function model(toolName: string, gate: { entered: () => void; hold?: Promise<voi
       };
     },
   }) as unknown as LanguageModelV2;
+}
+
+/** Three steps: a `note` call; text, then a `note` call; text. */
+function textBeforeToolCall(): typeof model {
+  const toolCall = (id: string, text: string): LanguageModelV2StreamPart => ({
+    type: 'tool-call',
+    toolCallId: id,
+    toolName: 'note',
+    input: JSON.stringify({ text }),
+  });
+  let call = 0;
+  return (_toolName, gate) =>
+    new MockLanguageModelV2({
+      doStream: async () => {
+        call++;
+        if (call === 1) {
+          gate.entered();
+          await gate.hold;
+        }
+        const parts: LanguageModelV2StreamPart[] =
+          call === 1
+            ? [toolCall('call-a', 'first')]
+            : call === 2
+              ? [
+                  { type: 'text-start', id: 't2' },
+                  { type: 'text-delta', id: 't2', delta: 'Looking it up.' },
+                  { type: 'text-end', id: 't2' },
+                  toolCall('call-b', 'second'),
+                ]
+              : [
+                  { type: 'text-start', id: 't3' },
+                  { type: 'text-delta', id: 't3', delta: 'Done.' },
+                  { type: 'text-end', id: 't3' },
+                ];
+        return {
+          stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: `r-${call}`, modelId: 'mock', timestamp: new Date(0) },
+            ...parts,
+            {
+              type: 'finish',
+              finishReason: call < 3 ? 'tool-calls' : 'stop',
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    }) as unknown as LanguageModelV2;
 }
 
 /** A chat thread shared by both processes, as Slack is: either can edit or delete a message by id. */
@@ -426,51 +476,6 @@ describe('evented run whose tool steps run on another process', () => {
     requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, { platform: 'slack', textDisplay: 'hidden', chatThread });
     requestContext.set('channel', { platform: 'slack', isDM: false });
     markNewChannelThread(requestContext);
-    const toolCall = (id: string, text: string): LanguageModelV2StreamPart => ({
-      type: 'tool-call',
-      toolCallId: id,
-      toolName: 'note',
-      input: JSON.stringify({ text }),
-    });
-    let call = 0;
-    const llm: typeof model = (_toolName, gate) =>
-      new MockLanguageModelV2({
-        doStream: async () => {
-          call++;
-          if (call === 1) {
-            gate.entered();
-            await gate.hold;
-          }
-          const parts: LanguageModelV2StreamPart[] =
-            call === 1
-              ? [toolCall('call-a', 'first')]
-              : call === 2
-                ? [
-                    { type: 'text-start', id: 't2' },
-                    { type: 'text-delta', id: 't2', delta: 'Looking it up.' },
-                    { type: 'text-end', id: 't2' },
-                    toolCall('call-b', 'second'),
-                  ]
-                : [
-                    { type: 'text-start', id: 't3' },
-                    { type: 'text-delta', id: 't3', delta: 'Done.' },
-                    { type: 'text-end', id: 't3' },
-                  ];
-          return {
-            stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
-              { type: 'stream-start', warnings: [] },
-              { type: 'response-metadata', id: `r-${call}`, modelId: 'mock', timestamp: new Date(0) },
-              ...parts,
-              {
-                type: 'finish',
-                finishReason: call < 3 ? 'tool-calls' : 'stop',
-                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-              },
-            ]),
-            rawCall: { rawPrompt: null, rawSettings: {} },
-          };
-        },
-      }) as unknown as LanguageModelV2;
     const ran: string[] = [];
 
     await run(
@@ -490,7 +495,7 @@ describe('evented run whose tool steps run on another process', () => {
         outputProcessors: channels.getOutputProcessors().filter(p => p.id === 'channel-thread-link'),
       }),
       'note',
-      { handOff: true, llm, requestContext, storage, pubsub },
+      { handOff: true, llm: textBeforeToolCall(), requestContext, storage, pubsub },
     );
 
     // A stopped taking steps during its first model step, so B ran everything after it.
@@ -503,6 +508,58 @@ describe('evented run whose tool steps run on another process', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({ toolCallId: 'call-b', toolName: 'note', args: { text: 'second' } }),
     );
+  }, 30_000);
+
+  it('leaves the link off the reply when the other process already posted it as a button', async () => {
+    const storage = new InMemoryStore();
+    const now = new Date();
+    await (await storage.getStore('memory'))!.saveThread({
+      thread: { id: THREAD, resourceId: 'team', createdAt: now, updatedAt: now },
+    });
+    const post = vi.fn(async (_message: unknown) => {});
+    const threadLink = { placement: 'start' as const, link: () => 'https://app.test/threads/1' };
+    const requestContext = new RequestContext();
+    markNewChannelThread(requestContext);
+    const text: string[] = [];
+
+    await run(
+      host => ({
+        tools: {
+          note: createTool({
+            id: 'note',
+            description: 'Take a note',
+            inputSchema: z.object({ text: z.string() }),
+            execute: async () => host,
+          }),
+        },
+        inputProcessors: [
+          new ChannelThreadLinkButtonProcessor({
+            resolveRender: async () =>
+              ({
+                platform: 'slack',
+                chatThread: { post, startTyping: async () => {} },
+              }) as unknown as ChatChannelRenderContext,
+            adapter: () => ({ threadLink }),
+            memoryStore: async () => storage.getStore('memory'),
+          }),
+        ],
+        outputProcessors: [new ChannelThreadLinkProcessor(threadLink)],
+      }),
+      'note',
+      {
+        handOff: true,
+        llm: textBeforeToolCall(),
+        requestContext,
+        storage,
+        onChunk: chunk => {
+          if (chunk.type === 'text-delta') text.push(chunk.payload.text);
+          if (chunk.type === 'tool-result') expect(chunk.payload.result).toBe('B');
+        },
+      },
+    );
+
+    expect(post).toHaveBeenCalledOnce();
+    expect(text).toEqual(['Looking it up.', 'Done.']);
   }, 30_000);
 
   // COR-1688: a tool an input processor added for the model step is missing on a process that didn't run that step.

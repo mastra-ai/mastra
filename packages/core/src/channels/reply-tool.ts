@@ -178,6 +178,36 @@ const LINK_KEY = 'mastra__channelThreadLinked';
 export function channelThreadLinkClaimed(metadata: Record<string, unknown> | undefined): boolean {
   return !!metadata?.[LINK_KEY];
 }
+/**
+ * Takes the thread's link for a post outside the reply tool, under the same key the tool checks.
+ * Undefined when the link is already taken, or the thread isn't stored.
+ */
+export async function claimThreadLink(
+  memoryStore: MemoryStorage,
+  { threadId, resourceId }: MemoryIds,
+  key: string,
+): Promise<{ release(): Promise<void> } | undefined> {
+  let claimed = false;
+  const thread = await memoryStore.updateThreadMetadata({
+    id: threadId,
+    resourceId,
+    update: latest => {
+      claimed = !latest.metadata?.[LINK_KEY];
+      return claimed ? { [LINK_KEY]: key } : undefined;
+    },
+  });
+  if (!thread || !claimed) return undefined;
+  return {
+    release: async () => {
+      await memoryStore.updateThreadMetadata({
+        id: threadId,
+        resourceId,
+        update: latest => (latest.metadata?.[LINK_KEY] === key ? { [LINK_KEY]: undefined } : undefined),
+      });
+    },
+  };
+}
+
 /** Thread metadata: when the current run's silence started (run start, last reply, or last reminder). */
 export const REPLY_CLOCK_KEY = 'mastra__channelReplyClock';
 export type ReplyClock = { runId: string; quietSince: number };
@@ -277,7 +307,7 @@ async function deletePreview(render: ChatChannelRenderContext | undefined, previ
  * The run's memory thread. A worker's rebuilt request context has no memory, but its model step
  * has the message list, and a host with an agent controller has the controller's thread.
  */
-function memoryIds(requestContext: RequestContext, messageList: MessageList | undefined): MemoryIds | undefined {
+export function memoryIds(requestContext: RequestContext, messageList: MessageList | undefined): MemoryIds | undefined {
   const memory = parseMemoryRequestContext(requestContext);
   if (memory?.thread?.id) return { threadId: memory.thread.id, resourceId: memory.resourceId };
   const info = messageList?.serialize().memoryInfo;

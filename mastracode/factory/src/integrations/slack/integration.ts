@@ -122,7 +122,12 @@ function adapterOverrides(options: SlackAdapterChannelConfig | undefined): Slack
  */
 const FACTORY_REPLY_OPTIONS: Pick<SlackAdapterChannelConfig, 'replyMode' | 'threadLink'> = {
   replyMode: { instructions: factoryReplyInstructions },
-  threadLink: { label: SESSION_LINK_LABEL, link: ({ requestContext }) => sessionLinkFromRequest(requestContext) },
+  // A new session opens on a mention or a DM, which the agent answers, so the button can post before it does.
+  threadLink: {
+    label: SESSION_LINK_LABEL,
+    placement: 'start',
+    link: ({ requestContext }) => sessionLinkFromRequest(requestContext),
+  },
 };
 
 export class SlackIntegration implements FactoryIntegration {

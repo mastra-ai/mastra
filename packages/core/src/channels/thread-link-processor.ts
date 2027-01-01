@@ -29,7 +29,14 @@ export interface ChannelThreadLinkProcessorOptions {
   link: (target: ChannelThreadLinkTarget) => string | undefined;
   /** Link text. */
   label?: string;
+  /**
+   * `'reply'` (default) ends the agent's first reply with the link. `'start'` posts it as a button
+   * before the agent's first step, even if the agent then stays silent.
+   */
+  placement?: 'reply' | 'start';
 }
+
+export const THREAD_LINK_PROCESSOR_ID = 'channel-thread-link';
 
 /** Text-part id of the link delta; never collides with a model block id. */
 const LINK_PART_ID = 'mastra-channel-thread-link';
@@ -54,7 +61,7 @@ export const DEFAULT_LINK_LABEL = 'Open thread ↗';
  * No-op unless the run opened a new thread, the reply text is shown, and `link` returns a URL.
  */
 export class ChannelThreadLinkProcessor implements Processor {
-  readonly id = 'channel-thread-link';
+  readonly id = THREAD_LINK_PROCESSOR_ID;
   readonly #options: (requestContext: RequestContext) => ChannelThreadLinkProcessorOptions | undefined;
 
   /** Pass options, or a function picking them per run (e.g. by the run's platform). */
@@ -66,8 +73,14 @@ export class ChannelThreadLinkProcessor implements Processor {
     this.#options = typeof options === 'function' ? options : () => options;
   }
 
-  async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
-    if (state.linked || !linksThisRun(requestContext)) return part;
+  async processOutputStream({
+    part,
+    state,
+    durableState,
+    requestContext,
+  }: ProcessOutputStreamArgs): Promise<ChunkType> {
+    // `durableState.linked`: the link already posted as a button.
+    if (state.linked || durableState?.linked || !linksThisRun(requestContext)) return part;
     if (part.type === 'text-delta') {
       if (part.payload.text.trim()) state.textStarted = true;
       return part;
