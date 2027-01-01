@@ -203,6 +203,44 @@ describe('replies of plain agents on several servers', () => {
     nextRead();
   }, 30_000);
 
+  it('leave a message for the next reply that they get only after their time ran out', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    const store = (await chat.storage.getStore('memory'))!;
+    const [list, claim, save] = [
+      store.listPendingSignals.bind(store),
+      store.claimPendingSignals.bind(store),
+      store.saveMessages.bind(store),
+    ];
+    const startSaving = chat.hold('saving');
+    const claimed = chat.hold('claimed');
+    const listen = vi.spyOn(agentThreadStreamRuntime, 'subscribePendingSignals');
+    let sent: Promise<unknown> | undefined;
+    vi.spyOn(store, 'listPendingSignals').mockImplementation(async args => {
+      if (listen.mock.calls.length > 0) await (sent ??= a.sendMessage('and this', target).accepted);
+      return list(args);
+    });
+    vi.spyOn(store, 'claimPendingSignals').mockImplementationOnce(async args => {
+      const rows = await claim(args);
+      await startSaving.opened;
+      claimed();
+      return rows;
+    });
+    vi.spyOn(store, 'saveMessages').mockImplementationOnce(async args => {
+      startSaving();
+      await claimed.opened;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return save(args);
+    });
+
+    await readAll(await a.stream('first', { memory, modelSettings: { timeout: { totalMs: 300 } } }));
+
+    await chat.waitUntilAsked('A: and this');
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    expect(chat.calls.filter(call => call === 'A: and this')).toHaveLength(1);
+    expect(await chat.savedTexts()).toEqual(['first', 'and this', 'reply to and this']);
+  }, 30_000);
+
   // #27999: Redis still named the ended reply as the holder of the thread, so the message went to it and was lost.
   it('have a message that another server sends as they end answered once, also when the bus releases leases late', async () => {
     const chat = new Conversation();

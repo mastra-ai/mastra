@@ -19,6 +19,7 @@ export class StoredPlainRun {
   #stopSignal?: AbortSignal;
   #isReleased = false;
   #isShuttingDown = false;
+  #isTranscriptFixed = false;
   readonly #inCallerContext = AsyncLocalStorage.snapshot();
   /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
   enterError: unknown;
@@ -102,6 +103,11 @@ export class StoredPlainRun {
     this.#consumedIds.push(...messageIds);
   }
 
+  /** For a run whose time ran out, as its transcript is taken: a message that it gets later is for the next run. */
+  fixTranscript(): void {
+    this.#isTranscriptFixed = true;
+  }
+
   /** The messages sent to this run since it last asked. */
   async takeSignals(scope?: 'pending' | 'pre-run'): Promise<CreatedAgentSignal[]> {
     const { runId, runFence } = this.fence;
@@ -109,8 +115,11 @@ export class StoredPlainRun {
     // Messages sent before the run was registered are still in memory, or on their way to storage.
     const queuedHere = agentThreadStreamRuntime.drainPendingSignals(runId, this.pubsub, scope);
     // A stopped run leaves them for the next one.
-    const isStopped = this.run.abortSignal?.aborted || agentThreadStreamRuntime.isRunAborted(runId, this.pubsub);
-    if (!queue || isStopped) return queuedHere;
+    const isStopped = () =>
+      this.#isTranscriptFixed ||
+      this.run.abortSignal?.aborted ||
+      agentThreadStreamRuntime.isRunAborted(runId, this.pubsub);
+    if (!queue || isStopped()) return queuedHere;
 
     try {
       await agentThreadStreamRuntime.storedSignalWritesSettled(queue, this.pubsub);
@@ -126,6 +135,8 @@ export class StoredPlainRun {
         logger: this.run.logger,
         fence: runFence,
       });
+      // Stopped meanwhile. Not consumed, so closing the run gives them back.
+      if (isStopped()) return queuedHere;
       this.#consumedIds = state[CONSUMED_SIGNAL_IDS_KEY];
       return [...queuedHere, ...signals];
     } catch (error) {

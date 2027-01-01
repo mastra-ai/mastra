@@ -446,6 +446,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
         // thread MessageHistory will write to: it reads the request context first, and can save
         // without a Memory instance or a thread option.
         beforeDeadlineSave: async () => {
+          // Called in the same tick in which the output copies the transcript.
+          storedRun?.fixTranscript();
           const memoryContext = parseMemoryRequestContext(requestContext);
           // A read-only run saves nothing at the deadline. MessageHistory only reads the request
           // context's config, so a per-run readOnly has to stop the pass here.
