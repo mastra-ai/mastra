@@ -23,6 +23,7 @@ import {
   SOON,
   stopServers,
   target,
+  untilFirstText,
 } from './plain-conversation';
 
 afterEach(stopServers);
@@ -144,8 +145,9 @@ describe('replies of plain agents on several servers', () => {
     const [a, b] = [chat.server('A'), chat.server('B')];
     const finishFirst = chat.hold('first');
 
-    const first = readAll(await a.stream('first', { memory }));
-    await chat.waitUntilAsked('A: first');
+    const reply = await a.stream('first', { memory });
+    const first = readAll(reply);
+    await untilFirstText(reply);
     expect(await b.sendMessage('and this', target).accepted).toMatchObject({ action: 'deliver' });
     finishFirst();
     await first;

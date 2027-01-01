@@ -11,7 +11,17 @@ import type { InputProcessor } from '../../processors';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
-import { askToPay, Conversation, instances, memory, readAll, SOON, stopServers, target } from './plain-conversation';
+import {
+  askToPay,
+  Conversation,
+  instances,
+  memory,
+  readAll,
+  SOON,
+  stopServers,
+  target,
+  untilFirstText,
+} from './plain-conversation';
 
 // After this time without news, a server that follows a run checks whether it still has the lease.
 vi.hoisted(() => {
@@ -71,9 +81,10 @@ describe('replies of a plain agent whose thread is held in memory', () => {
       const alone = vi.spyOn(EventEmitterPubSub.prototype, 'acquireLease');
       const finishFirst = chat.hold('first');
 
-      const first = readAll(await agent.stream('first', { memory }));
+      const reply = await agent.stream('first', { memory });
+      const first = readAll(reply);
       const second = agent.stream('second', { memory }).then(readAll);
-      await chat.waitUntilAsked('A: first');
+      await untilFirstText(reply);
       expect(await agent.sendMessage('and this', target).accepted).toMatchObject({ action: 'deliver' });
       const queued = agent.queueMessage('later', target).accepted;
       // The sender must know: it could be lost here, while other messages of the agent wait in storage.

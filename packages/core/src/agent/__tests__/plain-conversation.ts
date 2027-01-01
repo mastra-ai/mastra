@@ -175,6 +175,11 @@ export async function readAll(reply: Reply) {
   return text;
 }
 
+/** From then on, a message sent to the reply waits for its end. Before, it interrupts the model call. */
+export async function untilFirstText(reply: Reply) {
+  for await (const chunk of reply.fullStream) if (chunk.type === 'text-delta') return;
+}
+
 /** Sends a message whose reply stops at the approval of `pay`. */
 export async function askToPay(agent: Agent<any, any, any>, message = 'pay') {
   const reply = await agent.stream(message, { memory });
