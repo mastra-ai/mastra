@@ -102,12 +102,9 @@ function summarize(calls: StorageCall[]) {
   };
 }
 
-const SAVE_CHECKS_TOGETHER = [
-  'getThreadById',
-  'getThreadById',
-  'listMessagesById',
-  'listThreads',
-  'setPendingMessageTokens',
+const STEP_BATCHES = [
+  ['getThreadById', 'getThreadById', 'setPendingMessageTokens'], // thread creation check, hints and progress
+  ['getThreadById', 'listMessagesById', 'listThreads'], // branch checks under the save lock
 ];
 
 type Fixtures = { lookups?: number; suspendFirst?: boolean; resultChars?: number };
@@ -337,7 +334,7 @@ describe('storage calls of one model step after the first', () => {
               setPendingMessageTokens: 1,
             },
             inSequence: 3,
-            together: [SAVE_CHECKS_TOGETHER],
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -361,7 +358,7 @@ describe('storage calls of one model step after the first', () => {
               setPendingMessageTokens: 1,
             },
             inSequence: 10,
-            together: [SAVE_CHECKS_TOGETHER],
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -385,7 +382,7 @@ describe('storage calls of one model step after the first', () => {
               setPendingMessageTokens: 1,
             },
             inSequence: 8,
-            together: [SAVE_CHECKS_TOGETHER],
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -420,9 +417,9 @@ describe('storage calls of a step on an instance that has never seen the run', (
           setPendingMessageTokens: 1,
         },
         inSequence: recordReads + 8,
-        together: [SAVE_CHECKS_TOGETHER],
+        together: STEP_BATCHES,
       });
-      expect(nextStep).toMatchObject({ total: 7, inSequence: 3, together: [SAVE_CHECKS_TOGETHER] });
+      expect(nextStep).toMatchObject({ total: 7, inSequence: 3, together: STEP_BATCHES });
     });
   }
 });

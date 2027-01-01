@@ -5,7 +5,8 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { MessageList, type MastraDBMessage } from '@mastra/core/agent';
+import { MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
 import { InMemoryDB, InMemoryMemory } from '@mastra/core/storage';
 import type { SwapBufferedToActiveResult } from '@mastra/core/storage';
@@ -21,6 +22,7 @@ import {
   waitingOMCommits,
 } from '../commit-queue';
 import { AsyncBufferObservationStrategy } from '../observation-strategies/async-buffer';
+import { ObservationTurn } from '../observation-turn/turn';
 import { ObservationalMemory } from '../observational-memory';
 import { ObservationalMemoryProcessor } from '../processor';
 
@@ -731,9 +733,21 @@ describe('processor step storage ordering', () => {
         requestContext,
         stepNumber,
         state,
+        durableState: {},
         steps: [],
         systemMessages: [],
-        model: 'openai/gpt-4o-mini',
+        model: {
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'actor',
+          supportedUrls: {},
+          doGenerate: async () => {
+            throw new Error('unexpected model call');
+          },
+          doStream: async () => {
+            throw new Error('unexpected model call');
+          },
+        },
         retryCount: 0,
         abort: (reason?: string): never => {
           throw new Error(reason);
@@ -745,13 +759,13 @@ describe('processor step storage ordering', () => {
     const save = vi.spyOn(om, 'persistMessages');
     const read = vi.spyOn(storage, 'getThreadById');
     const write = vi.spyOn(storage, 'setPendingMessageTokens');
-    return { key, om, save, read, write, run: () => step(1), messageList };
+    return { key, om, save, read, write, run: () => step(1) };
   }
 
   it('starts both calls during the save but waits for a flag queued after it starts', async () => {
     const { save, read, write, run, key } = await setup();
-    const held = deferred(),
-      flag = deferred();
+    const held = deferred();
+    const flag = deferred();
     save.mockImplementationOnce(() => held.promise);
     let done = false;
     const result = run().finally(() => {
@@ -809,9 +823,11 @@ describe('processor step storage ordering', () => {
   });
   it('continues after a token error', async () => {
     const { write, run } = await setup();
+    const patch = vi.spyOn(ObservationTurn.prototype, 'patchRecord');
     write.mockRejectedValueOnce(new Error('write failed'));
     await run();
     expect(write).toHaveBeenCalledOnce();
+    expect(patch).not.toHaveBeenCalledWith(expect.objectContaining({ pendingMessageTokens: expect.any(Number) }));
   });
   it('still fails on a thread read error', async () => {
     const { read, run } = await setup();
