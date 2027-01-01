@@ -1,4 +1,3 @@
-import { DiscordAdapter } from '@chat-adapter/discord';
 import type { AgentChannels, ChannelAdapterStaticConfig, ChannelAdapterStreamingConfig } from '@mastra/core/channels';
 import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -16,6 +15,7 @@ import {
 import { createChannelsConfig } from '../handlers.js';
 import type { ChannelPlatform } from '../platform.js';
 import { channelRunErrorCard } from '../run-error-card.js';
+import { GatewayDiscordAdapter } from './adapter.js';
 import { DISCORD_ACCOUNT_SCOPE, discordSignIn } from './sign-in.js';
 
 /** How runs show in a Discord thread, and whether this process connects to Discord (`gateway`). */
@@ -64,13 +64,6 @@ const discordPlatform: ChannelPlatform = {
   typedText: message => message.text.replace(/<@[!&]?\d+>/g, ' ').trim(),
   muteReactions: { muted: '🔇', unmuted: '🔊' },
 };
-
-/** Messages and clicks arrive over the Gateway, so the webhook route refuses everything, even with the bot token. */
-class GatewayDiscordAdapter extends DiscordAdapter {
-  override async handleWebhook(): Promise<Response> {
-    return new Response('Unauthorized', { status: 401 });
-  }
-}
 
 /** Discord as a `FactoryIntegration`: threads and DMs start sessions, once their sender signed in with Discord. */
 export class DiscordIntegration implements FactoryIntegration {

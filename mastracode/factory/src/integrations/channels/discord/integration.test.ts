@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-import { encodeDiscordCustomId } from '@chat-adapter/discord';
+import { decodeDiscordCustomId, encodeDiscordCustomId } from '@chat-adapter/discord';
 import { LLMock } from '@copilotkit/aimock';
-import { CONTINUE_RUN_ACTION_ID, CONTINUE_RUN_MESSAGE } from '@mastra/core/channels';
+import { CONTINUE_RUN_ACTION_ID, CONTINUE_RUN_MESSAGE, formatToolApproval } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { MastraAuthProvider } from '@mastra/core/server';
 import { createTool } from '@mastra/core/tools';
@@ -35,6 +35,9 @@ const ADA = '101';
 const BOB = '102';
 const EVE = '103';
 const STRANGER = '199';
+/** As long as a real provider's. With a short id, every button here would fit. */
+const LONG_CALL_ID = `call_${'x'.repeat(25)}`;
+const LONG_COMMAND = 'pnpm --filter ./packages/database migrate --environment production';
 
 /** Everything the bot sent to Discord. */
 const discord = {
@@ -157,6 +160,10 @@ async function boot() {
     { toolCalls: [{ id: 'call_1', name: 'deploy', arguments: '{}' }] },
   );
   llm.on(
+    { ...says('run the migration'), hasToolResult: false },
+    { toolCalls: [{ id: LONG_CALL_ID, name: 'deploy', arguments: JSON.stringify({ command: LONG_COMMAND }) }] },
+  );
+  llm.on(
     { ...says('tell me everything'), hasToolResult: false },
     {
       toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: 'long '.repeat(600) }) }],
@@ -192,7 +199,7 @@ async function boot() {
       deploy: createTool({
         id: 'deploy',
         description: 'Deploys',
-        inputSchema: z.object({}),
+        inputSchema: z.object({ command: z.string().optional() }),
         execute: async () => ({ deployed: deploys.push(Date.now()) }),
       }),
     },
@@ -339,7 +346,9 @@ async function boot() {
     const thread = threads.find(({ metadata }) => metadata?.channel_externalThreadId === externalThreadId);
     return { thread, session: thread && (await github.sourceControlStorage.sessions.getBySessionId(thread.id)) };
   };
+  const adapter = Object.values(mastra.listAgentControllers())[0]!.getChannels()!.adapters.discord!;
   return {
+    adapter,
     request,
     say,
     click,
@@ -423,6 +432,46 @@ describe('talking to the agent on Discord', () => {
     const { thread: stored, session } = await factory.sessionOf('discord:@me:700');
     expect(session).toMatchObject({ userId: 'ada', visibility: 'private' });
     expect(stored!.resourceId).toBe('ada');
+  });
+
+  it('asks for approval of a long command, and runs it once approved', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} run the migration`);
+    const card = await factory.wasPosted(`tool_approve:${LONG_CALL_ID}`, thread);
+    expect(card.body).toContain('pnpm --filter ./packages/database');
+    expect(factory.deploys).toHaveLength(0);
+
+    factory.click(ADA, 'tool_approve', { thread });
+    await vi.waitFor(() => expect(factory.deploys).toHaveLength(1), { timeout: 20_000 });
+  });
+
+  it('keeps what tells a late click apart on approval buttons it shortens', async () => {
+    const factory = await boot();
+    /** What the buttons of a posted approval card carry. */
+    const postedValues = async (...card: Parameters<typeof formatToolApproval>) => {
+      await factory.adapter.postMessage(threadId('5000'), formatToolApproval(...card) as never);
+      const [row] = JSON.parse(discord.posts.at(-1)!.body).components;
+      return row.components.map((button: { custom_id: string }) => {
+        const { actionId, value } = decodeDiscordCustomId(button.custom_id);
+        expect(actionId).toMatch(new RegExp(`^tool_(approve|deny):${LONG_CALL_ID}$`));
+        return JSON.parse(value!);
+      });
+    };
+
+    const tool = 'github_create_pull_request_review_comment';
+    const call = expect.stringMatching(/^[0-9a-f]{7}$/);
+    const fromSubAgent = await postedValues(tool, '', LONG_CALL_ID, true, 'call_of_the_sub_agent');
+    expect(fromSubAgent).toEqual([
+      { toolName: expect.stringMatching(/^github_/), call },
+      { toolName: expect.stringMatching(/^github_/), call },
+    ]);
+
+    const delegation = await postedValues(`agent-${tool}`, LONG_COMMAND, LONG_CALL_ID, true);
+    expect(delegation).toEqual([
+      { toolName: expect.stringMatching(/^agent-github_/) },
+      { toolName: expect.stringMatching(/^agent-github_/) },
+    ]);
   });
 
   it('keeps a DM session to its owner, in Discord and through the API', async () => {
