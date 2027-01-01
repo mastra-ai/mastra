@@ -1,5 +1,5 @@
-import { useId } from 'react';
-import type { ComponentProps, CSSProperties } from 'react';
+import { Suspense, useId } from 'react';
+import type { ComponentProps, CSSProperties, ReactNode } from 'react';
 import './empty-state-art.css';
 import type { SceneHue } from './art/scene-style';
 import { sceneByName } from './art/scenes';
@@ -38,11 +38,12 @@ export function EmptyStateArt({ name, state = 'idle', hue, className, style, ...
   const size = opticalSize(scene);
   const artStyle: CSSProperties & { '--art-tint': string } = { ...style, '--art-tint': hueColor[hue ?? scene.hue] };
 
-  return (
+  const frame = (drawing?: ReactNode) => (
     <span
       data-slot="empty-state-art"
       data-state={state}
-      ref={trackArtMotion}
+      // The motion looks its parts up in the drawing, so it starts with it.
+      ref={drawing ? trackArtMotion : undefined}
       className={cn('block max-w-full shrink-0', className)}
       style={artStyle}
       {...props}
@@ -55,8 +56,11 @@ export function EmptyStateArt({ name, state = 'idle', hue, className, style, ...
         aria-hidden="true"
         data-illustration={name}
       >
-        <scene.Scene id={id} />
+        {drawing}
       </svg>
     </span>
   );
+
+  // The empty frame holds the drawing's place while it downloads, so nothing moves when it lands.
+  return <Suspense fallback={frame()}>{frame(<scene.Scene id={id} />)}</Suspense>;
 }

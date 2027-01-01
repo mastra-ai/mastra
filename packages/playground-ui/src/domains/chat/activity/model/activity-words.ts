@@ -66,7 +66,9 @@ export function liveWords(calls: readonly WordedCall[], source?: ToolSource): Ac
   const integration = source?.(running.toolName);
   if (integration) return { icon, label: toolPhrases(integration).live };
   if (description) return { icon, label: description };
-  return { icon, label: toolPhrases(label).live, detail };
+  // A file being written goes by its name: a folder in front would push the name out of a narrow line.
+  const writes = label === 'Edit' || label === 'Write';
+  return { icon, label: toolPhrases(label).live, detail: writes ? detail?.split('/').at(-1) : detail };
 }
 
 /**

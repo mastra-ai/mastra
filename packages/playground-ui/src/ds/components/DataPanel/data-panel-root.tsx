@@ -140,7 +140,7 @@ function DataPanelDrawer({
 }: DataPanelDrawerProps) {
   // Swipe-exempt mount point for nested popups (Select, DropdownMenu, …) so they
   // stay inside Base UI's modal focus region and don't start a drawer swipe on
-  // pointerdown. Same pattern as `SideDialogRoot`; see `portal-container.tsx`.
+  // pointerdown. See `portal-container.tsx`.
   const [portalHost, setPortalHost] = React.useState<HTMLDivElement | null>(null);
 
   return (

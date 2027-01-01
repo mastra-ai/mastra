@@ -16,6 +16,10 @@ import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
 import { CloudflareKVDB, resolveCloudflareConfig } from '../../db';
 import type { CloudflareDomainConfig } from '../../types';
 
+/**
+ * @deprecated Use the workflows domain of `@mastra/cloudflare/do`, `@mastra/cloudflare-d1`, `@mastra/pg` or
+ * `@mastra/libsql` instead.
+ */
 export class WorkflowsStorageCloudflare extends WorkflowsStorage {
   #db: CloudflareKVDB;
 

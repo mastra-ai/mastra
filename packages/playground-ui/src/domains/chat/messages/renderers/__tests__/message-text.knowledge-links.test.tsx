@@ -59,6 +59,16 @@ describe('MessageText Knowledge references', () => {
     expect(screen.queryAllByRole('link')).toEqual([]);
   });
 
+  it('shows a reference as written when the host opens pages by id only', () => {
+    const { container } = render(
+      <KnowledgeLinksProvider pageHref={id => `/k/${id}`} Link={Anchor}>
+        <MessageText text="See [[org:acme#policies/refunds]] now." metadata={undefined} />
+      </KnowledgeLinksProvider>,
+    );
+    expect(screen.queryAllByRole('link')).toEqual([]);
+    expect(container.textContent).toBe('See [[org:acme#policies/refunds]] now.');
+  });
+
   it('leaves text that only looks like an address as text unless the page resolves', () => {
     renderText('Try localhost:3000#top, git:abc#1, c:1#2, mailto:x#y or note:2024-01-01#todo.');
     expect(screen.queryAllByRole('link')).toEqual([]);

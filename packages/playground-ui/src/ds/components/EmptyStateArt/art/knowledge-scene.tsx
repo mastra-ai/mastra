@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './knowledge-scene.css';
 
 export function KnowledgeScene({ id }: SceneProps) {
   return (

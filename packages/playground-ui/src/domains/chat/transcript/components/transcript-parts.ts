@@ -111,6 +111,11 @@ function awaitsPrompt(
   return tool.toolName === 'ask_user' && tool.status === 'running' && !suspensions.has(tool.toolCallId);
 }
 
+/** The arguments a message part carries while they stream in, where its host keeps them on the part. */
+function streamedArgsText(part: ToolInvocationPart): string {
+  return 'argsText' in part && typeof part.argsText === 'string' ? part.argsText : '';
+}
+
 export function toolFromInvocationPart(
   part: ToolInvocationPart,
   runtime?: ToolCall,
@@ -127,7 +132,7 @@ export function toolFromInvocationPart(
   return {
     toolCallId: invocation.toolCallId,
     toolName: invocation.toolName,
-    argsText: runtime?.argsText ?? '',
+    argsText: runtime?.argsText || streamedArgsText(part),
     args: runtime?.args ?? ('args' in invocation ? invocation.args : undefined),
     status: exitedWithFailure(invocation.toolName, runtime?.exit?.exitCode)
       ? 'error'

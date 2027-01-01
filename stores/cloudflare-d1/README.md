@@ -1,6 +1,6 @@
 # @mastra/cloudflare-d1
 
-A Mastra store for Cloudflare D1 SQL databases, supporting threads, messages, workflows, evaluations, and traces with robust SQL features.
+Cloudflare D1 storage for Mastra threads, messages, workflow runs, scores, and background tasks.
 
 ## Installation
 
@@ -10,15 +10,19 @@ npm install @mastra/cloudflare-d1
 
 ## Usage
 
-### With Workers D1 Binding
-
 ```typescript
 import { D1Store } from '@mastra/cloudflare-d1';
+import { Mastra } from '@mastra/core';
 
-const store = new D1Store({
-  binding: env.DB, // D1Database binding from Worker environment
-  tablePrefix: 'mastra_', // optional
-});
+export default {
+  async fetch(request, env) {
+    const mastra = new Mastra({
+      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+    });
+    // Run your agents and workflows
+    return new Response('Done');
+  },
+} satisfies ExportedHandler<Env>;
 ```
 
 ## Documentation

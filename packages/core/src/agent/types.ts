@@ -1019,6 +1019,8 @@ interface AgentConfigBase<
    * every provider: for OpenAI models they list every optional field as required and nullable, and
    * for Gemini, Anthropic, DeepSeek and Llama models they remove keywords those providers do not
    * support. With `false`, those providers may reject a schema that uses such keywords.
+   * For all models, Mastra replaces generated Zod v4 UUID, date and datetime patterns with the
+   * format and a short hint when needed. This leaves argument validation unchanged.
    * Defaults to `true`. A single tool opts out with `strict: false`.
    */
   toolSchemaCompat?: boolean;

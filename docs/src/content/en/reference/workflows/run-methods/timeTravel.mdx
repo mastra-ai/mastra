@@ -348,7 +348,7 @@ Calling `timeTravel()` again after the previous call finished is still allowed a
 
 :::note
 
-Storage adapters that report `supportsConcurrentUpdates()` enforce the claim atomically. This requires atomic read-modify-write support, which is unavailable in adapters such as ClickHouse, Cloudflare D1, Cloudflare KV, Cloudflare Durable Objects, LanceDB, and Redis. Claims are also skipped when `shouldPersistSnapshot` excludes the `running` status or when using the Inngest workflow runner, which doesn't support them yet.
+The claim is skipped on [storage](/reference/storage/compatibility) that can't run evented workflows, when `shouldPersistSnapshot` excludes the `running` status, and on the Inngest workflow runner.
 
 :::
 

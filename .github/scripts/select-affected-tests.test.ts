@@ -145,6 +145,7 @@ describe('Prebuild test routing', () => {
       'packages/core/src/events/pubsub.ts',
       'packages/core/src/mastra/index.ts',
       'packages/core/src/workflows/evented/index.ts',
+      'pubsub/_test-utils/src/publish.ts',
       '.github/workflows/test-durable-streams.yml',
     ]) {
       expect(streams(file), file).toEqual({ redis: true, valkey: true });

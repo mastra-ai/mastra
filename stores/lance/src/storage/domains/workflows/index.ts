@@ -25,6 +25,9 @@ function escapeSql(str: string): string {
   return str.replace(/'/g, "''");
 }
 
+/**
+ * @deprecated Use another storage for workflows instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class StoreWorkflowsLance extends WorkflowsStorage {
   client: Connection;
   #db: LanceDB;

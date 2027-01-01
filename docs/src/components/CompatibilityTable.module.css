@@ -1,0 +1,195 @@
+/* The negative margin lines the first column up with the text around the table */
+.root {
+  --page: var(--ifm-navbar-background-color);
+  --line: color-mix(in srgb, var(--border) 50%, var(--page));
+  margin: 0 -0.5rem 1.5rem;
+  overflow-x: auto;
+}
+
+.root table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  overflow: visible;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+}
+
+.root tr:nth-child(n) {
+  background: var(--page);
+  border: 0;
+}
+
+.root tbody tr:nth-child(n):hover {
+  background: var(--mastra-surface-3);
+}
+
+.root th,
+.root td {
+  position: relative;
+  height: 42px;
+  padding: 0 0.5rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: inherit;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.root tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.root th {
+  height: 52px;
+  padding-bottom: 0.625rem;
+  border-bottom-color: var(--border);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--mastra-text-primary);
+  text-align: left;
+  vertical-align: bottom;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+/* The first column stays in place when the table scrolls sideways */
+.root :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+/* .markdown outranks the docs' green links in the dark theme */
+:global(.markdown) .root :is(th, td) a {
+  color: var(--mastra-text-primary);
+  text-decoration: none;
+}
+
+:global(.markdown) .root :is(th, td) a:hover {
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+
+.root td code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 0.71875rem;
+}
+
+.icon {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.Yes {
+  color: color-mix(in srgb, var(--mastra-green-code) 85%, var(--mastra-text-muted));
+}
+
+.Partial {
+  color: color-mix(in srgb, var(--mastra-color-orange) 80%, var(--mastra-text-muted));
+}
+
+.Partial svg {
+  stroke-width: 1.5;
+}
+
+.No {
+  color: color-mix(in srgb, var(--mastra-text-muted) 78%, var(--ifm-navbar-background-color));
+}
+
+.Unsupported {
+  color: color-mix(in srgb, var(--mastra-color-red) 70%, var(--mastra-text-tertiary));
+}
+
+[data-theme='dark'] .Yes {
+  color: var(--mastra-green-muted);
+}
+
+[data-theme='dark'] .No {
+  color: color-mix(in srgb, var(--mastra-text-quaternary) 65%, var(--ifm-navbar-background-color));
+}
+
+.deprecated {
+  color: var(--mastra-text-quaternary);
+  font-size: 0.75rem;
+}
+
+/* Hidden on screen, read by screen readers. The llms.txt plugin removes elements with an `sr-only` class */
+.word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Out of the flow, so the icon stays centred */
+.root td sup {
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(50% + 10px);
+  font-size: 0.6875rem;
+  line-height: 1;
+}
+
+:global(.markdown) .root td sup a {
+  color: var(--mastra-text-quaternary);
+  font-weight: 400;
+}
+
+:global(.markdown) .root ~ section[data-footnotes] :is(li, li p, li a) {
+  color: var(--mastra-text-tertiary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+:global(.markdown) .root ~ section[data-footnotes] li a {
+  text-decoration-color: currentColor;
+}
+
+:global(.markdown) .root ~ section[data-footnotes] li,
+:global(.markdown) .root ~ section[data-footnotes] li p {
+  margin: 0 0 0.25rem;
+}
+
+:global(.markdown) .root ~ section[data-footnotes] a[data-footnote-backref] {
+  display: none;
+}
+
+:global(.markdown) .root > p {
+  position: sticky;
+  left: 0;
+  margin: 0.75rem 0.5rem 0;
+  color: var(--mastra-text-tertiary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+@container (min-width: 660px) {
+  .root {
+    overflow: visible;
+  }
+
+  .root th,
+  .root th:first-child {
+    position: sticky;
+    top: var(--ifm-navbar-height);
+    z-index: 2;
+  }
+}

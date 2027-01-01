@@ -92,14 +92,14 @@ function toReadOnlyLayout(layout: Record<string, Repo | Repo[]>): Layout {
       ...repo,
       mode: 'ro',
       ...(repo.subPaths && { subPaths: toReadOnlyLayout(repo.subPaths) }),
-    } as Repo;
+    };
   };
   return Object.fromEntries(
     Object.entries(layout).map(([key, entry]) => [
       key,
       Array.isArray(entry) ? entry.map(toReadOnly) : toReadOnly(entry),
     ]),
-  ) as Layout;
+  );
 }
 
 function toMesaContent(content: FileContent): string | Uint8Array {

@@ -9,6 +9,7 @@ import { requestContextFor } from './model.js';
 import { configureSession } from './project.js';
 import type { Project } from './project.js';
 import type { Cleanup, Runtime, SessionState } from './runtime.js';
+import { errorLine } from './status.js';
 import {
   buildMessageList,
   emptyList,
@@ -140,7 +141,7 @@ async function catchUp(
     if (isAbort(error, signal)) return undefined;
     warn(`Catching up memory for session ${sessionID} before compaction failed`, error);
     runtime.status.set(sessionID, {
-      lastError: { message: `${texts.COMPACTION_FALLBACK} ${messageOf(error)}`, at: Date.now() },
+      lastError: { message: `${texts.COMPACTION_FALLBACK} ${errorLine(messageOf(error))}`, at: Date.now() },
     });
     return undefined;
   }

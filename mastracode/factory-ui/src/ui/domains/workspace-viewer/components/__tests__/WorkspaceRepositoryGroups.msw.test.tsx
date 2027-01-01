@@ -3,13 +3,16 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { WorkspaceChangePatches, WorkspaceChanges } from '@internal/factory-contract';
+import type { WorkspaceChanges } from '@internal/factory-contract';
+import { listedRepository } from '../../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
-import { WorkspaceChangesPanel } from '../WorkspaceChangesPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 import { WORKSPACE, multiRepositoryChanges, singleRepositoryChanges } from './fixtures/workspace-repositories';
 
-const PATCHES_URL = `${TEST_BASE_URL}/web/workspace/changes/patches`;
+const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
+const PATCHES_URL = `${CHANGES_URL}/patches`;
+const FACTORY_ID = 'factory-1';
 
 Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { value: () => {} });
 
@@ -23,20 +26,34 @@ function treeItemIds(container: HTMLElement) {
   );
 }
 
-async function openFileTree(changes: WorkspaceChanges) {
+async function openChanges(changes: WorkspaceChanges) {
   server.use(
+    http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+      HttpResponse.json({
+        projects: [
+          {
+            id: FACTORY_ID,
+            name: 'Mastra',
+            defaultModelId: null,
+            repositories: [
+              listedRepository('link-1', 'mastra-ai/mastra'),
+              listedRepository('link-2', 'mastra-ai/platform', { integrationId: 'gitlab' }),
+            ],
+          },
+        ],
+      }),
+    ),
+    http.get(CHANGES_URL, () => HttpResponse.json(changes)),
     http.get(PATCHES_URL, () => HttpResponse.json({ ...changes, scope: 'branch', patches: {}, omittedPatches: {} })),
   );
   const user = userEvent.setup();
-  renderWithProviders(
-    <WorkspaceChangesPanel
-      workspacePath={WORKSPACE}
-      visible
-      scope="branch"
-      onScopeChange={() => {}}
-      repositoryProviders={{ 'mastra-ai/mastra': 'github', 'mastra-ai/platform': 'gitlab' }}
-    />,
-  );
+  renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} factoryProjectId={FACTORY_ID} />);
+  await user.click(await screen.findByRole('button', { name: /^Changes, / }));
+  return user;
+}
+
+async function openFileTree(changes: WorkspaceChanges) {
+  const user = await openChanges(changes);
   await user.click(await screen.findByRole('button', { name: /^Jump to file/ }));
   const tree = await screen.findByRole('dialog');
   return { user, tree };
@@ -87,33 +104,17 @@ describe('workspace repository groups', () => {
   });
 
   it('names a repository it could not read when the others have no changes', async () => {
-    server.use(
-      http.get(PATCHES_URL, () =>
-        HttpResponse.json({
-          workspacePath: WORKSPACE,
-          available: true,
-          changes: [],
-          scope: 'branch',
-          patches: {},
-          omittedPatches: {},
-          repositories: [
-            { slug: 'mastra-ai/mastra', prefix: 'mastra/', available: true, additions: 0, deletions: 0, changes: [] },
-            { slug: 'mastra-ai/platform', prefix: 'platform/', available: false, changes: [] },
-          ],
-        } satisfies WorkspaceChangePatches),
-      ),
-    );
-    renderWithProviders(
-      <WorkspaceChangesPanel
-        workspacePath={WORKSPACE}
-        visible
-        scope="branch"
-        onScopeChange={() => {}}
-        repositoryProviders={{}}
-      />,
-    );
+    await openChanges({
+      workspacePath: WORKSPACE,
+      available: true,
+      changes: [],
+      repositories: [
+        { slug: 'mastra-ai/mastra', prefix: 'mastra/', available: true, additions: 0, deletions: 0, changes: [] },
+        { slug: 'mastra-ai/platform', prefix: 'platform/', available: false, changes: [] },
+      ],
+    });
 
     expect(await screen.findByText("Couldn't read changes in mastra-ai/platform")).toBeInTheDocument();
-    expect(screen.getByText('No changes')).toBeInTheDocument();
+    expect(within(screen.getByTestId('workspace-changes-panel')).getByText('No changes')).toBeInTheDocument();
   });
 });

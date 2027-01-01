@@ -1036,6 +1036,32 @@ describe('SentryExporter', () => {
       expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.reasoning.output_tokens', 30);
     });
 
+    it('should report the model that answered on the AGENT_RUN parent', async () => {
+      const agentSpan = createMockSpan({
+        id: 'agent-span',
+        name: 'test-agent',
+        type: SpanType.AGENT_RUN,
+        isRoot: true,
+        attributes: { agentId: 'test-agent' },
+      });
+      const llmSpan = createMockSpan({
+        id: 'llm-span',
+        name: 'gpt-4o',
+        type: SpanType.MODEL_GENERATION,
+        isRoot: false,
+        parentSpanId: 'agent-span',
+        attributes: { model: 'gpt-4o', responseModel: 'gpt-4o-2024-08-06', provider: 'openai' },
+      });
+
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: agentSpan });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: llmSpan });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: llmSpan });
+      mockSpan.setAttribute.mockClear();
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: agentSpan });
+
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.response.model', 'gpt-4o-2024-08-06');
+    });
+
     it('should isolate token usage per AGENT_RUN (no cascading to parent agents)', async () => {
       // Create root agent span (has no MODEL_GENERATION child, so no tokens)
       const rootSpan = createMockSpan({

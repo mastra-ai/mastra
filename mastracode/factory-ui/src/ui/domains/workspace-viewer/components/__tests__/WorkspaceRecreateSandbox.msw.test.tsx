@@ -1,4 +1,7 @@
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -9,7 +12,7 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { createUserSession } from '../../../workspaces/services/user-sessions';
 import type { FactoryUserSession } from '@internal/factory-contract';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const SESSION_ID = 'session-public-1';
@@ -52,6 +55,22 @@ const twoChanges = {
   ],
 };
 
+const IDLE_CHAT: ChatTranscriptApi = {
+  transcript: initialTranscript,
+  busy: false,
+  phase: undefined,
+  initializing: false,
+  loadingHistory: false,
+  initialHistoryReady: true,
+  localUser: () => '',
+  failLocalUser: () => {},
+  reset: () => {},
+  resolvePrompt: () => {},
+  clearPending: () => {},
+  pushNotice: () => {},
+  loadMore: { hasMore: false, isLoading: false },
+};
+
 function installHandlers({
   capabilities,
   changes = () => HttpResponse.json(twoChanges),
@@ -88,7 +107,7 @@ function installHandlers({
 function renderPanel(sessionId: string | null = SESSION_ID, client?: Parameters<typeof renderWithProviders>[1]) {
   return renderWithProviders(
     <>
-      <WorkspaceViewerPanel
+      <OpenSessionWorkspace
         workspacePath={WORKSPACE}
         factoryProjectId={FACTORY_ID}
         sessionId={sessionId ?? undefined}
@@ -205,6 +224,37 @@ describe('Recreate sandbox in the workspace panel', () => {
     await waitForMutationsIdle(client);
 
     expect(counts.recreate).toBe(1);
+    expect(within(screen.getByRole('alertdialog')).getByRole('alert')).toHaveTextContent('Platform proxy unavailable');
+  });
+
+  it('keeps the dialog and its error when recreating stops the agent and the changes cannot be read', async () => {
+    let failRecreate = () => {};
+    const recreateFailed = new Promise<void>(resolve => (failRecreate = resolve));
+    installHandlers({
+      capabilities: { recreateSandbox: true, takeOwnership: false },
+      changes: () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 }),
+    });
+    server.use(
+      http.post(RECREATE_URL, async () => {
+        await recreateFailed;
+        return HttpResponse.json({ error: 'Platform proxy unavailable' }, { status: 500 });
+      }),
+    );
+    const panelWith = (busy: boolean) => (
+      <ChatTranscriptContext.Provider value={{ ...IDLE_CHAT, busy }}>
+        <OpenSessionWorkspace workspacePath={WORKSPACE} factoryProjectId={FACTORY_ID} sessionId={SESSION_ID} />
+      </ChatTranscriptContext.Provider>
+    );
+    const { client, rerender } = renderWithProviders(panelWith(true));
+    await screen.findByRole('button', { name: 'Show files' });
+    const { user, dialog } = await openDialog();
+    await user.click(within(dialog).getByRole('button', { name: 'Recreate' }));
+
+    rerender(panelWith(false));
+    expect(await screen.findByText('No sandbox')).toBeInTheDocument();
+    failRecreate();
+    await waitForMutationsIdle(client);
+
     expect(within(screen.getByRole('alertdialog')).getByRole('alert')).toHaveTextContent('Platform proxy unavailable');
   });
 

@@ -132,7 +132,7 @@ export class NovaSonicVoice extends MastraVoice<
     // Normalize config to VoiceConfig format
     let normalizedConfig: VoiceConfig<ConfigType>;
     if ('realtimeConfig' in config || 'speechModel' in config || 'listeningModel' in config) {
-      normalizedConfig = config as VoiceConfig<ConfigType>;
+      normalizedConfig = config;
     } else {
       const configOptions = config as ConfigType;
       normalizedConfig = {
@@ -147,14 +147,14 @@ export class NovaSonicVoice extends MastraVoice<
 
     super(normalizedConfig);
 
-    const options = normalizedConfig.realtimeConfig?.options || (config as ConfigType);
+    const options: ConfigType = normalizedConfig.realtimeConfig?.options || config;
     this.region = (options.region as NovaSonicRegion) || DEFAULT_REGION;
     this.model = options.model || DEFAULT_MODEL;
     this.credentials = options.credentials;
     this.debug = options.debug || false;
     this.sessionConfig = options.sessionConfig;
     // Speaker is set by parent class constructor
-    this.events = {} as EventMap;
+    this.events = {};
     this.speakerStreams = new Map();
 
     // Validate region
@@ -883,23 +883,23 @@ export class NovaSonicVoice extends MastraVoice<
               // Handle events in the same order as AWS sample
               if (jsonResponse.event.contentStart) {
                 this.log(`[Stream] → Handling contentStart`);
-                this.handleServerEvent({ contentStart: jsonResponse.event.contentStart } as NovaSonicServerEvent);
+                this.handleServerEvent({ contentStart: jsonResponse.event.contentStart });
               } else if (jsonResponse.event.textOutput) {
                 this.log(
                   `[Stream] → Handling textOutput, content length: ${jsonResponse.event.textOutput?.content?.length ?? 0}`,
                 );
-                this.handleServerEvent({ textOutput: jsonResponse.event.textOutput } as NovaSonicServerEvent);
+                this.handleServerEvent({ textOutput: jsonResponse.event.textOutput });
               } else if (jsonResponse.event.audioOutput) {
-                this.handleServerEvent({ audioOutput: jsonResponse.event.audioOutput } as NovaSonicServerEvent);
+                this.handleServerEvent({ audioOutput: jsonResponse.event.audioOutput });
               } else if (jsonResponse.event.toolUse) {
-                this.handleServerEvent({ toolUse: jsonResponse.event.toolUse } as NovaSonicServerEvent);
+                this.handleServerEvent({ toolUse: jsonResponse.event.toolUse });
               } else if (jsonResponse.event.contentEnd && jsonResponse.event.contentEnd.type === 'TOOL') {
-                this.handleServerEvent({ contentEnd: jsonResponse.event.contentEnd } as NovaSonicServerEvent);
+                this.handleServerEvent({ contentEnd: jsonResponse.event.contentEnd });
               } else if (jsonResponse.event.contentEnd) {
                 this.log(
                   `[Stream] Found contentEnd, type: ${jsonResponse.event.contentEnd.type}, stopReason: ${jsonResponse.event.contentEnd.stopReason}`,
                 );
-                this.handleServerEvent({ contentEnd: jsonResponse.event.contentEnd } as NovaSonicServerEvent);
+                this.handleServerEvent({ contentEnd: jsonResponse.event.contentEnd });
               } else if (jsonResponse.event.completionStart) {
                 // Handle completionStart inside event object
                 // According to AWS docs: completionStart signals the start of a response
@@ -915,7 +915,7 @@ export class NovaSonicVoice extends MastraVoice<
                   '[Stream] Found completionEnd inside event object:',
                   JSON.stringify(jsonResponse.event.completionEnd, null, 2),
                 );
-                this.handleServerEvent({ completionEnd: jsonResponse.event.completionEnd } as NovaSonicServerEvent);
+                this.handleServerEvent({ completionEnd: jsonResponse.event.completionEnd });
               } else {
                 // Handle other events - dispatch the first event key found (AWS sample pattern)
                 const eventKeys = Object.keys(jsonResponse.event || {});
@@ -924,7 +924,7 @@ export class NovaSonicVoice extends MastraVoice<
                   // Check if completionEnd is in the event keys
                   if (eventKeys.includes('completionEnd')) {
                     this.log('[Stream] Found completionEnd in other events, handling explicitly');
-                    this.handleServerEvent({ completionEnd: jsonResponse.event.completionEnd } as NovaSonicServerEvent);
+                    this.handleServerEvent({ completionEnd: jsonResponse.event.completionEnd });
                   } else {
                     // Dispatch the event using the first key
                     const eventKey = eventKeys[0] as keyof NovaSonicServerEvent;
@@ -933,9 +933,9 @@ export class NovaSonicVoice extends MastraVoice<
                     if (eventValue !== undefined) {
                       // Check if it's completionEnd before dispatching
                       if (eventKey === 'completionEnd') {
-                        this.handleServerEvent({ completionEnd: eventValue } as NovaSonicServerEvent);
+                        this.handleServerEvent({ completionEnd: eventValue });
                       } else {
-                        this.handleServerEvent({ [eventKey]: eventValue } as NovaSonicServerEvent);
+                        this.handleServerEvent({ [eventKey]: eventValue });
                       }
                     }
                   }
@@ -968,7 +968,7 @@ export class NovaSonicVoice extends MastraVoice<
                   '[Stream] Found completionEnd at top level:',
                   JSON.stringify(jsonResponse.completionEnd, null, 2),
                 );
-                this.handleServerEvent({ completionEnd: jsonResponse.completionEnd } as NovaSonicServerEvent);
+                this.handleServerEvent({ completionEnd: jsonResponse.completionEnd });
               }
 
               // Also check if completionEnd might be directly in jsonResponse (not wrapped)
@@ -1889,7 +1889,7 @@ export class NovaSonicVoice extends MastraVoice<
       });
       this.log(`[send] audioInput chunk sent successfully`);
     } else if (audioData && typeof audioData === 'object' && 'read' in audioData) {
-      const stream = audioData as NodeJS.ReadableStream;
+      const stream = audioData;
       for await (const chunk of stream) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         const base64Audio = buffer.toString('base64');

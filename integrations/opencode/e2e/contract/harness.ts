@@ -18,8 +18,8 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 export const PACKAGE_DIR = fileURLToPath(new URL('../../', import.meta.url));
 
-/** `build:lib` writes the first three and `build:gui` the bundle; the turbo `build` runs both. */
-const BUILT_PARTS = ['dist/index.js', 'dist/tui.js', 'dist/rpc.js', 'dist/gui-experimental.cjs'] as const;
+/** `build:lib` writes the first three and `build:gui` the last; the turbo `build` runs both. */
+const BUILT_PARTS = ['dist/index.js', 'dist/tui.js', 'dist/rpc.js', 'dist/gui/plugin.toml'] as const;
 
 // The native realpath: the host reports resolved paths (8.3 names on Windows, /private/var on macOS).
 const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'mastra-om-contract-'));

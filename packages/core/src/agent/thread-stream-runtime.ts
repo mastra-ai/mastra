@@ -763,6 +763,8 @@ type ThreadControlSubscription = {
 
 type PreparedThreadRun = {
   threadKey?: string;
+  /** Logs for the run before it registers, such as a failed publish of its abort. */
+  agent?: Pick<Agent<any, any, any, any>, '__getLogger'>;
   abortController: AbortController;
   cleanup: () => void;
   cleanupAbortedRun?: () => Promise<boolean>;
@@ -2085,7 +2087,7 @@ export class AgentThreadStreamRuntime {
           : // Nothing recovers a regular agent's run, so the hand-back ends it.
             { type: 'run-completed', runId, streamId, persisted: false };
       // Release even if the publish failed: holding the lease past this process only delays every observer by a TTL.
-      await this.#publishAndWait(resolved, key, event).catch(() => {});
+      await this.#publishTerminal(resolved, key, event, record.agent);
       this.#stopLeaseRenewal(resolved, runId);
       if (!stopped) {
         // The run's output didn't finish after the abort, so it may still call tools or write: fail its remaining
@@ -4563,11 +4565,7 @@ export class AgentThreadStreamRuntime {
           state.activeThreadRunIds.delete(key);
         }
         if (!answered) {
-          this.#publish(pubsub, key, {
-            type: 'run-failed',
-            runId,
-            error: message,
-          });
+          void this.#publishTerminal(pubsub, key, { type: 'run-failed', runId, error: message }, owner.agent);
         }
         this.#trimRunLater(pubsub, key, runId);
         if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId))) {
@@ -4761,6 +4759,40 @@ export class AgentThreadStreamRuntime {
 
   #publish(pubsub: PubSub | undefined, key: string, event: AgentThreadStreamRuntimeEvent) {
     void this.#publishAndWait(pubsub, key, event).catch(() => {});
+  }
+
+  /**
+   * Publish the event that ends a run for the thread's followers. Nothing retries it beyond the pubsub's own publish
+   * retries, and a follower that misses it waits for the run forever, so a failure is logged instead of dropped
+   * (#32977). Resolves to whether it was published.
+   */
+  #publishTerminal(
+    pubsub: PubSub | undefined,
+    key: string,
+    event: AgentThreadStreamRuntimeEvent & { runId: string },
+    agent: Pick<Agent<any, any, any, any>, '__getLogger'> | undefined,
+  ): Promise<boolean> {
+    return this.#publishAndWait(pubsub, key, event).then(
+      () => true,
+      error => {
+        this.#logTerminalPublishFailure(key, event, agent, error);
+        return false;
+      },
+    );
+  }
+
+  #logTerminalPublishFailure(
+    key: string,
+    event: AgentThreadStreamRuntimeEvent & { runId: string },
+    agent: Pick<Agent<any, any, any, any>, '__getLogger'> | undefined,
+    error: unknown,
+  ) {
+    agent?.__getLogger?.()?.warn?.('Could not publish the end of a run to its thread; followers will not see it end', {
+      thread: describeThreadKey(key),
+      runId: event.runId,
+      event: event.type,
+      error,
+    });
   }
 
   async #publishAndWait(pubsub: PubSub | undefined, key: string, event: AgentThreadStreamRuntimeEvent) {
@@ -5374,6 +5406,7 @@ export class AgentThreadStreamRuntime {
     options: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     cleanupAbortedRun?: () => Promise<boolean>,
+    agent?: Pick<Agent<any, any, any, any>, '__getLogger'>,
   ): AgentExecutionOptions<OUTPUT> {
     if (!options.runId) return options;
     const { threadId, resourceId } = this.#getThreadTarget(options);
@@ -5394,6 +5427,7 @@ export class AgentThreadStreamRuntime {
       abortController,
       cleanup: () => upstreamAbortSignal?.removeEventListener('abort', abort),
       cleanupAbortedRun,
+      ...(agent ? { agent } : {}),
     };
     state.preparedRunsById.set(options.runId, preparedRun);
     this.#preparedRunsByAbortSignal.set(abortController.signal, preparedRun);
@@ -5488,12 +5522,17 @@ export class AgentThreadStreamRuntime {
       const run = state.threadRunsById.get(runId);
       if (run) run.hold.giveBack(runId);
       else this.#releaseThreadLease(pubsub, key, runId);
-      this.#publish(pubsub, key, {
-        type: 'run-aborted',
-        runId,
-        streamId,
-        superseded: record?.ownershipLost?.() || record?.lateRetakeHandoff,
-      });
+      void this.#publishTerminal(
+        pubsub,
+        key,
+        {
+          type: 'run-aborted',
+          runId,
+          streamId,
+          superseded: record?.ownershipLost?.() || record?.lateRetakeHandoff,
+        },
+        (run ?? record)?.agent ?? preparedRun.agent,
+      );
     }
 
     return true;
@@ -5599,12 +5638,17 @@ export class AgentThreadStreamRuntime {
     // A produced stream's end comes with the run-stream abort the agent publishes once storage canceled the run, which
     // writes the abort parts and a canceled end. An early `run-aborted` here would put those parts after an end.
     if (!record.produced) {
-      this.#publish(pubsub, key, {
-        type: 'run-aborted',
-        runId,
-        streamId: record.streamId,
-        superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
-      });
+      void this.#publishTerminal(
+        pubsub,
+        key,
+        {
+          type: 'run-aborted',
+          runId,
+          streamId: record.streamId,
+          superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+        },
+        record.agent,
+      );
     }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
@@ -7193,14 +7237,17 @@ export class AgentThreadStreamRuntime {
         // The signal this run rebroadcasts is persisted by definition.
         // The signal this run rebroadcasts is persisted by definition, so once
         // run-completed lands its entries can leave the topic.
-        void this.#publishAndWait(pubsub, key, {
-          type: 'run-completed',
-          runId,
-          streamId,
-          persisted: true,
-          status: 'success',
-        })
-          .then(() => this.#getPubSub(pubsub).trimTopic(this.#threadTopic(key), { runId, retainTerminalEvents: true }))
+        void this.#publishTerminal(
+          pubsub,
+          key,
+          { type: 'run-completed', runId, streamId, persisted: true, status: 'success' },
+          agent,
+        )
+          .then(published =>
+            published
+              ? this.#getPubSub(pubsub).trimTopic(this.#threadTopic(key), { runId, retainTerminalEvents: true })
+              : undefined,
+          )
           .catch(() => {});
       }, 0);
     });
@@ -7837,11 +7884,12 @@ export class AgentThreadStreamRuntime {
     }
     void Promise.resolve(record.broadcastFinished).then(() => {
       forgetUnregistered();
-      void this.#publishAndWait(pubsub, key, {
-        type: 'run-discarded',
-        runId: record.runId,
-        streamId: record.streamId,
-      }).catch(() => {});
+      void this.#publishTerminal(
+        pubsub,
+        key,
+        { type: 'run-discarded', runId: record.runId, streamId: record.streamId },
+        record.agent,
+      );
     });
   }
 
@@ -8188,16 +8236,17 @@ export class AgentThreadStreamRuntime {
             .catch(() => {});
         }
       }
-      if (registrationPublished) await discardPublishedRegistration().catch(() => {});
+      if (registrationPublished) await discardPublishedRegistration();
       this.#releaseUnusedThreadControlSubscription(state, key);
     };
 
     const discardPublishedRegistration = async () => {
-      await this.#publishAndWait(pubsub, key, {
-        type: 'run-discarded',
-        runId: record.runId,
-        streamId: record.streamId,
-      });
+      await this.#publishTerminal(
+        pubsub,
+        key,
+        { type: 'run-discarded', runId: record.runId, streamId: record.streamId },
+        record.agent,
+      );
     };
 
     state.threadRunsById.set(output.runId, record);
@@ -8236,7 +8285,7 @@ export class AgentThreadStreamRuntime {
         // A durable backend may accept/deliver the registration and still fail
         // its acknowledgement. `rollback` compensates every confirmed publish;
         // an ambiguous acknowledgement also gets an idempotent discard here.
-        if (!registrationPublished) await discardPublishedRegistration().catch(() => {});
+        if (!registrationPublished) await discardPublishedRegistration();
       }
       throw error;
     }
@@ -8384,11 +8433,13 @@ export class AgentThreadStreamRuntime {
     if (state.shutdownStreams.has(record.streamId)) return;
     // The step that parked a produced run told followers already; this process keeps only its own bookkeeping.
     if (!record.produced) {
-      await this.#publishAndWait(pubsub, key, {
-        type: 'run-suspended',
-        runId: record.runId,
-        streamId: record.streamId,
-      });
+      const event = { type: 'run-suspended' as const, runId: record.runId, streamId: record.streamId };
+      try {
+        await this.#publishAndWait(pubsub, key, event);
+      } catch (error) {
+        this.#logTerminalPublishFailure(key, event, record.agent, error);
+        throw error;
+      }
     }
     // A message queued while the run was still working starts the next turn now.
     void this.#startQueuedTurnAfterParkedRun(this.#getState(pubsub), pubsub, key, record).catch(error =>
@@ -8504,11 +8555,12 @@ export class AgentThreadStreamRuntime {
           // Followers never saw this stream start, and the run it belongs to may still be parked for another
           // resume. `run-discarded` ends the stream as one that never ran, and leaves the run's other streams alone.
           // Nothing of it was published, so there is nothing to trim.
-          void this.#publishAndWait(pubsub, key, {
-            type: 'run-discarded',
-            runId: record.runId,
-            streamId: record.streamId,
-          }).catch(() => {});
+          void this.#publishTerminal(
+            pubsub,
+            key,
+            { type: 'run-discarded', runId: record.runId, streamId: record.streamId },
+            record.agent,
+          );
         } else if (record.produced) {
           // The process that ended the run ends a produced stream and trims it. This process ending its read is not
           // the run's end: a late reader here can trail the run, and the run may have ended while this process kept
@@ -8517,24 +8569,31 @@ export class AgentThreadStreamRuntime {
           // Suspended runs save their messages too, so their parts are backed by
           // storage; only a successful run leaves nothing actionable to trim.
           const persisted = record.output.status === 'success' || record.output.status === 'suspended';
-          void this.#publishAndWait(pubsub, key, {
-            type: 'run-completed',
-            runId: record.runId,
-            streamId: record.streamId,
-            // Origin-side truth for replay filtering: only a successful run flushed
-            // its messages to storage, so only its retained chunks are backed by a
-            // persisted message and safe to replay to fresh subscribers.
-            persisted,
-            status: record.output.status,
-            superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
-            ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
-          })
-            .then(() =>
-              record.output.status === 'success'
-                ? this.#trimSavedRun(pubsub, key, record)
-                : record.output.status !== 'suspended'
-                  ? this.#trimRunLater(pubsub, key, record.runId)
-                  : undefined,
+          void this.#publishTerminal(
+            pubsub,
+            key,
+            {
+              type: 'run-completed',
+              runId: record.runId,
+              streamId: record.streamId,
+              // Origin-side truth for replay filtering: only a successful run flushed
+              // its messages to storage, so only its retained chunks are backed by a
+              // persisted message and safe to replay to fresh subscribers.
+              persisted,
+              status: record.output.status,
+              superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+              ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
+            },
+            record.agent,
+          )
+            .then(published =>
+              !published
+                ? undefined
+                : record.output.status === 'success'
+                  ? this.#trimSavedRun(pubsub, key, record)
+                  : record.output.status !== 'suspended'
+                    ? this.#trimRunLater(pubsub, key, record.runId)
+                    : undefined,
             )
             .catch(() => {});
         }
@@ -8826,11 +8885,16 @@ export class AgentThreadStreamRuntime {
       }
       state.signalQueues.restoreAfterFailedStart(key, draining?.cancelled ? undefined : signal);
       if (signal) this.#forgetStartedSignals(state, key, [signal]);
-      this.#publish(pubsub, key, {
-        type: 'run-failed',
-        runId: failedRunId,
-        error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining?.cancelled ? '; the message was cancelled' : '; the message was requeued and will deliver on the next turn'}`,
-      });
+      void this.#publishTerminal(
+        pubsub,
+        key,
+        {
+          type: 'run-failed',
+          runId: failedRunId,
+          error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining?.cancelled ? '; the message was cancelled' : '; the message was requeued and will deliver on the next turn'}`,
+        },
+        previousRun.agent,
+      );
       if (previousRun.runId !== failedRunId) {
         this.#trimRunLater(pubsub, key, failedRunId);
       }
@@ -9115,11 +9179,16 @@ export class AgentThreadStreamRuntime {
         this.#cleanupPreparedRun(state, nextRunId);
         if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
         const isRemoved = await this.#removeRefusedTurn(state, pubsub, key, store, draining, err);
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId: nextRunId,
-          error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled || isRemoved ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
-        });
+        void this.#publishTerminal(
+          pubsub,
+          key,
+          {
+            type: 'run-failed',
+            runId: nextRunId,
+            error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled || isRemoved ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
+          },
+          agent,
+        );
         this.#trimRunLater(pubsub, key, nextRunId);
         if (!owns?.acquired && leaseRunId) {
           // The lease call itself threw, so the ended run may still hold the lease under its own id. Queued work
@@ -9274,11 +9343,16 @@ export class AgentThreadStreamRuntime {
         const isRemoved = await this.#removeRefusedTurn(state, pubsub, key, store, draining, error);
         const outcome =
           draining.cancelled || isRemoved ? 'was cancelled' : 'stays queued and will deliver on the next turn';
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId,
-          error: `failed to start follow-up run for queued message: ${message}; the message ${outcome}`,
-        });
+        void this.#publishTerminal(
+          pubsub,
+          key,
+          {
+            type: 'run-failed',
+            runId,
+            error: `failed to start follow-up run for queued message: ${message}; the message ${outcome}`,
+          },
+          agent,
+        );
         this.#trimRunLater(pubsub, key, runId);
         if (!isOwnTurn) return false;
         agent.__getLogger?.()?.warn?.('Could not start the turn of a queued message', {
@@ -9396,11 +9470,16 @@ export class AgentThreadStreamRuntime {
           state.signalQueues.restoreAfterFailedStart(key, draining.cancelled ? undefined : draining.signal);
           this.#forgetStartedSignals(state, key, [draining.signal]);
         }
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId: pending.runId,
-          error: getErrorFromUnknown(err).message,
-        });
+        void this.#publishTerminal(
+          pubsub,
+          key,
+          {
+            type: 'run-failed',
+            runId: pending.runId,
+            error: getErrorFromUnknown(err).message,
+          },
+          pending.agent,
+        );
         this.#trimRunLater(pubsub, key, pending.runId);
         // Hand the lease to remaining queued work (transfer keeps the key from
         // going empty); only release once nothing is left to drain.
@@ -9565,11 +9644,16 @@ export class AgentThreadStreamRuntime {
         state.activeThreadRunIds.delete(key);
       }
       this.#notifyThreadEvents(state);
-      this.#publish(pubsub, key, {
-        type: 'run-failed',
-        runId: pendingIdle.runId,
-        error: getErrorFromUnknown(err).message,
-      });
+      void this.#publishTerminal(
+        pubsub,
+        key,
+        {
+          type: 'run-failed',
+          runId: pendingIdle.runId,
+          error: getErrorFromUnknown(err).message,
+        },
+        pendingIdle.agent,
+      );
       this.#trimRunLater(pubsub, key, pendingIdle.runId);
       if (!(await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId))) {
         this.#releaseThreadLease(pubsub, key, fromRunId ?? pendingIdle.runId);
@@ -9707,11 +9791,16 @@ export class AgentThreadStreamRuntime {
         state.activeThreadRunIds.delete(key);
       }
       if (!answered) {
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId: pendingIdle.runId,
-          error: message,
-        });
+        void this.#publishTerminal(
+          pubsub,
+          key,
+          {
+            type: 'run-failed',
+            runId: pendingIdle.runId,
+            error: message,
+          },
+          pendingIdle.agent,
+        );
       }
       this.#trimRunLater(pubsub, key, pendingIdle.runId);
       // No completion watcher exists for a failed startup. Preserve pending-before-idle recovery here too.
@@ -13202,11 +13291,16 @@ export class AgentThreadStreamRuntime {
         hold.giveBack(reservedRunId);
         const answered = error instanceof SignalAlreadyAnsweredError ? error : undefined;
         if (!answered) {
-          this.#publish(pubsub, reservedKey, {
-            type: 'run-failed',
-            runId: reservedRunId,
-            error: getErrorFromUnknown(error).message,
-          });
+          void this.#publishTerminal(
+            pubsub,
+            reservedKey,
+            {
+              type: 'run-failed',
+              runId: reservedRunId,
+              error: getErrorFromUnknown(error).message,
+            },
+            agent,
+          );
         }
         this.#trimRunLater(pubsub, reservedKey, reservedRunId);
         void this.#startNextQueued(state, pubsub, reservedKey);
