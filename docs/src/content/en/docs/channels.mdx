@@ -529,6 +529,7 @@ On Vercel, pass `waitUntil` from `@vercel/functions`:
 
 ```typescript title="src/mastra/agents/your-agent.ts"
 import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
 import { createSlackAdapter } from '@chat-adapter/slack'
 import { waitUntil } from '@vercel/functions'
 
@@ -537,6 +538,7 @@ export const yourAgent = new Agent({
   name: 'Your Agent',
   instructions: 'You are a helpful assistant.',
   model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory(),
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -560,10 +562,11 @@ Duplicate deliveries need it too. Slack sends both `app_mention` and `message.ch
 
 Interactions that span two requests need the server cache too. A modal opened on one instance can be submitted to another, and thread state set while handling one message can be read while handling the next. With a shared server cache, every instance reads the same modal context, thread and channel state, and button callbacks. Pair it with the shared pub/sub above. Each button callback fires at most once while the pub/sub is reachable: the lock that enforces this goes through the pub/sub, and if the pub/sub fails, Mastra logs a warning and falls back to a lock on each instance, so a callback could fire twice. With the default in-memory cache, each instance keeps its own, so a submit handler on another instance doesn't receive the thread the modal was opened from.
 
-Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
+Configure shared storage, a shared pub/sub backed by Redis Streams, and a server cache on the same Redis, so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
 import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
 import { Redis } from 'ioredis'
@@ -571,6 +574,10 @@ import { yourAgent } from './agents/your-agent'
 
 export const mastra = new Mastra({
   agents: { yourAgent },
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
   pubsub: new RedisStreamsPubSub({
     url: process.env.REDIS_URL,
     keyPrefix: 'mastra:my-app',
