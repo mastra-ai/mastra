@@ -1,3 +1,4 @@
+import { setOwn } from '@internal/core/workflow-storage';
 import {
   applyStateColumnsWrite,
   latestStepResults,
@@ -96,7 +97,7 @@ type AnyStepResult = StepResult<any, any, any, any>;
 /** An entry to write. `copyOf` is the stored entry of the step to write again, marked continued. */
 export type EntryInput = {
   kind: WorkflowRunEntry['kind'];
-  stepId?: string;
+  step_id?: string | null;
   payload?: unknown;
   copyOf?: number;
 };
@@ -117,26 +118,6 @@ const RUN_COLUMNS = `lastSeq, startStateSeq, stateShared, runToken, status, ${ST
 const OF_RUN = 'workflow_name = ? AND run_id = ?';
 
 const placeholders = (values: unknown[]) => values.map(() => '?').join(', ');
-
-/**
- * The entries a write adds: one per step, in order, then one per step patch, then the state or state
- * base (a checkpoint with neither starts the state over at `{}`), then the state patch unless a full
- * state was given.
- */
-export function journalEntries(
-  steps: Record<string, AnyStepResult>,
-  { state, stateBase, statePatch }: StateWrite,
-  checkpoint: boolean,
-  stepPatches: Record<string, StatePatchOp[]> = {},
-): EntryInput[] {
-  const entries: EntryInput[] = Object.entries(steps).map(([stepId, payload]) => ({ kind: 'step', stepId, payload }));
-  for (const [stepId, payload] of Object.entries(stepPatches)) entries.push({ kind: 'step-patch', stepId, payload });
-  if (state !== undefined) entries.push({ kind: 'state', payload: state });
-  else if (stateBase !== undefined) entries.push({ kind: 'state-base', payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', payload: {} });
-  if (state === undefined && statePatch !== undefined) entries.push({ kind: 'state-patch', payload: statePatch });
-  return entries;
-}
 
 /** `result` marked so the continuation it started doesn't start again. */
 function markContinued(result: any): any {
@@ -334,7 +315,7 @@ async function insertEntries(
   replaceSteps: boolean,
 ): Promise<void> {
   const ofRun = [key.workflowName, key.runId];
-  const stepIds = replaceSteps ? entries.flatMap(entry => (entry.kind === 'step' ? [entry.stepId!] : [])) : [];
+  const stepIds = replaceSteps ? entries.flatMap(entry => (entry.kind === 'step' ? [entry.step_id!] : [])) : [];
   const firstSeqs = new Map<string, number>();
   if (stepIds.length) {
     const [rows] = await q.execute<RowDataPacket[]>(
@@ -359,9 +340,9 @@ async function insertEntries(
     batch = [];
     chars = 0;
   };
-  for (const [index, { kind, stepId, payload, copyOf }] of entries.entries()) {
+  for (const [index, { kind, step_id, payload, copyOf }] of entries.entries()) {
     const seq = fromSeq + index;
-    const firstSeq = (stepId !== undefined && kind === 'step' && firstSeqs.get(stepId)) || null;
+    const firstSeq = (kind === 'step' && firstSeqs.get(step_id!)) || null;
     if (copyOf !== undefined) {
       await q.execute(
         `INSERT INTO ${ENTRIES} (workflow_name, run_id, seq, kind, step_id, first_seq, payload, summary, continued)
@@ -380,7 +361,7 @@ async function insertEntries(
       ...ofRun,
       seq,
       kind,
-      stepId ?? null,
+      step_id ?? null,
       firstSeq,
       json ?? null,
       succeeded ? JSON.stringify(summarizeStepResult(payload as StepResultSummary)) : null,
@@ -642,9 +623,4 @@ export async function dropUnusedState(
   );
   if (!unused.length) return;
   await q.execute(`DELETE FROM ${ENTRIES} WHERE ${OF_RUN} AND seq IN (${placeholders(unused)})`, [...ofRun, ...unused]);
-}
-
-/** Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record. */
-export function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
 }

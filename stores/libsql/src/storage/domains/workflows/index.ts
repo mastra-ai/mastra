@@ -1,3 +1,10 @@
+import {
+  continuedResult,
+  isRetiredBy,
+  journalEntries,
+  retiredPreviousStep,
+  setOwn,
+} from '@internal/core/workflow-storage';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type {
   WorkflowRun,
@@ -131,34 +138,6 @@ interface StateWrite {
   state?: Record<string, any>;
   stateBase?: StateRef;
   statePatch?: StatePatchOp[];
-}
-
-/**
- * The entries a storage v2 write adds: one per step, in order, then one per step patch, then the
- * state or state base (a checkpoint with neither starts the state over at `{}`), then the state
- * patch unless a full state was given.
- */
-function journalEntries(
-  steps: Record<string, StepResult<any, any, any, any>>,
-  { state, stateBase, statePatch }: StateWrite,
-  checkpoint: boolean,
-  stepPatches: Record<string, StatePatchOp[]> = {},
-) {
-  const entries: EntryInput[] = Object.entries(steps).map(([stepId, result]) => ({
-    kind: 'step',
-    step_id: stepId,
-    payload: result,
-  }));
-  for (const [stepId, ops] of Object.entries(stepPatches)) {
-    entries.push({ kind: 'step-patch', step_id: stepId, payload: ops });
-  }
-  if (state !== undefined) entries.push({ kind: 'state', step_id: null, payload: state });
-  else if (stateBase !== undefined) entries.push({ kind: 'state-base', step_id: null, payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', step_id: null, payload: {} });
-  if (state === undefined && statePatch !== undefined) {
-    entries.push({ kind: 'state-patch', step_id: null, payload: statePatch });
-  }
-  return entries;
 }
 
 /** A `state-draft` entry's payload. */
@@ -461,33 +440,6 @@ function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
 }
 
 /**
- * A step result written by a guarded continuation: the given result, keeping the stored
- * metadata it doesn't override, and marked so the continuation doesn't start again.
- */
-function continuedResult(
-  stored: { metadata?: Record<string, any> } | undefined,
-  given: StepResult<any, any, any, any>,
-): StepResult<any, any, any, any> {
-  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
-}
-
-/**
- * The predecessor result a start guard retires along with the step it starts: only while the
- * stored predecessor is still the successful occurrence the guard continues from.
- */
-function retiredPreviousStep(
-  context: WorkflowRunState['context'],
-  stepId: string,
-  startGuard: WorkflowStepStartGuard | undefined,
-): [string, StepResult<any, any, any, any>] | undefined {
-  const previous = startGuard?.previousStep;
-  if (!previous) return undefined;
-  const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
-  if (!isRetiredBy(stored, stepId, previous)) return undefined;
-  return [previous.stepId, continuedResult(stored, previous.result)];
-}
-
-/**
  * The arguments of `appendWorkflowRunEntriesContinuing`, as `WorkflowRunContinuingAppend` in
  * `@mastra/core` declares them. Declared here from types every core in the peer range exports, so
  * the emitted declarations still type-check against a core older than that type. The check below
@@ -519,26 +471,6 @@ type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends 
 // Fails the build (`tsc -p tsconfig.build.json`) when the two types differ. It names core's type
 // only in an expression, so the emitted declarations don't import it.
 void (true satisfies SameType<ContinuingAppendArgs, WorkflowRunContinuingAppend>);
-
-/**
- * Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record
- * rather than setting its prototype.
- */
-function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
-}
-
-/**
- * Whether starting `stepId` retires the stored predecessor `previous` names: only while the stored
- * predecessor is still the successful occurrence `previous.eventId` started.
- */
-function isRetiredBy(
-  stored: { status?: unknown; metadata?: Record<string, any> | null } | null | undefined,
-  stepId: string,
-  previous: { stepId: string; eventId: string },
-): boolean {
-  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
-}
 
 type Queryable = { execute: Client['execute'] };
 
@@ -1441,7 +1373,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     }
     // A prune only marks the step; like `updateWorkflowResults`, it leaves state and request context as stored.
     const stateWrite = pruneOnly ? {} : { state, statePatch };
-    const entries = journalEntries(written, stateWrite, false, stepPatches);
+    const entries: EntryInput[] = journalEntries(written, stateWrite, false, stepPatches);
     // After the step entries, where `journalEntries` would have put it.
     if (copied) {
       entries.splice(Object.keys(written).length, 0, {

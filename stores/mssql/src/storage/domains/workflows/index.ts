@@ -1,3 +1,4 @@
+import { continuedResult, retiredPreviousStep } from '@internal/core/workflow-storage';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   assertWorkflowStepGuard,
@@ -69,7 +70,6 @@ import type { Queryable } from '../../db/run-fencing';
 import { getSchemaName, getTableName } from '../utils';
 import { MssqlRunJournal, toSnapshot, toStoredHeader } from './run-journal';
 import type { Appended, RunKey, StoredRun } from './run-journal';
-import { continuedResult, retiredPreviousStep } from './step-guards';
 
 const RUN_OWNER_COLUMNS = `[generation], [ownerId], [leaseExpiresAt], [updatedAt], ${DB_NOW_MS} AS [nowMs]`;
 /** Run ids per query in `getRunOwnerships`, well under SQL Server's 2,100 parameters per request. */
