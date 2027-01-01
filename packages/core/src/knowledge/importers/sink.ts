@@ -1388,8 +1388,15 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
           ? parseKnowledgeSequenceTime((item as KnowledgeImportItem).occurredAt!)
           : null
         : undefined;
+    // Use the provider code before path escaping. A blank title cannot rename an existing page.
+    const pageName = (current?: KnowledgePage) => {
+      if (item.title.trim()) return item.title;
+      if (current?.name.trim()) return current.name;
+      const leaf = item.path?.at(-1) ?? item.key ?? item.sourceId;
+      return leaf.slice(leaf.lastIndexOf(':') + 1).trim() || leaf.trim() || encodeURIComponent(key);
+    };
     let fields = {
-      name: item.title,
+      name: pageName(original),
       ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
       ...(rendered ? { body: rendered.body } : {}),
       ...(occurredAt !== undefined ? { occurredAt } : {}),
@@ -1422,6 +1429,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         throw new KnowledgeImportRefusalError('occupied');
       }
       const holder = await importers.getNodeByPage(fresh.id);
+      fields.name = pageName(fresh);
       renamed = fields.name !== fresh.name;
       if (holder?.bindingId === binding.id) {
         // Another of this binding's items: two sources never share a page. A path or key item
