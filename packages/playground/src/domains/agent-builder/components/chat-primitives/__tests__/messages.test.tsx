@@ -229,7 +229,7 @@ describe('MessageRow dynamic-tool rendering', () => {
   });
 
   describe('when assistant text contains an external authorization link', () => {
-    it('requests a separate browser window', () => {
+    it('leaves it to the browser as a new tab', () => {
       const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
       const part: MastraMessagePart = {
         type: 'text',
@@ -237,13 +237,14 @@ describe('MessageRow dynamic-tool rendering', () => {
       };
 
       const { getByRole } = renderMessage(buildMessage([part]));
-      fireEvent.click(getByRole('link', { name: 'Authorize Gmail' }));
+      const link = getByRole('link', { name: 'Authorize Gmail' });
+      const followed = fireEvent.click(link);
 
-      expect(openSpy).toHaveBeenCalledWith(
-        'https://connect.composio.dev/link',
-        '_blank',
-        expect.stringContaining('popup=yes'),
-      );
+      expect(followed).toBe(true);
+      expect(link.getAttribute('href')).toBe('https://connect.composio.dev/link');
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     });
   });
 

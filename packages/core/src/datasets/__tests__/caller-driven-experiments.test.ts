@@ -685,6 +685,48 @@ describe('runExperimentItem (mode 2: caller drives loop, Mastra runs items)', ()
     expect(scorer.run).toHaveBeenCalledWith(expect.objectContaining({ expectedTrajectory: undefined }));
   });
 
+  it('a failed rerun of the same attempt drops the earlier score from comparisons', async () => {
+    const agent = createMockAgent('answer');
+    const scorer = createMockScorer('accuracy', 0);
+    const { ds, mastra, itemIds } = await setup(THREE_ITEMS, { agent, scorers: [scorer] });
+    const itemId = itemIds[0]!;
+    const create = () => ds.createExperiment({ targetType: 'agent', targetId: 'test-agent', scorers: ['accuracy'] });
+    const [baseline, candidate] = [await create(), await create()];
+    await ds.runExperimentItem({ experimentId: baseline.experimentId, itemId });
+
+    // Attempt 0 scores 1, attempt 1 scores 0.5, then attempt 0 runs again and fails.
+    vi.mocked(scorer.run)
+      .mockResolvedValueOnce({ score: 1, reason: 'mock' } as never)
+      .mockResolvedValueOnce({ score: 0.5, reason: 'mock' } as never);
+    await ds.runExperimentItem({ experimentId: candidate.experimentId, itemId });
+    await ds.runExperimentItem({ experimentId: candidate.experimentId, itemId, attempt: 1 });
+    vi.mocked(agent.generate).mockRejectedValueOnce(new Error('Agent error'));
+    await ds.runExperimentItem({ experimentId: candidate.experimentId, itemId });
+
+    const comparison = await compareExperiments(mastra, {
+      experimentIdA: baseline.experimentId,
+      experimentIdB: candidate.experimentId,
+    });
+    expect(comparison.items[0]!.scoresB['accuracy']).toBe(0.5);
+  });
+
+  it('a candidate whose items all fail has no score delta', async () => {
+    const agent = createMockAgent('answer');
+    const scorer = createMockScorer('accuracy');
+    const { ds, mastra, itemIds } = await setup(THREE_ITEMS, { agent, scorers: [scorer] });
+    const create = () => ds.createExperiment({ targetType: 'agent', targetId: 'test-agent', scorers: ['accuracy'] });
+    const [baseline, candidate] = [await create(), await create()];
+    await ds.runExperimentItem({ experimentId: baseline.experimentId, itemId: itemIds[0]! });
+    vi.mocked(agent.generate).mockRejectedValueOnce(new Error('Agent error'));
+    await ds.runExperimentItem({ experimentId: candidate.experimentId, itemId: itemIds[0]! });
+
+    const comparison = await compareExperiments(mastra, {
+      experimentIdA: baseline.experimentId,
+      experimentIdB: candidate.experimentId,
+    });
+    expect(comparison.scorers['accuracy']).toMatchObject({ delta: null, regressed: false });
+  });
+
   it('retried call with the same attempt converges on a single row', async () => {
     const agent = createMockAgent('answer');
     const { ds, itemIds } = await setup(THREE_ITEMS, { agent });

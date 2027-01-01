@@ -138,7 +138,7 @@ export function ConnectionsTable({
   disconnectPendingId,
 }: ConnectionsTableProps) {
   return (
-    <Table variant="inset" aria-label="Connections" aria-busy={loading || undefined}>
+    <Table aria-label="Connections" aria-busy={loading || undefined}>
       <Table.Header>
         <Table.Row>
           <Table.Head>Integration</Table.Head>

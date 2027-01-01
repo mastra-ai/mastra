@@ -40,7 +40,6 @@ import {
 } from '../components/Comment';
 import { CompactNumber } from '../components/CompactNumber';
 import { ContextMenu } from '../components/ContextMenu';
-import { CopyButton } from '../components/CopyButton';
 import { CopyField } from '../components/CopyField';
 import { DataKeysAndValues } from '../components/DataKeysAndValues';
 import {
@@ -130,7 +129,7 @@ import { Status, deployStates } from '../components/StatusIndicators';
 import type { StatusPresentation } from '../components/StatusIndicators';
 import { Steps } from '../components/Steps';
 import { Switch } from '../components/Switch';
-import { Cell, Row, Table, Tbody, Th, Thead, TxtCell } from '../components/Table';
+import { Table } from '../components/Table';
 import { Tab, TabContent, TabList, Tabs } from '../components/Tabs';
 import { TextAndIcon } from '../components/Text';
 import { Textarea } from '../components/Textarea';
@@ -138,7 +137,6 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { Toaster, toast } from '../components/Toaster';
 import { TokenBudget } from '../components/TokenBudget';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/Tooltip';
-import { Truncate } from '../components/Truncate';
 import { Txt } from '../components/Txt';
 import { IconArrowRight } from '../icons/central/IconArrowRight';
 import { IconClock } from '../icons/central/IconClock';
@@ -734,12 +732,7 @@ function InstallCard() {
             }
           />
           <Steps.Step title="Copy your key">
-            <div className="flex items-center gap-2">
-              <Truncate variant="label" font="mono" charCount={18}>
-                sk_live_7f3a9c19e2b04d
-              </Truncate>
-              <CopyButton content="sk_live_7f3a9c19e2b04d" tooltip="Copy key" />
-            </div>
+            <CopyField value="sk_live_7f3a9c19e2b04d" label="API key" />
           </Steps.Step>
         </Steps>
       </CardContent>
@@ -763,24 +756,26 @@ function TracesCard() {
       </CardHeader>
       <CardContent>
         <Table>
-          <Thead>
-            <Th>Run</Th>
-            <Th>Tokens</Th>
-            <Th>Status</Th>
-          </Thead>
-          <Tbody>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head className="w-full">Run</Table.Head>
+              <Table.Head align="end">Tokens</Table.Head>
+              <Table.Head>Status</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {traces.map(trace => (
-              <Row key={trace.id}>
-                <TxtCell>{trace.agent}</TxtCell>
-                <Cell>
+              <Table.Row key={trace.id}>
+                <Table.Cell>{trace.agent}</Table.Cell>
+                <Table.Cell align="end">
                   <CompactNumber value={trace.tokens} />
-                </Cell>
-                <Cell>
+                </Table.Cell>
+                <Table.Cell>
                   <Status presentation={trace.status} />
-                </Cell>
-              </Row>
+                </Table.Cell>
+              </Table.Row>
             ))}
-          </Tbody>
+          </Table.Body>
         </Table>
         <Pagination>
           <PaginationContent>

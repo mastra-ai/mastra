@@ -200,9 +200,7 @@ export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<vo
   if (!state.rows.some(row => String(row.name) === 'activityIncarnation')) {
     await tx.execute(`ALTER TABLE "${TABLE_KNOWLEDGE_PAGES_STATE}" ADD COLUMN activityIncarnation TEXT`);
   }
-  await tx.execute(
-    `UPDATE "${TABLE_KNOWLEDGE_PAGES_STATE}" SET activityIncarnation = ${NEW_INCARNATION} WHERE id = 'knowledge' AND activityIncarnation IS NULL`,
-  );
+  await tx.execute(setActivityIncarnation);
   await tx.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_kactivity_seq ON "${T.activity}" (seq)`);
   // A writer from before feed positions inserts without seq. Number its event in the same write
   // transaction, so it still lands in commit order instead of staying invisible to oldest-first reads.
@@ -213,6 +211,26 @@ export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<vo
 
 /** SQL for a fresh feed incarnation id: 32 random hex digits. */
 const NEW_INCARNATION = 'lower(hex(randomblob(16)))';
+const setActivityIncarnation = `UPDATE "${TABLE_KNOWLEDGE_PAGES_STATE}" SET activityIncarnation = ${NEW_INCARNATION} WHERE id = 'knowledge' AND activityIncarnation IS NULL`;
+const backfillPinAudiences = `INSERT OR IGNORE INTO "${T.pinAudiences}" (audience, pinId) SELECT j.value, pin.id FROM "${T.pins}" pin, json_each(pin.audience) j`;
+export const insertPageState = `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`;
+
+// Key by the exact statement: a different backfill must not reuse an old check.
+export const missingPageRows = new Map([
+  [
+    insertPageState,
+    `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM "${TABLE_KNOWLEDGE_PAGES_STATE}" WHERE id = 'knowledge')`,
+  ],
+  [
+    setActivityIncarnation,
+    `SELECT 1 FROM "${TABLE_KNOWLEDGE_PAGES_STATE}" WHERE id = 'knowledge' AND activityIncarnation IS NULL`,
+  ],
+  [
+    backfillPinAudiences,
+    `SELECT 1 FROM "${T.pins}" pin, json_each(pin.audience) j
+    WHERE NOT EXISTS (SELECT 1 FROM "${T.pinAudiences}" a WHERE a.pinId = pin.id AND a.audience = j.value) LIMIT 1`,
+  ],
+]);
 const FEED_INCARNATION = `(SELECT activityIncarnation FROM "${TABLE_KNOWLEDGE_PAGES_STATE}" WHERE id = 'knowledge')`;
 
 /** An oldest-first feed position: `<incarnation>:<seq>`. */
@@ -325,7 +343,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS idx_kpin_audiences_pin ON "${T.pinAudiences}" (pinId)`,
   // Pins created before the audience index existed.
-  `INSERT OR IGNORE INTO "${T.pinAudiences}" (audience, pinId) SELECT j.value, pin.id FROM "${T.pins}" pin, json_each(pin.audience) j`,
+  backfillPinAudiences,
   `CREATE TABLE IF NOT EXISTS "${T.activity}" (
     id TEXT PRIMARY KEY,
     action TEXT NOT NULL,

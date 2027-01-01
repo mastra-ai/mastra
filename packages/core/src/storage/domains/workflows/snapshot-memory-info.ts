@@ -23,8 +23,8 @@ export type WorkflowSnapshotMemoryInfo = {
  * 2. Durable agentic-loop (fixed path):
  *    `context.input.messageListState.memoryInfo`
  *
- * If either path changes, update the SQL predicates in `@mastra/pg` and
- * `@mastra/libsql` (`listWorkflowRuns`) to match — otherwise they will wrongly
+ * If either path changes, update the queries of every storage that filters on
+ * it in `listWorkflowRuns` (search `stores/` for `messageListState`) to match — otherwise they will wrongly
  * exclude rows that this extraction would match.
  */
 export function getSnapshotMemoryInfo(

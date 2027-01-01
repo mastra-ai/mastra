@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
+import { openPropertiesMenu } from '../../../../../../e2e/ui/properties-menu';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../../api/keys';
 import { createQueryClient } from '../../../../../query-client';
@@ -12,7 +13,7 @@ import type { WorkspaceFileIndex, WorkspaceTreeEntry } from '@internal/factory-c
 import { useWorkspaceRefresh } from '@mastra/react/hooks/factory';
 import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { useOnWorkspaceFilesChanged } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useOnWorkspaceFilesChanged';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 
 const TREE_URL = `${TEST_BASE_URL}/web/workspace/tree`;
 const FILE_URL = `${TEST_BASE_URL}/web/workspace/file`;
@@ -98,14 +99,22 @@ function installHandlers({ index = fileIndex(PATHS), tree = TREE } = {}) {
 async function openFiles(user: UserEvent) {
   await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
   await screen.findAllByRole('treeitem');
+}
+
+async function openSearch(user: UserEvent) {
+  await user.click(screen.getByRole('button', { name: 'Go to file' }));
   return screen.getByRole('combobox', { name: 'Go to file' });
 }
 
 async function goToFile(user: UserEvent, query: string) {
-  const search = await openFiles(user);
-  await user.click(search);
+  await openFiles(user);
+  await openSearch(user);
   await user.keyboard(query);
-  return search;
+}
+
+async function refresh(user: UserEvent) {
+  await openPropertiesMenu(user, 'View options');
+  await user.click(await screen.findByRole('menuitem', { name: 'Refresh' }));
 }
 
 const foundPaths = () => screen.getAllByRole('option').map(option => option.getAttribute('title'));
@@ -137,14 +146,14 @@ const FINISHED_WRITE: TimelineEntry = {
 
 function ViewerBesideTranscript({ transcript }: { transcript: readonly TimelineEntry[] }) {
   useRefreshFilesOnToolCalls(WORKSPACE, transcript);
-  return <WorkspaceViewerPanel workspacePath={WORKSPACE} />;
+  return <OpenSessionWorkspace workspacePath={WORKSPACE} />;
 }
 
 describe('Go to file', () => {
   it('moves through the matches with the arrow keys and opens the chosen one with Enter', async () => {
     const { fileRequests } = installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
@@ -163,27 +172,29 @@ describe('Go to file', () => {
     const viewer = await screen.findByLabelText('Workspace file viewer');
     await waitFor(() => expect(viewer).toHaveTextContent(`${chosen}`));
     expect(fileRequests).toEqual([chosen]);
+    expect(screen.getByRole('button', { name: 'Go to file' })).toHaveFocus();
   });
 
-  it('clears the search with Escape and shows the tree again', async () => {
+  it('closes the search with Escape and shows the tree again', async () => {
     installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-    const search = await goToFile(user, 'agent');
+    await goToFile(user, 'agent');
     await screen.findByRole('listbox', { name: 'Files found' });
 
     await user.keyboard('{Escape}');
 
-    expect(search).toHaveValue('');
+    expect(screen.queryByRole('combobox', { name: 'Go to file' })).not.toBeInTheDocument();
     expect(screen.queryByRole('listbox', { name: 'Files found' })).not.toBeInTheDocument();
     expect(screen.getByText('README.md')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Go to file' })).toHaveFocus();
   });
 
   it('opens a file inside a hidden folder where the tree can show it', async () => {
     installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'ci.yml');
     await screen.findByRole('listbox', { name: 'Files found' });
@@ -191,18 +202,17 @@ describe('Go to file', () => {
     await screen.findByLabelText('Workspace file viewer');
 
     await user.click(screen.getByRole('button', { name: 'Back to files' }));
-    await user.click(screen.getByRole('combobox', { name: 'Go to file' }));
-    await user.keyboard('{Escape}');
 
     expect(await screen.findByText('ci.yml')).toBeInTheDocument();
-    expect(screen.getByText('.github')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Hide hidden files' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('.github/workflows')).toBeInTheDocument();
+    await openPropertiesMenu(user, 'View options');
+    expect(await screen.findByRole('menuitem', { name: 'Hide hidden files' })).toBeInTheDocument();
   });
 
   it('says when no file matches', async () => {
     installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'zzz');
 
@@ -213,7 +223,7 @@ describe('Go to file', () => {
   it('says how many files it searched when a partial index has no match', async () => {
     installHandlers({ index: fileIndex(PATHS, true) });
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'zzz');
 
@@ -228,7 +238,7 @@ describe('Go to file', () => {
       index: { workspacePath: WORKSPACE, available: false, reason: 'attach-failed', paths: [], truncated: false },
     });
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
@@ -241,7 +251,7 @@ describe('Go to file', () => {
   it('says the search covers only part of the workspace when the index is partial', async () => {
     installHandlers({ index: fileIndex(PATHS, true) });
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
@@ -254,7 +264,7 @@ describe('Go to file', () => {
     const many = Array.from({ length: 60 }, (_, i) => `src/module-${String(i).padStart(2, '0')}.ts`);
     installHandlers({ index: fileIndex(many, true) });
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'module');
 
@@ -269,7 +279,7 @@ describe('Go to file', () => {
       http.get(FILES_URL, () => HttpResponse.json({ error: 'Unable to list files: git failed' }, { status: 500 })),
     );
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
@@ -277,7 +287,7 @@ describe('Go to file', () => {
     expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });
 
-  it('keeps Refresh spinning until the shown matches are refreshed too', async () => {
+  it('says it is refreshing until the shown matches are refreshed too', async () => {
     const { treeRequests } = installHandlers();
     let release = () => {};
     const held = new Promise<void>(resolve => {
@@ -295,22 +305,22 @@ describe('Go to file', () => {
       }),
     );
     const user = userEvent.setup();
-    const { client } = renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    const { client } = renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
     await screen.findByRole('listbox', { name: 'Files found' });
-    const refresh = await screen.findByRole('button', { name: 'Refresh workspace files' });
     const treeReads = treeRequests.length;
     holding = true;
-    await user.click(refresh);
+    await refresh(user);
 
     await waitFor(() => expect(client.getQueryState(queryKeys.workspaceTree(WORKSPACE, ''))?.dataUpdateCount).toBe(2));
     expect(treeRequests).toHaveLength(treeReads + 1);
     expect(heldRequests).toBe(1);
-    expect(screen.getByRole('button', { name: 'Refresh workspace files', busy: true })).toBeInTheDocument();
+    await openPropertiesMenu(user, 'View options');
+    expect(await screen.findByRole('menuitem', { name: 'Refreshing…' })).toHaveAttribute('aria-disabled', 'true');
 
     release();
-    expect(await screen.findByRole('button', { name: 'Refresh workspace files', busy: false })).toBeEnabled();
+    expect(await screen.findByRole('menuitem', { name: 'Refresh' })).not.toHaveAttribute('aria-disabled');
   });
 
   it('opens a file from one checkout of a multi-repository session and shows it inside that checkout', async () => {
@@ -319,7 +329,7 @@ describe('Go to file', () => {
       tree: REPOSITORY_TREE,
     });
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
     await screen.findByRole('listbox', { name: 'Files found' });
@@ -331,8 +341,6 @@ describe('Go to file', () => {
     expect(fileRequests).toEqual(['docs/src/agent.ts']);
 
     await user.click(screen.getByRole('button', { name: 'Back to files' }));
-    await user.click(screen.getByRole('combobox', { name: 'Go to file' }));
-    await user.keyboard('{Escape}');
 
     expect(await screen.findByRole('treeitem', { name: /agent\.ts/, selected: true })).toBeInTheDocument();
     expect(treeRequests).toContain('docs/src');
@@ -342,12 +350,12 @@ describe('Go to file', () => {
   it('reads the file index only once the viewer reaches for Go to file', async () => {
     const { indexRequests } = installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />, createQueryClient());
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />, createQueryClient());
 
-    const search = await openFiles(user);
+    await openFiles(user);
     expect(indexRequests).toHaveLength(0);
 
-    await user.click(search);
+    await openSearch(user);
     await waitFor(() => expect(indexRequests).toHaveLength(1));
 
     await user.keyboard('agent');
@@ -365,7 +373,7 @@ describe('Go to file', () => {
 
     server.use(http.get(FILES_URL, () => HttpResponse.json(fileIndex([...PATHS, 'src/new.ts']))));
     rerender(<ViewerBesideTranscript transcript={[FINISHED_WRITE]} />);
-    await user.click(screen.getByRole('combobox', { name: 'Go to file' }));
+    await openSearch(user);
     await user.keyboard('new');
 
     await waitFor(() => expect(foundPaths()).toEqual(['src/new.ts']));
@@ -374,9 +382,9 @@ describe('Go to file', () => {
   it('says it is still indexing, not that nothing matches, while Refresh reloads the index', async () => {
     const { indexRequests } = installHandlers();
     const user = userEvent.setup();
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />, createQueryClient());
-    const search = await openFiles(user);
-    await user.click(search);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />, createQueryClient());
+    await openFiles(user);
+    await openSearch(user);
     await waitFor(() => expect(indexRequests).toHaveLength(1));
 
     let release = () => {};
@@ -389,8 +397,8 @@ describe('Go to file', () => {
         return HttpResponse.json(fileIndex([...PATHS, 'src/new.ts']));
       }),
     );
-    await user.click(screen.getByRole('button', { name: 'Refresh workspace files' }));
-    await user.click(search);
+    await refresh(user);
+    await user.click(screen.getByRole('combobox', { name: 'Go to file' }));
     await user.keyboard('new');
 
     expect(await screen.findByRole('status', { name: 'Indexing files' })).toBeInTheDocument();

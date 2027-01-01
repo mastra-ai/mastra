@@ -85,7 +85,7 @@ export const ProjectRows: Story = {
       <Txt as="h2" id="billing-projects" variant="subheading">
         Projects
       </Txt>
-      <Table variant="inset" aria-labelledby="billing-projects">
+      <Table aria-labelledby="billing-projects">
         <Table.Header>
           <Table.Row>
             <Table.Head className="w-full">Project</Table.Head>

@@ -26,6 +26,10 @@ import {
 import { CloudflareKVDB, resolveCloudflareConfig } from '../../db';
 import type { CloudflareDomainConfig } from '../../types';
 
+/**
+ * @deprecated Use the memory domain of `@mastra/cloudflare/do`, `@mastra/cloudflare-d1`, `@mastra/pg` or
+ * `@mastra/libsql` instead.
+ */
 export class MemoryStorageCloudflare extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   #db: CloudflareKVDB;

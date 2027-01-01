@@ -261,10 +261,17 @@ export async function handleAutoVersioning<TEntity>(
   snapshotConfigFields: readonly string[],
   existingEntity: TEntity & { activeVersionId?: string },
   updatedEntity: TEntity,
-  configFields?: Record<string, unknown>,
-  options?: { changeMessage?: string },
+  providedFields?: Record<string, unknown>,
+  options?: {
+    changeMessage?: string;
+    /** Completes the provided fields from the latest version, so they are never worked out from an older one. */
+    resolveConfig?: (
+      providedFields: Record<string, unknown>,
+      latestConfig: Record<string, unknown>,
+    ) => Record<string, unknown>;
+  },
 ): Promise<{ entity: TEntity; versionCreated: boolean }> {
-  if (!configFields || Object.keys(configFields).length === 0) {
+  if (!providedFields || Object.keys(providedFields).length === 0) {
     return { entity: updatedEntity, versionCreated: false };
   }
 
@@ -277,6 +284,7 @@ export async function handleAutoVersioning<TEntity>(
     ? extractConfigFromVersion(versionToCompare as unknown as Record<string, unknown>, snapshotConfigFields)
     : null;
 
+  const configFields = options?.resolveConfig?.(providedFields, previousConfig ?? {}) ?? providedFields;
   const changedFields = calculateChangedFields(previousConfig, configFields);
 
   if (changedFields.length === 0) {

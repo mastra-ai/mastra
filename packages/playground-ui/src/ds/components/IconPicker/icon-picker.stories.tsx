@@ -82,3 +82,27 @@ export const InFormRow: Story = {
     );
   },
 };
+
+/** Beside a name it belongs to, `plain` reads as part of the line until it is hovered. */
+export const InALineOfText: Story = {
+  render: function InALineOfText() {
+    const [value, setValue] = useState<IconAppearance | undefined>({ name: 'rocket', hue: 44 });
+    return (
+      <div className="flex items-center gap-1">
+        <IconPicker value={value} onValueChange={setValue} fallback={<IconKanbanView />}>
+          <IconPickerTrigger label="Phase icon" size="md" variant="plain" />
+          <IconPickerContent>
+            <IconPickerHeader>
+              <IconPickerSearch />
+              <IconPickerColors />
+            </IconPickerHeader>
+            <IconPickerGrid />
+          </IconPickerContent>
+        </IconPicker>
+        <Txt variant="label" tone="muted">
+          Shipping
+        </Txt>
+      </div>
+    );
+  },
+};

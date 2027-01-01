@@ -1365,7 +1365,7 @@ describe('generative UI through the agent loop', () => {
 });
 
 describe('reply mode through the agent loop', () => {
-  it.each(['slack', 'teams', 'telegram'] as const)(
+  it.each(['slack', 'teams', 'telegram', 'discord'] as const)(
     'wakes a persisted %s thread while channel initialization is pending',
     async platform => {
       const storage = new InMemoryStore();
@@ -1395,11 +1395,9 @@ describe('reply mode through the agent loop', () => {
         await initGate;
       };
       adapter.postMessage = vi.fn(async () => ({ id: 'reply', text: '' }));
-      const isSlack = platform === 'slack';
       const model = new MockLanguageModelV2({
         doStream: async ({ tools }) => {
-          const reply =
-            model.doStreamCalls.length === 1 && isSlack && tools?.some(tool => tool.name === 'reply_in_thread');
+          const reply = model.doStreamCalls.length === 1 && tools?.some(tool => tool.name === 'reply_in_thread');
           return {
             stream: convertArrayToReadableStream([
               { type: 'stream-start', warnings: [] },
@@ -1432,14 +1430,12 @@ describe('reply mode through the agent loop', () => {
       });
       const channels = agent.getChannels()!;
       const rebuild = channels.buildChannelContextForThread.bind(channels);
-      if (isSlack) {
-        vi.spyOn(channels, 'buildChannelContextForThread').mockImplementation(id => {
-          const render = rebuild(id);
-          // Let the real lookup read persisted metadata and reach the readiness check first.
-          setImmediate(releaseInit);
-          return render;
-        });
-      }
+      vi.spyOn(channels, 'buildChannelContextForThread').mockImplementation(id => {
+        const render = rebuild(id);
+        // Let the real lookup read persisted metadata and reach the readiness check first.
+        setImmediate(releaseInit);
+        return render;
+      });
       const mastra = new Mastra({ agents: { agent }, storage, logger: false });
       const initialization = channels.initialize(mastra);
       try {
@@ -1458,14 +1454,8 @@ describe('reply mode through the agent loop', () => {
         });
         expect(model.doStreamCalls.length).toBeGreaterThan(0);
         const firstTools = model.doStreamCalls[0]?.tools?.map(tool => tool.name) ?? [];
-        if (isSlack) {
-          expect(firstTools).toContain('reply_in_thread');
-          expect(adapter.postMessage).toHaveBeenCalledExactlyOnceWith(externalThreadId, { markdown: 'Woke up' });
-        } else {
-          expect(channels.sdk).toBeNull();
-          expect(firstTools).not.toContain('reply_in_thread');
-          expect(adapter.postMessage).not.toHaveBeenCalled();
-        }
+        expect(firstTools).toContain('reply_in_thread');
+        expect(adapter.postMessage).toHaveBeenCalledExactlyOnceWith(externalThreadId, { markdown: 'Woke up' });
       } finally {
         releaseInit();
         await initialization;

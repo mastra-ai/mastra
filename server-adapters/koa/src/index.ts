@@ -44,8 +44,8 @@ type RouteDispatcherGroup = {
  */
 function ignoreClientDisconnectErrors(ctx: Context): void {
   const onerror = ctx.onerror;
-  ctx.onerror = function (this: Context, err: Error | null) {
-    switch ((err as NodeJS.ErrnoException | null)?.code) {
+  ctx.onerror = function (this: Context, err: NodeJS.ErrnoException | null) {
+    switch (err?.code) {
       // Client disconnect error codes
       case 'EPIPE':
       case 'ECONNRESET':
@@ -635,7 +635,7 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
   async getParams(route: ServerRoute, ctx: Context): Promise<ParsedRequestParams> {
     const urlParams = (ctx.params || {}) as Record<string, string>;
     // Koa's ctx.query is ParsedUrlQuery which is Record<string, string | string[]>
-    const queryParams = normalizeQueryParams((ctx.query || {}) as Record<string, unknown>);
+    const queryParams = normalizeQueryParams(ctx.query || {});
     let body: unknown;
     let bodyParseError: { message: string } | undefined;
 
@@ -1009,7 +1009,7 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
         const response = await server.handleCustomRouteRequest(
           dispatchUrl,
           ctx.method,
-          ctx.headers as Record<string, string | string[] | undefined>,
+          ctx.headers,
           ctx.request.body,
           ctx.state.requestContext,
           customRouteAbortController.signal,

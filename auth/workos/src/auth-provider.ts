@@ -17,7 +17,6 @@ import type {
   SSOLoginConfig,
 } from '@internal/auth';
 import type { EEUser } from '@internal/auth/ee';
-import type { MastraAuthProviderOptions } from '@internal/auth/provider';
 import { MastraAuthProvider } from '@internal/auth/provider';
 import { verifyJwks } from '@mastra/auth';
 import type { JwtPayload } from '@mastra/auth';
@@ -172,11 +171,9 @@ export class MastraAuthWorkos
 
     // Create session storage and auth service
     const storage = new WebSessionStorage(this.config);
-    // Cast needed: @workos/authkit-session pins @workos-inc/node@8.0.0 but we use 8.8.0.
-    // The runtime API is compatible; only private HttpClient types differ.
-    this.authService = new AuthService(this.config, storage, this.workos as any, sessionEncryption);
+    this.authService = new AuthService(this.config, storage, this.workos, sessionEncryption);
 
-    this.registerOptions(options as MastraAuthProviderOptions<WorkOSUser>);
+    this.registerOptions(options);
 
     if (cookiePassword === DEV_COOKIE_PASSWORD) {
       console.warn(
@@ -798,7 +795,7 @@ export class MastraAuthWorkos
       // Rebuild the session storage/auth service so they observe the resolved
       // redirect URI rather than the empty placeholder from construction.
       const storage = new WebSessionStorage(this.config);
-      this.authService = new AuthService(this.config, storage, this.workos as any, sessionEncryption);
+      this.authService = new AuthService(this.config, storage, this.workos, sessionEncryption);
     }
     if (!this.redirectUri) {
       throw new Error(

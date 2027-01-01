@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 37 providers (1335 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 37 providers (1357 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -36,7 +36,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo slug="gmail" /> [Gmail](#gmail) | `google-mail` | 52 |
 | <ProviderLogo slug="googlesheets" /> [Google Sheets](#google-sheets) | `google-sheet` | 18 |
 | <ProviderLogo slug="hubspot" /> [HubSpot](#hubspot) | `hubspot` | 50 |
-| <ProviderLogo src="https://app.nango.dev/images/template-logos/incident-io.svg" /> [incident.io](#incidentio) | `incident-io` | 66 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/incident-io.svg" /> [incident.io](#incidentio) | `incident-io` | 88 |
 | <ProviderLogo slug="jira" /> [Jira](#jira) | `jira` | 38 |
 | <ProviderLogo slug="linear" /> [Linear](#linear) | `linear` | 46 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/microsoft-excel.svg" /> [Microsoft Excel](#microsoft-excel) | `microsoft-excel` | 27 |
@@ -744,24 +744,33 @@ Provider ID: `hubspot` · 50 tools
 
 ## incident.io
 
-Provider ID: `incident-io` · 66 tools
+Provider ID: `incident-io` · 88 tools
 
 | Tool | Description |
 | - | - |
 | `incident_io_add_alert_tags` | Add alert tags in incident.io. |
 | `incident_io_connect_follow_up_external_issue` | Connect a follow-up to an external issue in incident.io. |
 | `incident_io_create_action` | Create action in incident.io. |
+| `incident_io_create_alert_attachment` | Attach a URL, such as a pull request, ticket, dashboard or log search, to an alert or alert group in incident.io. Fails if the URL is already attached. |
+| `incident_io_create_alert_note` | Add a Markdown note to an alert or alert group in incident.io, where its responders can read it. Calling it again adds a second note; use incident_io_update_alert_note to change one. |
 | `incident_io_create_follow_up` | Create follow up in incident.io. |
 | `incident_io_create_incident` | Create incident in incident.io. |
 | `incident_io_create_incident_alert` | Create incident alert in incident.io. |
+| `incident_io_create_incident_attachment` | Attach an external resource to an incident in incident.io. Use the arbitrary_url resource type for a link that has no integration, such as a dashboard or log search. |
 | `incident_io_create_incident_timeline_item` | Create incident timeline item in incident.io. |
 | `incident_io_create_incident_update` | Create incident update in incident.io. |
 | `incident_io_delete_action` | Delete action in incident.io. |
+| `incident_io_delete_alert_attachment` | Remove an attachment from an alert in incident.io. The linked resource itself is not changed. |
+| `incident_io_delete_alert_note` | Delete an alert note in incident.io. |
 | `incident_io_delete_follow_up` | Delete follow up in incident.io. |
+| `incident_io_delete_incident_attachment` | Remove an attachment from an incident in incident.io. The linked resource itself is not changed. |
 | `incident_io_get_action` | Get action in incident.io. |
 | `incident_io_get_alert` | Get alert in incident.io. |
+| `incident_io_get_alert_note` | Get an alert note in incident.io. |
 | `incident_io_get_catalog_entry` | Get catalog entry in incident.io. |
 | `incident_io_get_catalog_type` | Get catalog type in incident.io. |
+| `incident_io_get_escalation` | Get an escalation (page) in incident.io, with who was notified and who acknowledged. |
+| `incident_io_get_escalation_path` | Get an escalation path in incident.io, with its steps and who it would page now. |
 | `incident_io_get_follow_up` | Get follow up in incident.io. |
 | `incident_io_get_incident` | Get incident in incident.io. |
 | `incident_io_get_incident_role` | Get incident role in incident.io. |
@@ -779,15 +788,24 @@ Provider ID: `incident-io` · 66 tools
 | `incident_io_get_user` | Get user in incident.io. |
 | `incident_io_get_user_paging_provider` | Get a user paging provider in incident.io. |
 | `incident_io_list_actions` | List actions in incident.io. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_alert_attachments` | List the links attached to an alert or alert group in incident.io, newest first. Links on an alert group are not returned for its alerts. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_alert_notes` | List the notes on an alert or alert group in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_alert_tags` | List alert tags in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_alerts` | List alerts in incident.io. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_call_sessions` | List the recorded calls for an incident in incident.io, newest first. Read what was said with incident_io_list_call_transcript_entries. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_call_transcript_entries` | List what was said, or written in the call chat, on an incident call in incident.io, oldest first. Empty if the organisation has disabled viewing transcripts. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_catalog_entries` | List catalog entries in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_catalog_resources` | List catalog resources in incident.io. |
 | `incident_io_list_catalog_types` | List catalog types in incident.io. |
+| `incident_io_list_escalation_paths` | List escalation paths in incident.io, with who each one would page now. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_escalations` | List escalations (pages) in incident.io, with who was notified and who acknowledged. Filter by alert, incident or status. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_follow_ups` | List follow ups in incident.io. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_incident_activity_log_entries` | List what has happened on an incident in incident.io, oldest first: status, severity, role and summary changes, updates, escalations, alerts and follow-ups. Chat messages and call transcripts are not included. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_incident_alerts` | List incident alerts in incident.io. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_incident_attachments` | List the resources attached to an incident in incident.io, or find the incidents a given external resource is attached to. |
 | `incident_io_list_incident_participant_workloads` | List incident participant workloads in incident.io. |
 | `incident_io_list_incident_participants` | List incident participants in incident.io. |
+| `incident_io_list_incident_relationships` | List the incidents related to an incident in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_incident_roles` | List incident roles in incident.io. |
 | `incident_io_list_incident_statuses` | List incident statuses in incident.io. |
 | `incident_io_list_incident_timeline_items` | List incident timeline items in incident.io. Returns one page; pass next_cursor as after to continue. |
@@ -795,6 +813,7 @@ Provider ID: `incident-io` · 66 tools
 | `incident_io_list_incident_types` | List incident types in incident.io. |
 | `incident_io_list_incident_updates` | List incident updates in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_incidents` | List incidents in incident.io. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_maintenance_windows` | List maintenance windows in incident.io. Use it to check whether an alert falls inside planned work. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_postmortem_documents` | List postmortem documents in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_schedule_entries` | List schedule entries in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_schedule_overrides` | List schedule overrides in incident.io. Returns one page; pass next_cursor as after to continue. |
@@ -802,6 +821,8 @@ Provider ID: `incident-io` · 66 tools
 | `incident_io_list_schedule_sync_rules` | List schedule sync rules in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_schedules` | List schedules in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_severities` | List severities in incident.io. |
+| `incident_io_list_status_page_incidents` | List the incidents published on an incident.io status page, with the updates customers were shown. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_status_pages` | List the organization's status pages in incident.io, with their public URLs. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_teams` | List teams in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_user_notification_methods` | List user notification methods in incident.io. |
 | `incident_io_list_user_notification_rules` | List user notification rules in incident.io. |
@@ -811,6 +832,7 @@ Provider ID: `incident-io` · 66 tools
 | `incident_io_set_alert_tags` | Set alert tags in incident.io. |
 | `incident_io_transition_incident_alert` | Transition incident alert in incident.io. |
 | `incident_io_update_action` | Update action in incident.io. |
+| `incident_io_update_alert_note` | Replace the content of an alert note in incident.io. |
 | `incident_io_update_follow_up` | Update follow up in incident.io. |
 | `incident_io_update_incident` | Update incident in incident.io. |
 | `incident_io_update_incident_timeline_item` | Update incident timeline item in incident.io. |

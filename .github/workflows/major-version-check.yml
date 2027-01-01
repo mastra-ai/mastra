@@ -9,6 +9,8 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  issues: read
+  checks: write
 
 concurrency:
   # Keep PR updates and approval-comment updates from canceling each other.
@@ -16,11 +18,122 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check-major-bump:
+  verify-approval:
     runs-on: starsling-ubuntu-26.04-2
-    # Only run for PR events or comments that can add/remove the approval command.
     if: |
       github.repository == 'mastra-ai/mastra' &&
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      (github.event.comment.body == '!allow-major' || github.event.changes.body.from == '!allow-major')
+    environment: CI_ENV
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      # For the reaction. Comments on a PR need the pull request permission too.
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout for local action
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          # Never a PR-derived ref: this job runs the checked-out action.
+          ref: main
+          sparse-checkout: .github/actions
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Vault GitHub access
+        id: vault
+        uses: ./.github/actions/vault-github
+        with:
+          vault-url: ${{ secrets.VAULT_PROXY_URL }}
+          workload-id: ${{ secrets.VAULT_ORG_MEM_WORKLOAD_ID }}
+
+      - name: Record an approval by an org member
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          VAULT_TOKEN: ${{ steps.vault.outputs.token }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const failures = [];
+
+            const isMember = async username => {
+              const response = await fetch(
+                `https://${process.env.GH_HOST}/api/v3/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
+                {
+                  headers: {
+                    accept: 'application/vnd.github+json',
+                    authorization: `Bearer ${process.env.VAULT_TOKEN}`,
+                    'x-github-api-version': '2022-11-28',
+                  },
+                  // Do not follow: the redirect only covers public members.
+                  redirect: 'manual',
+                },
+              );
+              // Only 204 means member.
+              if (response.status === 204) return true;
+              if (response.status === 404) return false;
+              throw new Error(`HTTP ${response.status}`);
+            };
+
+            // Check every approval comment, not only the one that started this run:
+            // a newer comment cancels the run that was checking an earlier one.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: context.payload.issue.number,
+            });
+            const members = new Map();
+            for (const comment of comments) {
+              if (comment.body !== '!allow-major' || !comment.user) continue;
+
+              const reactions = await github.paginate(github.rest.reactions.listForIssueComment, {
+                owner,
+                repo,
+                comment_id: comment.id,
+                content: 'rocket',
+              });
+              if (reactions.some(({ user }) => user?.type === 'Bot' && user.login === 'github-actions[bot]')) {
+                console.log(`Already approved by organization member ${comment.user.login}`);
+                return;
+              }
+
+              const username = comment.user.login;
+              if (!members.has(username)) {
+                try {
+                  members.set(username, await isMember(username));
+                } catch (error) {
+                  members.set(username, false);
+                  failures.push(`${username}: ${error.message}`);
+                }
+              }
+              if (!members.get(username)) continue;
+
+              await github.rest.reactions.createForIssueComment({
+                owner,
+                repo,
+                comment_id: comment.id,
+                content: 'rocket',
+              });
+              console.log(`Recorded the approval by organization member ${username}`);
+              return;
+            }
+
+            if (failures.length > 0) {
+              throw new Error(`Could not check org membership for ${failures.join(', ')}`);
+            }
+            console.log('No approval by an organization member.');
+
+  check-major-bump:
+    needs: verify-approval
+    runs-on: starsling-ubuntu-26.04-2
+    # Only run for PR events or comments that can add/remove the approval command.
+    # verify-approval is skipped on PR events, and a failure there still has to
+    # be reported on the PR.
+    if: |
+      !cancelled() && github.repository == 'mastra-ai/mastra' &&
       (github.event_name == 'pull_request' || (
         github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
@@ -101,36 +214,13 @@ jobs:
 
             core.setOutput('has_major_changeset', hasMajorChangeset);
 
-      - name: Checkout for local action
-        if: steps.check_major.outputs.has_major_changeset == 'true'
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          # Always check out the local action from the trusted default branch.
-          # Never use PR-derived refs here: this privileged workflow (issue_comment)
-          # runs the checked-out action with access to app secrets.
-          ref: main
-          sparse-checkout: .github/actions
-          sparse-checkout-cone-mode: false
-
-      - name: Generate GitHub App token
-        if: steps.check_major.outputs.has_major_changeset == 'true'
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-checks: write
-          permission-issues: read
-          permission-members: read
-
       - name: Check if major version bump is allowed
         if: steps.check_major.outputs.has_major_changeset == 'true'
         id: check_approval
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          VERIFY_RESULT: ${{ needs.verify-approval.result }}
         with:
-          github-token: ${{ steps.app-auth.outputs.token }}
           script: |
             const prNumber = context.payload?.pull_request?.number || context.payload?.issue?.number;
             const { owner, repo } = context.repo;
@@ -168,57 +258,28 @@ jobs:
               comment => comment.body === '!allow-major'
             );
 
-            if (approvalComments.length === 0) {
-              const msg = 'Major version bump requires approval from an organization member by commenting "!allow-major" on the PR.';
-              await reportCheckResult('failure', 'Approval Required', msg);
-              core.setFailed(msg);
-              return;
-            }
-
-            // Cache membership results to avoid duplicate API calls
-            const membershipCache = new Map();
-
-            const checkMembership = async (username) => {
-              if (membershipCache.has(username)) {
-                return membershipCache.get(username);
-              }
-
-              try {
-                await github.rest.orgs.checkMembershipForUser({
-                  org: owner,
-                  username,
-                });
-                membershipCache.set(username, true);
-                return true;
-              } catch (error) {
-                // 403: Token lacks org:read permission - this is a configuration error
-                if (error.status === 403) {
-                  const msg = `Permission denied checking org membership. Ensure the GitHub App has "Organization members: Read" permission. Error: ${error.message}`;
-                  await reportCheckResult('failure', 'Permission Error', msg);
-                  core.setFailed(msg);
-                  throw error;
-                }
-                // 404: User is not a member of the org - this is expected for non-members
-                if (error.status === 404) {
-                  membershipCache.set(username, false);
-                  return false;
-                }
-                // Other errors (network issues, rate limits, etc.) - rethrow to fail loudly
-                const msg = `Unexpected error checking org membership for ${username}: ${error.message}`;
-                await reportCheckResult('failure', 'Unexpected Error', msg);
-                core.setFailed(msg);
-                throw error;
-              }
-            };
-
-            // Check membership for all approval comment authors
+            // verify-approval leaves this reaction on comments by verified members.
+            // Anyone can add a reaction, so only the workflow's own counts.
             for (const comment of approvalComments) {
-              if (await checkMembership(comment.user.login)) {
+              const reactions = await github.paginate(github.rest.reactions.listForIssueComment, {
+                owner,
+                repo,
+                comment_id: comment.id,
+                content: 'rocket',
+              });
+              if (reactions.some(({ user }) => user?.type === 'Bot' && user.login === 'github-actions[bot]')) {
                 const msg = `Major version bump approved by organization member: ${comment.user.login}`;
                 await reportCheckResult('success', 'Approved', msg);
                 console.log(msg);
                 return;
               }
+            }
+
+            if (process.env.VERIFY_RESULT === 'failure') {
+              const msg = 'Could not check whether the "!allow-major" commenter is an organization member. Rerun the failed Major Version Check run.';
+              await reportCheckResult('failure', 'Unexpected Error', msg);
+              core.setFailed(msg);
+              return;
             }
 
             const msg = 'Major version bump requires approval from an organization member by commenting "!allow-major" on the PR.';

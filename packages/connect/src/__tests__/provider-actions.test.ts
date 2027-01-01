@@ -20,7 +20,7 @@ interface ActionFixture {
 // Copied from the pinned template contribution; examples and synthetic fixtures, not live recordings.
 for (const [providerId, count] of [
   ['resend', 80],
-  ['incident-io', 66],
+  ['incident-io', 88],
 ] as const) {
   describe(`${providerId} generated tools`, () => {
     const fixtures: ActionFixture[] = JSON.parse(

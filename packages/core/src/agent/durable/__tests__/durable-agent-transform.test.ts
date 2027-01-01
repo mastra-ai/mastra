@@ -272,7 +272,7 @@ describe('DurableAgent tool payload transform', () => {
       toolPayloadProjection: { targets: ['display'], projectToolPayload },
     } as any);
 
-    expect(workflowInput.options.transform).toEqual({ targets: ['transcript'] });
+    expect(workflowInput.options.transform).toEqual({ targets: ['transcript'], callTranscript: true });
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['transcript']);
     expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(transformToolPayload);
   });

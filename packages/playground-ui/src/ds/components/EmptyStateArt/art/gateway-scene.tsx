@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './gateway-scene.css';
 
 export function GatewayScene({ id }: SceneProps) {
   return (

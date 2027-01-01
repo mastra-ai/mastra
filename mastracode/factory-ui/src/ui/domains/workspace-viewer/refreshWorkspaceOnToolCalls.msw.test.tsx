@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
@@ -41,52 +41,51 @@ function toolMessage(id: string, toolName: string, state: 'call' | 'result'): Ti
 }
 
 function seed(client: QueryClient) {
-  const shown = [factoryWebKeys.workspaceTree(WORKSPACE, 'src'), factoryWebKeys.workspaceFile(WORKSPACE, 'src/a.ts')];
-  const leftForLater = [
-    factoryWebKeys.workspaceChanges(WORKSPACE),
+  const shown = [
+    factoryWebKeys.workspaceTree(WORKSPACE, 'src'),
+    factoryWebKeys.workspaceFile(WORKSPACE, 'src/a.ts'),
     factoryWebKeys.workspacePatches(WORKSPACE, 'branch'),
     factoryWebKeys.workspacePatches(WORKSPACE, 'uncommitted'),
   ];
-  for (const key of [...shown, ...leftForLater]) client.setQueryData(key, {});
-  const stale = (keys: readonly QueryKey[]) => keys.map(key => client.getQueryState(key)?.isInvalidated);
-  return { shownStale: () => stale(shown), leftForLaterStale: () => stale(leftForLater) };
+  for (const key of shown) client.setQueryData(key, {});
+  return { shownStale: () => shown.map(key => client.getQueryState(key)?.isInvalidated) };
 }
 
-const SHOWN_FRESH = [false, false];
-const SHOWN_STALE = [true, true];
-const LEFT_FRESH = [false, false, false];
+const SHOWN_FRESH = [false, false, false, false];
+const SHOWN_STALE = [true, true, true, true];
 
 describe('workspace refresh on file-changing tool calls', () => {
-  it('marks the folders and the open file stale when a file-changing tool finishes, and leaves the changes for later', () => {
+  it('marks the folders, the open file and the diffs stale when a file-changing tool finishes', () => {
     const { client, rerender } = renderHookWithProviders(
       ({ entries }) => useRefreshFilesOnToolCalls(WORKSPACE, entries),
       { initialProps: { entries: NO_ENTRIES } },
     );
-    const { shownStale, leftForLaterStale } = seed(client);
+    const { shownStale } = seed(client);
 
     rerender({ entries: [toolMessage('t1', 'write_file', 'call')] });
     expect(shownStale()).toEqual(SHOWN_FRESH);
 
     rerender({ entries: [toolMessage('t1', 'write_file', 'result')] });
     expect(shownStale()).toEqual(SHOWN_STALE);
-    expect(leftForLaterStale()).toEqual(LEFT_FRESH);
   });
 
-  it('marks the file index stale without reading it again, even while Go to file shows it', async () => {
-    const fileIndex = factoryWebKeys.workspaceFileIndex(WORKSPACE);
+  it.each([
+    ['the file index', factoryWebKeys.workspaceFileIndex(WORKSPACE)],
+    ["the overview's changes", factoryWebKeys.workspaceChanges(WORKSPACE)],
+  ])('marks %s stale without reading it again, even while it is on screen', async (_, queryKey) => {
     const { client, rerender } = renderHookWithProviders(
       ({ entries }) => {
         useRefreshFilesOnToolCalls(WORKSPACE, entries);
-        return useQuery({ queryKey: fileIndex, queryFn: () => ({}) });
+        return useQuery({ queryKey, queryFn: () => ({}) });
       },
       { initialProps: { entries: NO_ENTRIES } },
     );
-    await waitFor(() => expect(client.getQueryState(fileIndex)?.status).toBe('success'));
+    await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe('success'));
 
     rerender({ entries: [toolMessage('t1', 'write_file', 'result')] });
 
-    expect(client.getQueryState(fileIndex)?.isInvalidated).toBe(true);
-    expect(client.isFetching({ queryKey: fileIndex })).toBe(0);
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(client.isFetching({ queryKey })).toBe(0);
   });
 
   it('treats a finished shell command as a possible file change', () => {

@@ -1,11 +1,4 @@
-import {
-  isRatio,
-  MAX_TOKENS,
-  MIN_MESSAGE_TOKENS,
-  MIN_OBSERVATION_TOKENS,
-  messageTokensSchema,
-  observationTokensSchema,
-} from '../rpc.js';
+import { isRatio, MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../constants.js';
 import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import type { SessionView } from './status-source.js';
@@ -84,6 +77,7 @@ type StatusLine =
       percent?: number;
       /** Phase or attach progress, such as `attaching 2/5`. */
       label?: string;
+      attaching: boolean;
       buffered: boolean;
     };
 
@@ -110,16 +104,18 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
       : { counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(threshold)}` }),
     ...(percent === undefined ? {} : { percent }),
     ...(label === undefined ? {} : { label }),
+    attaching: attach !== undefined,
     buffered: status.bufferedChunks > 0,
   };
 }
 
-/** The desktop pill's text: `2.6k/8k observing`, or `memory: off (subagent)`. */
+/** The desktop pill's text: `2.6k/8k observing`, `attaching 2/5`, or `memory: off (subagent)`. */
 export function pillText(line: StatusLine): string {
   if (line.kind === 'hidden') return '';
   if (line.kind === 'off') return line.reason === undefined ? texts.MEMORY_OFF : texts.memoryOff(line.reason);
   const counter = line.counter ?? texts.MEMORY_LABEL;
-  return line.label === undefined ? counter : `${counter} ${line.label}`;
+  if (line.label === undefined) return counter;
+  return line.attaching ? line.label : `${counter} ${line.label}`;
 }
 
 export function statusSummary(view: SessionView | undefined, hints: texts.OffHints): string {
@@ -162,16 +158,17 @@ export function activityText(entry: RpcActivity): string {
   return text === '' ? texts.ACTIVITY_FALLBACK[entry.kind] : text;
 }
 
+/**
+ * Markdown that draws `text` as it is. Entities, unlike backslashes, hide a character from every
+ * rule, also `\(` math; as one, a newline or an outer space starts no block and is not trimmed.
+ */
+export function plainMarkdown(text: string): string {
+  return text.replace(/[!-/:-@[-`{-~]|[^\S ]|^ | $/g, character => `&#${character.charCodeAt(0)};`);
+}
+
 /** Newest first. */
 export function recentActivity(activity: readonly RpcActivity[], count: number): RpcActivity[] {
   return activity.slice(-count).reverse();
-}
-
-/** Activations toast only on the desktop, which has no line above the prompt (TUI: notice-view.ts). */
-export function toastText(entry: RpcActivity): { text: string; error: boolean } | undefined {
-  if (entry.kind === 'activation') return { text: activityText(entry), error: false };
-  if (entry.kind !== 'failure') return undefined;
-  return { text: `${activityText(entry).replace(/\.?$/, '.')} ${texts.failureHint(entry.role)}`, error: true };
 }
 
 export function activityKey(entry: RpcSessionActivity): string {
@@ -288,8 +285,7 @@ const PRESETS: Record<ThresholdKey, readonly number[]> = {
   observationTokens: [10_000, 20_000, 30_000, 40_000, 60_000, 80_000, 100_000, 150_000],
 };
 
-// Limits come from the RPC contract, so neither UI offers a value the server rejects.
-const SCHEMAS = { messageTokens: messageTokensSchema, observationTokens: observationTokensSchema } as const;
+// The RPC contract checks the same limits, so neither UI offers a value the server rejects.
 const MINIMUM: Record<ThresholdKey, number> = {
   messageTokens: MIN_MESSAGE_TOKENS,
   observationTokens: MIN_OBSERVATION_TOKENS,
@@ -331,6 +327,7 @@ export function isOverridden(view: SettingsView, key: ThresholdKey): boolean {
 export function parseThreshold(key: ThresholdKey, input: string): { value: number | null } | { error: string } {
   const text = input.trim();
   if (text === '') return { value: null };
-  const parsed = /^\d+$/.test(text) ? SCHEMAS[key].safeParse(Number(text)) : undefined;
-  return parsed?.success ? { value: parsed.data } : { error: thresholdHint(key) };
+  const { min, max } = thresholdBounds(key);
+  const value = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  return value >= min && value <= max ? { value } : { error: thresholdHint(key) };
 }

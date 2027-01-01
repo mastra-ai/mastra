@@ -206,7 +206,7 @@ const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(
     },
     ref,
   ) => {
-    // Default to the nearest SideDialog/Drawer popup so the dropdown stays
+    // Default to the nearest DataPanel drawer so the dropdown stays
     // interactive inside a modal drawer; an explicit `container` still wins.
     const resolvedContainer = usePortalContainer(container);
     const positionerProps: SelectContentPositionerProps = {

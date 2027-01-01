@@ -19,8 +19,8 @@ export function processFleurServers(data: unknown): ServerEntry[] {
         const server = createServerEntry(item as Record<string, unknown>);
 
         // Handle Fleur specific fields
-        if ((item as any).appId) {
-          server.id = (item as any).appId;
+        if (item.appId) {
+          server.id = item.appId;
         }
 
         servers.push(server);

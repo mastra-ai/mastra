@@ -1,7 +1,8 @@
 import type { Plugin } from '@opencode/plugin';
 import { PRESET } from '../config.js';
 import type { Thresholds } from '../config.js';
-import { ASSUMED_WINDOW, isRatio, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, settingsSchema } from '../rpc.js';
+import { ASSUMED_WINDOW, isRatio, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../constants.js';
+import { settingsSchema } from '../rpc.js';
 import type { Settings, SettingsPatch, SettingsView } from '../rpc.js';
 import type { Role } from './agents.js';
 import { warn } from './log.js';

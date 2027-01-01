@@ -9,6 +9,12 @@ on:
       head_sha:
         required: true
         type: string
+      run_redis:
+        required: true
+        type: boolean
+      run_valkey:
+        required: true
+        type: boolean
     secrets:
       TURBO_TOKEN:
         required: false
@@ -20,7 +26,7 @@ permissions: {}
 jobs:
   worker-takeover:
     name: Worker takeover (Redis + Postgres)
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_redis }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -118,9 +124,10 @@ jobs:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
 
-      # What the broker keeps, trims and lets a consumer acknowledge is only visible in a real Redis.
-      - name: Verify what the broker keeps and who can acknowledge it
-        run: pnpm exec vitest run src/delete-acknowledged.test.ts src/reclaim.test.ts src/redelivery-trim.test.ts
+      # The delivery cases Valkey Streams runs too (pubsub/_test-utils), so a fix in one package
+      # fails here or in the job below until the other has it.
+      - name: Verify the delivery behavior shared with Valkey Streams
+        run: pnpm exec vitest run src/shared-suite.test.ts src/settle-window.test.ts src/close-drain.test.ts
         working-directory: pubsub/redis-streams
 
       - name: Verify native evented request context
@@ -145,7 +152,7 @@ jobs:
   # timed waits. The fixtures are typechecked there.
   threads-across-servers:
     name: Threads across servers (Redis + Postgres)
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_redis }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -223,8 +230,43 @@ jobs:
       # each on its own thread, schema and prefix, so a file runs 3 cases at once (describe.concurrent
       # with --maxConcurrency).
       - name: Run thread tests
-        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts
+        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts src/channel-approval-card-cross-process.test.ts
         working-directory: pubsub/redis-streams
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
+
+  # The whole package suite. `pnpm test` starts Valkey from the package's compose file, and the
+  # eviction tests start their own servers. No build: workspace packages resolve from source.
+  valkey-streams:
+    name: Valkey Streams
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_valkey }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Mounts the StarSling Disks pnpm store (setup-pnpm-node).
+      id-token: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Run Valkey Streams tests
+        run: pnpm test
+        working-directory: pubsub/valkey-streams
+        env:
+          NODE_OPTIONS: '--max_old_space_size=8192'

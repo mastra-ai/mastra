@@ -15,6 +15,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -596,11 +597,9 @@ export class WorkflowsSpanner extends WorkflowsStorage {
               const raw = existing.snapshot;
               snapshot = restoreToolArgsOrder((typeof raw === 'string' ? JSON.parse(raw) : raw) as WorkflowRunState);
             }
-            snapshot.context[stepId] = result;
-            if (state !== undefined) {
-              (snapshot.context as Record<string, unknown>).__state = state;
-            }
-            snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+            // Concurrent foreach items each write the whole output array with only their own item set,
+            // so merge into the stored result instead of replacing it.
+            mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
             const now = new Date();
             const resolvedCreatedAt = existing?.createdAt
               ? new Date(existing.createdAt instanceof Date ? existing.createdAt.getTime() : existing.createdAt)

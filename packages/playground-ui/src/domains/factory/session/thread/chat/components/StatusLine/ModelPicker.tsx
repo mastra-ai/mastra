@@ -1,5 +1,5 @@
 import type { ModelPack, ModelSelectionRequest } from '@internal/factory-contract';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { ChatSessionContextApi } from '../../context/ChatSessionContext';
 import { useSessionHost } from '../../context/SessionHostContext';
 import { useChatConnection } from '../../context/useChatConnection';
@@ -33,6 +33,8 @@ import { toast } from '@/ds/components/Toaster';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconArrowsRepeatRightLeft } from '@/ds/icons/central/IconArrowsRepeatRightLeft';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
+import { controlSizeClasses } from '@/ds/primitives/control-size';
+import { cn } from '@/utils/cn';
 import { formatModelName } from '@/utils/model';
 
 function canSwitchModel({
@@ -72,6 +74,7 @@ function useModelSwitch() {
     packsRunFirstModelOnly,
     modelScope: catalog?.modelScope,
     busy: switching,
+    readOnly: select === undefined,
     switchable: select !== undefined && canSwitchModel(chatSession),
     locked: switching || (models === undefined && !modelsError),
     canReset:
@@ -193,9 +196,8 @@ function LockedModelMenu({
   modelSwitch,
   lockedReason,
   modelAriaLabel,
-  triggerClassName,
   children,
-}: Pick<ModelMenuProps, 'modelSwitch' | 'triggerClassName' | 'children'> & {
+}: Pick<ModelMenuProps, 'modelSwitch' | 'children'> & {
   lockedReason: string;
   modelAriaLabel: string;
 }) {
@@ -208,7 +210,6 @@ function LockedModelMenu({
     <ModelMenu
       modelSwitch={modelSwitch}
       triggerAriaLabel={thinking ? `${modelAriaLabel}. Thinking: ${thinking.summary}` : modelAriaLabel}
-      triggerClassName={triggerClassName}
       unavailableReason={credentialNote ? `${lockedReason} ${credentialNote}.` : lockedReason}
     >
       {children}
@@ -216,9 +217,18 @@ function LockedModelMenu({
   );
 }
 
+/** Text in the trigger's place, at its size and on one line, for a state with no menu to show. */
+function ModelStatus({ className, children, ...props }: ComponentProps<'span'>) {
+  return (
+    <span {...props} className={cn('flex min-w-0 items-center gap-1.5', controlSizeClasses.sm, className)}>
+      {children}
+    </span>
+  );
+}
+
 export function ModelPicker() {
   const modelSwitch = useModelSwitch();
-  const { models, modelsError, activeModelId, selectedPack, switchable, busy } = modelSwitch;
+  const { models, modelsError, activeModelId, selectedPack, readOnly, switchable, busy } = modelSwitch;
   const { modelLockedReason } = useChatSessionContext();
   const { status } = useChatConnection();
   const { isLoading, error, fallbackModelId } = useChatModels();
@@ -235,9 +245,9 @@ export function ModelPicker() {
   }
   if (!activeModelId && error) {
     return (
-      <span className="text-destructive-foreground" aria-label="Model unavailable" title={error.message}>
-        Model unavailable
-      </span>
+      <ModelStatus className="text-destructive-foreground" aria-label="Model unavailable" title={error.message}>
+        <span className="truncate">Model unavailable</span>
+      </ModelStatus>
     );
   }
 
@@ -246,17 +256,29 @@ export function ModelPicker() {
   const fallbackNotice = fallbackModelId ? `Fallback: ${label} unavailable` : undefined;
   const notConfigured =
     Boolean(activeModelId) && models !== undefined && !models.some(model => model.id === activeModelId);
+  const providerMark = <ModelProviderMark modelId={displayedModelId} provider={displayedModelId?.split('/')[0]} />;
   const trigger = (
     <>
-      <ModelProviderMark modelId={displayedModelId} provider={displayedModelId?.split('/')[0]} />
+      {providerMark}
       <Metadata
         singleLine
-        className="max-w-48 max-sm:max-w-28"
+        className={cn('max-w-48', !notConfigured && 'max-sm:max-w-28')}
         data-composer-line-hidden={notConfigured ? undefined : ''}
       >
-        {selectedPack && <Metadata.Item className="shrink-0">{selectedPack.name}</Metadata.Item>}
-        <Metadata.Item>{fallbackModelId ? formatModelName(fallbackModelId) : label}</Metadata.Item>
-        {notConfigured && <Metadata.Item className="shrink-0">not configured</Metadata.Item>}
+        {selectedPack && (
+          <Metadata.Item className="shrink-0" data-composer-line-hidden>
+            {selectedPack.name}
+          </Metadata.Item>
+        )}
+        <Metadata.Item data-composer-line-hidden>
+          {fallbackModelId ? formatModelName(fallbackModelId) : label}
+        </Metadata.Item>
+        {notConfigured && (
+          // Its own tone: a disabled trigger grays the ink its text inherits.
+          <Metadata.Item tone="destructive" className="shrink-0">
+            not configured
+          </Metadata.Item>
+        )}
       </Metadata>
       {fallbackNotice && (
         <Tooltip>
@@ -272,59 +294,69 @@ export function ModelPicker() {
     </>
   );
 
-  if (modelLockedReason && activeModelId) {
-    return (
-      <LockedModelMenu
-        modelSwitch={modelSwitch}
-        lockedReason={modelLockedReason}
-        modelAriaLabel={notConfigured ? `Session model, ${label} is not configured` : `Session model: ${label}`}
-        triggerClassName={notConfigured ? 'text-destructive-foreground' : undefined}
-      >
-        {trigger}
-      </LockedModelMenu>
-    );
-  }
+  const lockedMenu = (lockedReason: string) => (
+    <LockedModelMenu
+      modelSwitch={modelSwitch}
+      lockedReason={lockedReason}
+      modelAriaLabel={notConfigured ? `Session model, ${label} is not configured` : `Session model: ${label}`}
+    >
+      {trigger}
+    </LockedModelMenu>
+  );
+  if (modelLockedReason && activeModelId) return lockedMenu(modelLockedReason);
 
   const noModelsToOffer = (models !== undefined || modelsError !== undefined) && !models?.length;
   if (modelsError && noModelsToOffer) {
-    const unavailableLabel = `${label}: model list unavailable`;
     return (
-      <span className="text-destructive-foreground" aria-label={unavailableLabel} title={modelsError.message}>
-        <Metadata>
-          <Metadata.Item>{label}</Metadata.Item>
+      <ModelStatus
+        className="text-destructive-foreground"
+        aria-label={`${label}: model list unavailable`}
+        title={modelsError.message}
+      >
+        {providerMark}
+        <Metadata singleLine>
+          <Metadata.Item className="max-sm:hidden">{label}</Metadata.Item>
           <Metadata.Item>model list unavailable</Metadata.Item>
         </Metadata>
-      </span>
+      </ModelStatus>
+    );
+  }
+  if (noModelsToOffer && notConfigured && organizationScoped && factoryId) {
+    return (
+      <ModelStatus className="text-destructive-foreground" title={activeModelId}>
+        {providerMark}
+        <Metadata singleLine>
+          <Metadata.Item className="max-sm:hidden">{label}</Metadata.Item>
+          <Metadata.Item>
+            <LinkComponent href={links.settings('models')} className="underline underline-offset-2">
+              needs an organization credential
+            </LinkComponent>
+          </Metadata.Item>
+        </Metadata>
+      </ModelStatus>
     );
   }
   if (!switchable || noModelsToOffer) {
-    if (notConfigured && organizationScoped && factoryId) {
-      return (
-        <span className="text-destructive-foreground" title={activeModelId}>
-          <Metadata>
-            <Metadata.Item>{label}</Metadata.Item>
-            <Metadata.Item>
-              <LinkComponent href={links.settings('models')} className="underline underline-offset-2">
-                needs an organization credential
-              </LinkComponent>
-            </Metadata.Item>
-          </Metadata>
-        </span>
+    if (activeModelId && !readOnly) {
+      return lockedMenu(
+        noModelsToOffer
+          ? 'No models to pick from. Connect a provider in settings.'
+          : 'You can change the model once the session is ready.',
       );
     }
     return (
       <>
         <ModelCredential />
-        <span
+        <ModelStatus
           className={notConfigured ? 'text-destructive-foreground' : 'text-muted-foreground'}
           aria-label={notConfigured ? `${label} is not configured` : undefined}
           title={activeModelId}
         >
-          <Metadata>
+          <Metadata singleLine>
             <Metadata.Item>{label}</Metadata.Item>
-            {notConfigured && <Metadata.Item>not configured</Metadata.Item>}
+            {notConfigured && <Metadata.Item className="shrink-0">not configured</Metadata.Item>}
           </Metadata>
-        </span>
+        </ModelStatus>
       </>
     );
   }

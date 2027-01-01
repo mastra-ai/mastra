@@ -1,13 +1,6 @@
 export * from './Table';
 export * from './Cells';
-export { useTableKeyboardNavigation } from './use-table-keyboard-navigation';
-export type {
-  UseTableKeyboardNavigationOptions,
-  UseTableKeyboardNavigationReturn,
-} from './use-table-keyboard-navigation';
-
 export type { TableAlign } from './table-align';
-export type { TableVariant } from './table-context';
 export { TableRowLink } from './table-row-link';
 export type { TableRowLinkProps } from './table-row-link';
 export { TablePagination } from './table-pagination';

@@ -227,7 +227,7 @@ function AllowanceRow({ allowance }: { allowance: AllowanceUsage }) {
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="px-2 pb-2">
-          <Table variant="inset" aria-label={`${name} by project`}>
+          <Table aria-label={`${name} by project`}>
             <Table.Header placement="inside">
               <Table.Row>
                 <Table.Head className="w-full">Project</Table.Head>

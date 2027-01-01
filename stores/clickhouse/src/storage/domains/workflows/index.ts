@@ -18,6 +18,9 @@ import { ClickhouseDB, resolveClickhouseConfig } from '../../db';
 import type { ClickhouseDomainConfig } from '../../db';
 import { TABLE_ENGINES } from '../../db/utils';
 
+/**
+ * @deprecated Use another storage for workflows instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class WorkflowsStorageClickhouse extends WorkflowsStorage {
   protected client: ClickHouseClient;
   #db: ClickhouseDB;
