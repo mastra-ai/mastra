@@ -582,24 +582,19 @@ describe.each(WITH_PLAIN)('%s: shutdown() of a server with a turn on a shared th
     owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
     await d.opened('first');
     stopping.send({ cmd: 'stream', text: 'direct: hello' });
-    const waiting = await until(() => stopping.all('admission-refused')[0], 'the turn to wait');
+    await until(() => stopping.all('admission-refused')[0], 'the turn to wait');
     // Work in flight on the stopping server keeps its shutdown draining.
     d.hold('inner');
     stopping.send({ cmd: 'read', text: 'inner: hello' });
     await d.opened('inner');
-    // A plain agent's stream was already handed out, so it ends as aborted. A durable agent's call is refused.
-    const isPlain = engine === 'plain';
-    const failed = until(
-      () => stopping.all('done').find(event => (isPlain ? event.runId === waiting.runId : event.error)),
-      'the waiting turn to end',
-    );
+    // The turn in flight is aborted, without an error.
+    const failed = until(() => stopping.all('done').find(event => event.error), 'the waiting turn to be refused');
     stopping.send({ cmd: 'shutdown' });
     const first = owner.next('done');
     d.release('first');
     expect(await first).toMatchObject({ reply: 'noted' });
 
-    if (isPlain) expect((await failed).types).toContain('abort');
-    else expect((await failed).error.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
+    expect((await failed).error.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
     expect(await d.threadRun()).toBeNull();
     expect(await owner.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).toMatchObject({
       reply: 'name-known:true',

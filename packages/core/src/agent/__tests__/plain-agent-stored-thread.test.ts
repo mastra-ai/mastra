@@ -999,6 +999,32 @@ describe('a server that shuts down', () => {
     }
   }, 30_000);
 
+  it.each(['stream', 'generate'] as const)(
+    'refuses a reply that waits for its thread there with %s',
+    async method => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const finish = chat.hold('first');
+      const first = readAll(await a.stream('first', { memory }));
+      await chat.waitUntilAsked('A: first');
+      const waiting = b[method]('second', { memory }).then(
+        () => 'answered',
+        error => error,
+      );
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      await instances[1]!.shutdown();
+
+      const outcome = await Promise.race([waiting, new Promise(resolve => setTimeout(resolve, 2_000, 'nothing'))]);
+      expect(outcome).toMatchObject({ id: 'DURABLE_AGENT_EXECUTION_ABANDONED' });
+      finish();
+      await first;
+      expect(chat.calls).toEqual(['A: first']);
+      expect(await chat.holder()).toBeNull();
+    },
+    30_000,
+  );
+
   it('leaves a parked reply parked, with what waits behind it', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];

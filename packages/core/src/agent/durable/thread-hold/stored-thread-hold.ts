@@ -187,7 +187,9 @@ export class StoredThreadHold implements ThreadHold {
       // A failed read counts as an approval, which must not be displaced.
       waitsForNextMessage: holderRunId => resumesWithNextMessage(agent, holderRunId).catch(() => false),
       waitForHolder: (holderRunId, holderIsLive) => {
-        const { abortSignal } = run;
+        // A server that stops hears of nothing any more, not even of the holder's end.
+        const signals = [run.abortSignal, mastra?.__shutdownSignal].filter(signal => signal !== undefined);
+        const abortSignal = AbortSignal.any(signals);
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
         const wait = new RemoteRunWait(this.options, target);
         return runtime.whileAwaiting(
