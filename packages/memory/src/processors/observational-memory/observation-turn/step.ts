@@ -1,5 +1,6 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
+import type { StorageThreadType } from '@mastra/core/memory';
 
 import { omDebug } from '../debug';
 import { isOmModelExecutionError } from '../error';
@@ -68,6 +69,11 @@ export class ObservationStep {
    * builds system message, filters observed.
    */
   async prepare(): Promise<StepContext> {
+    return this.prepareWithTokenWrite();
+  }
+
+  /** @internal Direct turn callers do not persist processor progress. */
+  async prepareWithTokenWrite(writeTokens?: (recordId: string, count: number) => Promise<void>): Promise<StepContext> {
     this.turn.abortSignal?.throwIfAborted();
     if (this._prepared) throw new Error(`Step ${this.stepNumber} already prepared`);
 
@@ -301,6 +307,7 @@ export class ObservationStep {
      * request, plus whatever the model has not read yet (the pending messages at step 0, the
      * previous step's output — e.g. a tool result — at step > 0).
      */
+    let thread: StorageThreadType | null | undefined;
     let inFlightIds: string[] | undefined;
     if (this.stepNumber > 0 || willObserveNow) {
       if (this.stepNumber > 0) {
@@ -328,7 +335,8 @@ export class ObservationStep {
           })
           .map(msg => msg.id);
         inFlightIds = [...new Set(unreadIds)];
-        if (messagesToSave.length > 0) {
+        const save = async () => {
+          if (!messagesToSave.length) return;
           messageList.add(messagesToSave, 'memory');
           try {
             await this.timed('save', () =>
@@ -346,6 +354,22 @@ export class ObservationStep {
             restoreDrainedMessages(messageList, newOutput, 'response');
             throw error;
           }
+        };
+        // Only a non-observing step already knows the record and count. Let the save
+        // restore the buckets on failure, but settle its siblings before propagating it.
+        if (willObserveNow) {
+          await save();
+        } else {
+          const record = this.turn.record;
+          // Enqueue first: the commit queue dispatches in a microtask. Count errors are non-fatal.
+          const [, saved, hints] = await Promise.allSettled([
+            writeTokens?.(record.id, statusSnapshot.pendingTokens),
+            save(),
+            record.threadId === threadId || record.activeObservations ? this.readThread(threadId) : undefined,
+          ]);
+          if (saved.status === 'rejected') throw saved.reason;
+          if (hints.status === 'rejected') throw hints.reason;
+          thread = hints.value;
         }
         // Record parts as seen only once the save succeeded: a failed save returns the messages
         // to their buckets, and a retry must still treat them as unread.
@@ -486,7 +510,7 @@ export class ObservationStep {
 
     // The continuation hints and the fallback cursor come from the same thread row, so it is read once.
     const cursorThreadId = didThresholdCleanup ? undefined : this.turn.record.threadId;
-    const thread = cursorThreadId === threadId ? await this.readThread(threadId) : undefined;
+    if (thread === undefined && cursorThreadId === threadId) thread = await this.readThread(threadId);
 
     // ── Build system messages (one per cache-stable chunk) ────
     const buildStartedAt = Date.now();
@@ -503,7 +527,7 @@ export class ObservationStep {
     // ── Filter observed messages ──────────────────────────────
     if (!didThresholdCleanup) {
       const fallbackCursor = cursorThreadId
-        ? getThreadOMMetadata((thread !== undefined ? thread : await this.readThread(cursorThreadId))?.metadata)
+        ? getThreadOMMetadata((cursorThreadId === threadId ? thread : await this.readThread(cursorThreadId))?.metadata)
             ?.lastObservedMessageCursor
         : undefined;
 

@@ -3514,7 +3514,7 @@ ${formattedMessages}
   /**
    * Save the pending message token count on a record, under the record's commit lock.
    *
-   * This is the step's last write, so it also waits for this process's queued buffering-flag
+   * When called at the end of a step, this also waits for this process's queued buffering-flag
    * writes. The next step can run in another process, which knows a buffer is running only from
    * the stored flag and `lastBufferedAtTokens`; if they had not landed it would start a second
    * buffer over the same messages. The two queues run side by side, so the step waits for the
@@ -3530,14 +3530,25 @@ ${formattedMessages}
     pendingTokens: number;
     abortSignal?: AbortSignal;
   }): Promise<void> {
-    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
-    const lockKey = this.buffering.getLockKey(threadId, resourceId);
     const [tokens, flags] = await Promise.allSettled([
-      runOMCommit(lockKey, () => this.storage.setPendingMessageTokens(recordId, pendingTokens), { abortSignal }),
-      runOMFlagWrite(lockKey, async () => {}, { abortSignal }),
+      this.writePendingMessageTokens(opts),
+      this.waitForFlagWrites(opts),
     ]);
     if (tokens.status === 'rejected') throw tokens.reason;
     if (flags.status === 'rejected') throw flags.reason;
+  }
+
+  /** @internal Start the count write without draining the independent flag queue yet. */
+  writePendingMessageTokens(opts: Parameters<ObservationalMemory['setPendingMessageTokens']>[0]): Promise<void> {
+    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
+    const lockKey = this.buffering.getLockKey(threadId, resourceId);
+    return runOMCommit(lockKey, () => this.storage.setPendingMessageTokens(recordId, pendingTokens), { abortSignal });
+  }
+
+  /** @internal A buffer may queue its flag while the step saves messages. Wait at step end. */
+  waitForFlagWrites(opts: { threadId: string; resourceId?: string; abortSignal?: AbortSignal }): Promise<void> {
+    const lockKey = this.buffering.getLockKey(opts.threadId, opts.resourceId);
+    return runOMFlagWrite(lockKey, async () => {}, { abortSignal: opts.abortSignal });
   }
 
   /**
