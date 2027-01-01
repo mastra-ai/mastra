@@ -615,8 +615,8 @@ describe('talking to the agent on Discord', () => {
     await factory.connect('ada', ADA);
     const thread = factory.say(ADA, `${BOT} tell me everything`);
     await factory.wasPosted('https://factory.example/', thread);
-    await settle();
     // The run ends with a message of its own.
+    await factory.wasPosted('Done.', thread);
     const contents = shownTexts().filter(content => content !== 'Done.');
     expect(contents.length).toBeGreaterThan(1);
     expect(contents.every(content => content.length <= 2000)).toBe(true);
@@ -640,18 +640,40 @@ describe('talking to the agent on Discord', () => {
     expect(discord.posts[0]!.body).toContain('plan.txt');
   });
 
+  it('deletes every message of a long reply, even when someone already deleted one', async () => {
+    const { adapter } = await boot();
+    const sent = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+    discord.messages.delete(sent.id.split(',')[0]!);
+    expect(shownTexts()).not.toEqual([]);
+    await expect(adapter.deleteMessage(threadId('5000'), sent.id)).rejects.toThrow('Unknown Message');
+    await vi.waitFor(() => expect(shownTexts()).toEqual([]));
+  });
+
   describe('streaming a reply', () => {
-    /** The reply in ten chunks, two seconds apart on a clock that doesn't make the test wait. */
-    async function* written() {
+    /** Chunks that arrive some seconds apart, on a clock that doesn't make the test wait. */
+    async function* written(chunks: string[] = LONG_REPLY.match(/(?:.*\n?){1,20}/g)!, seconds = 2) {
       vi.useFakeTimers({ toFake: ['Date'] });
       onTestFinished(() => void vi.useRealTimers());
-      for (const chunk of LONG_REPLY.match(/(?:.*\n?){1,20}/g)!) {
-        vi.setSystemTime(Date.now() + 2000);
+      for (const chunk of chunks) {
+        vi.setSystemTime(Date.now() + seconds * 1000);
         yield chunk;
       }
     }
 
-    it('fills one message after the other, and edits and deletes them as one', async () => {
+    it('updates at most every 1.5 seconds', async () => {
+      const { adapter } = await boot();
+      await adapter.stream!(threadId('5000'), written([...'abcdefghij'], 1));
+      // One for every second chunk.
+      expect(discord.posts.map(({ body }) => JSON.parse(body).content)).toEqual([
+        'ab',
+        'abcd',
+        'abcdef',
+        'abcdefgh',
+        'abcdefghij',
+      ]);
+    });
+
+    it('fills one message after the other, and edits them as one', async () => {
       const { adapter } = await boot();
       const sent = await adapter.stream!(threadId('5000'), written());
       const ids = [...discord.messages.keys()];
@@ -667,29 +689,35 @@ describe('talking to the agent on Discord', () => {
       expect(shownTexts().join('\n')).toBe(`${LONG_REPLY}\nThe end.`);
       await adapter.editMessage(threadId('5000'), sent!.id, { markdown: 'Short.' });
       expect(shownTexts()).toEqual(['Short.']);
-
-      const again = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
-      // Someone already deleted the first part.
-      discord.messages.delete(again.id.split(',')[0]!);
-      await expect(adapter.deleteMessage(threadId('5000'), again.id)).rejects.toThrow('Unknown Message');
-      await vi.waitFor(() => expect(shownTexts()).toEqual(['Short.']));
     });
 
-    it('makes up for an update that fails, and throws when the last one does', async () => {
+    it('makes up for an update that fails', async () => {
       const { adapter } = await boot();
       let edits = 0;
-      let failing = (edit: number) => edit === 1;
       discordApi.use(
         http.patch(`${API}/channels/:channel/messages/:message`, () =>
-          failing(++edits) ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
+          ++edits === 1 ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
         ),
       );
       await adapter.stream!(threadId('5000'), written());
       expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+    });
 
-      // The caller then knows that Discord doesn't show all of it.
-      failing = () => true;
-      await expect(adapter.stream!(threadId('5000'), written())).rejects.toThrow('500');
+    it('tries a short reply, which is only posted at the end, twice before it throws', async () => {
+      const { adapter } = await boot();
+      let failures = 1;
+      discordApi.use(
+        http.post(`${API}/channels/:channel/messages`, () =>
+          failures-- > 0 ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
+        ),
+      );
+      await adapter.stream!(threadId('5000'), written(['All good.'], 1));
+      expect(shownTexts()).toEqual(['All good.']);
+
+      // The caller then knows that Discord doesn't show it.
+      failures = 2;
+      await expect(adapter.stream!(threadId('5000'), written(['All good.'], 1))).rejects.toThrow('500');
+      expect(shownTexts()).toEqual(['All good.']);
     });
 
     it('posts nothing for a reply without text, and says so', async () => {

@@ -34,6 +34,14 @@ describe('splitMessage', () => {
     expect(splitMessage(' '.repeat(3000))).toHaveLength(1);
   });
 
+  // Takes milliseconds. Searching the whole line for each cut took 19 seconds or more.
+  it.each(['[', '[x]('])('splits a very long line of unfinished links ("%s") in good time', unfinished => {
+    const text = unfinished.repeat(100_000 / unfinished.length);
+    const start = performance.now();
+    expect(splitMessage(text).join('')).toBe(text);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
   it('closes and reopens a code block wherever the split falls in it', () => {
     const code = Array.from({ length: 40 }, (_, i) => `const value${i} = ${'1'.repeat(i)};`);
     // Every place a message can end: before, in and after the block.

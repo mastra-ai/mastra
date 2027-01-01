@@ -3,7 +3,7 @@ const CODE_END = '\n```';
 /** Longer lines are cut. Shorter than a message, to leave room for the code block to open again above the line. */
 const LINE_MAX = 1900;
 /** What a line isn't cut inside of: links and inline code. */
-const WHOLE = /\[[^\]]*\]\([^\s)]*\)|https?:\/\/\S+|`[^`]+`/g;
+const WHOLE = /\[[^\[\]]*\]\([^\s)]*\)|https?:\/\/\S+|`[^`]+`/g;
 
 /**
  * Splits text written in Discord's markdown into messages that fit, between lines where possible. A
@@ -41,10 +41,12 @@ export function splitMessage(text: string): string[] {
 /** Cuts a line that is too long after a space, or anywhere if its second half has none. */
 function splitLine(line: string): string[] {
   if (line.length <= LINE_MAX) return [line];
-  const afterSpace = line.lastIndexOf(' ', LINE_MAX - 1) + 1;
+  // A link around the cut that fits in a message ends in here. Searching all of a very long line takes seconds.
+  const near = line.slice(0, 2 * LINE_MAX);
+  const afterSpace = near.lastIndexOf(' ', LINE_MAX - 1) + 1;
   // One emoji can be several characters to JavaScript, and a segment holds all of them.
-  const end = afterSpace > LINE_MAX / 2 ? afterSpace : new Intl.Segmenter().segment(line).containing(LINE_MAX)!.index;
-  const whole = [...line.matchAll(WHOLE)].find(({ index, 0: match }) => index < end && end < index + match.length);
+  const end = afterSpace > LINE_MAX / 2 ? afterSpace : new Intl.Segmenter().segment(near).containing(LINE_MAX)!.index;
+  const whole = [...near.matchAll(WHOLE)].find(({ index, 0: match }) => index < end && end < index + match.length);
   const cut = whole?.index || end || LINE_MAX;
   return [line.slice(0, cut), ...splitLine(line.slice(cut))];
 }

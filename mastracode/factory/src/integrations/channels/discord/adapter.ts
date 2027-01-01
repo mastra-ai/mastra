@@ -8,15 +8,15 @@ import { muteCommand } from '../handlers.js';
 import { fitApprovalButtons } from './approval-buttons.js';
 import { splitMessage } from './split-message.js';
 
-/** How long to wait when Discord asks to slow down. The run hangs meanwhile, so a longer wait fails the post. */
+/** How long to wait when Discord asks to slow down. The run hangs meanwhile, so a longer wait fails the request. */
 const RATE_LIMIT_MAX_SECONDS = 10;
 /** The least time between updates of a streamed reply. Discord doesn't publish its limit on edits. */
 const STREAM_INTERVAL_MS = 1500;
 
-/** The Discord messages a text is in, and what each is known to say. */
-interface Shown {
-  ids: string[];
-  texts: string[];
+/** One of the Discord messages a text is in, and what it is known to say. */
+interface Part {
+  id: string;
+  text?: string;
 }
 
 /** Keeps the `#` of headings, which the adapter drops. Discord has three levels, so deeper ones become the third. */
@@ -30,8 +30,8 @@ class HeadingFormatConverter extends DiscordFormatConverter {
 /**
  * The Discord adapter for a bot that gets its messages and clicks over the Gateway.
  *
- * Text over Discord's limit takes several messages. Callers see them as one, whose id is their ids
- * joined by commas, so any process can edit or delete them all.
+ * Text over Discord's limit takes several messages. Callers see them as one, with an id such as
+ * `111,222,333`, so any process can edit or delete them all. Reactions don't take such an id.
  */
 export class GatewayDiscordAdapter extends DiscordAdapter {
   protected override readonly formatConverter = new HeadingFormatConverter();
@@ -55,11 +55,12 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
   }
 
   override async postMessage(threadId: string, message: AdapterPostableMessage) {
-    return this.#show(threadId, { ids: [], texts: [] }, message);
+    return this.#show(threadId, [], message);
   }
 
   override async editMessage(threadId: string, messageId: string, message: AdapterPostableMessage) {
-    return this.#show(threadId, { ids: messageId.split(','), texts: [] }, message);
+    const parts = messageId.split(',').map(id => ({ id }));
+    return this.#show(threadId, parts, message);
   }
 
   override async deleteMessage(threadId: string, messageId: string) {
@@ -67,9 +68,12 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     await Promise.all(messageId.split(',').map(id => waitIfLimited(() => super.deleteMessage(threadId, id))));
   }
 
-  /** Shows a reply while it is written. Without this, the Chat SDK edits a single message, which cuts a long one. */
+  /**
+   * Shows a reply while it is written. The Chat SDK's own loop keeps only the first id, so it would
+   * post the later messages again on every update.
+   */
   async stream(threadId: string, chunks: AsyncIterable<string | StreamChunk>, options?: StreamOptions) {
-    const shown: Shown = { ids: [], texts: [] };
+    const parts: Part[] = [];
     const reply = new StreamingMarkdownRenderer();
     const interval = Math.max(options?.updateIntervalMs ?? 0, STREAM_INTERVAL_MS);
     let nextUpdate = Date.now() + interval;
@@ -78,39 +82,42 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
       else if (chunk.type === 'markdown_text') reply.push(chunk.text);
       if (Date.now() < nextUpdate || !reply.render().trim()) continue;
       // The next update makes up for one that fails.
-      await this.#show(threadId, shown, { markdown: reply.render() }).catch(() => {});
+      await this.#show(threadId, parts, { markdown: reply.render() }).catch(() => {});
       nextUpdate = Date.now() + interval;
     }
     // Returning nothing would make the Chat SDK post a placeholder.
     if (!reply.getText().trim()) throw new Error('The streamed reply has no text to post.');
-    return this.#show(threadId, shown, { markdown: reply.getText() });
+    const whole = { markdown: reply.getText() };
+    // No update follows to make up for this one, and the caller has no text left to post again.
+    return this.#show(threadId, parts, whole).catch(() => this.#show(threadId, parts, whole));
   }
 
-  /** Makes the messages in `shown` say this: edits those that differ, posts missing ones and deletes the rest. */
-  async #show(threadId: string, shown: Shown, message: AdapterPostableMessage) {
+  /**
+   * Makes `parts` say this: edits those that differ, posts missing ones and deletes the rest. Keeps
+   * `parts` up to date as it goes, so after a failure the next call knows what Discord shows.
+   */
+  async #show(threadId: string, parts: Part[], message: AdapterPostableMessage) {
     const rendered = this.formatConverter.renderPostable(message);
     const texts = splitMessage(rendered);
     const files = typeof message === 'object' && 'files' in message ? message.files : undefined;
     let raw: unknown;
     for (const [i, text] of texts.entries()) {
-      if (shown.texts[i] === text) continue;
+      const part = parts[i];
+      if (part?.text === text) continue;
       const isLast = i === texts.length - 1;
       // What fits goes out as it came. So does a card, which renders as no text.
-      const part = text === rendered ? fitApprovalButtons(message) : renderedPart(text, isLast ? files : undefined);
-      const id = shown.ids[i];
+      const body = text === rendered ? fitApprovalButtons(message) : renderedPart(text, isLast ? files : undefined);
       const sent = await waitIfLimited(() =>
-        id ? super.editMessage(threadId, id, part) : super.postMessage(threadId, part),
+        part ? super.editMessage(threadId, part.id, body) : super.postMessage(threadId, body),
       );
-      shown.ids[i] = sent.id;
-      shown.texts[i] = text;
+      parts[i] = { id: sent.id, text };
       raw = sent.raw;
     }
-    shown.texts.length = texts.length;
-    while (shown.ids.length > texts.length) {
-      await this.deleteMessage(threadId, shown.ids.at(-1)!);
-      shown.ids.pop();
+    while (parts.length > texts.length) {
+      await this.deleteMessage(threadId, parts.at(-1)!.id);
+      parts.pop();
     }
-    return { id: shown.ids.join(','), threadId, raw };
+    return { id: parts.map(({ id }) => id).join(','), threadId, raw };
   }
 
   /** Discord keeps what an edit leaves out, so an edit has to clear the old card and its buttons. */
