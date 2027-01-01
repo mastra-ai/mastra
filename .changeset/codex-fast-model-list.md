@@ -3,4 +3,4 @@
 'mastracode': patch
 ---
 
-**Model picker** — Fast entries now follow the models ChatGPT sign-in serves Fast for. `openai/gpt-6.3-astra:fast` and `openai/gpt-5.6-luna:fast` are listed, and `openai/gpt-5.4:fast` and `openai/gpt-5.5:fast` no longer are, because sign-in no longer serves those two models.
+**Model picker** — With ChatGPT sign-in, Mastra Code now offers Fast for GPT-6.3 Astra and GPT-5.6 Luna. It no longer offers Fast for GPT-5.6, GPT-5.6 Sol, GPT-5.5 or GPT-5.4. Saved or typed `:fast` selections for those four models resolve to the plain model.

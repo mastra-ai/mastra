@@ -25,7 +25,7 @@ describe('parseCodexModelSelection', () => {
   ])('does not reserve the suffix for %s', modelId => expect(parseCodexModelSelection(modelId)).toEqual({ modelId }));
 
   it.each(['openai/gpt-6.3-astra', 'openai/gpt-5.6-luna'])(
-    'requests Fast on %s, which Codex serves with a Fast tier',
+    'requests Fast on %s when selected with the suffix',
     modelId => expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId, codexServiceTier: 'fast' }),
   );
 
@@ -34,9 +34,10 @@ describe('parseCodexModelSelection', () => {
     'openai/gpt-5.4',
     'openai/gpt-5.4-mini',
     'openai/gpt-5.5',
-    'openai/gpt-5.6-terra',
+    'openai/gpt-5.6',
+    'openai/gpt-5.6-sol',
     'mastra/openai/gpt-4.1',
-  ])('drops the suffix without requesting Fast on %s, which has no Fast tier', modelId =>
+  ])('resolves a saved or typed %s:fast to the plain model without requesting Fast', modelId =>
     expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId }),
   );
 });
@@ -61,6 +62,28 @@ describe('withCodexFastModels', () => {
       id: 'openai/gpt-6.2-sol:fast',
       modelName: 'gpt-6.2-sol:fast',
     });
+  });
+
+  it('refreshes Fast entries when the model list changes', () => {
+    const models = [
+      'gpt-6.3-astra',
+      'gpt-5.6-luna',
+      'gpt-5.6',
+      'gpt-5.6:fast',
+      'gpt-5.6-sol',
+      'gpt-5.5',
+      'gpt-5.4',
+    ].map(name => model(`openai/${name}`));
+    expect(withCodexFastModels(models, { codexOAuth: true }).map(m => m.id)).toEqual([
+      'openai/gpt-6.3-astra',
+      'openai/gpt-6.3-astra:fast',
+      'openai/gpt-5.6-luna',
+      'openai/gpt-5.6-luna:fast',
+      'openai/gpt-5.6',
+      'openai/gpt-5.6-sol',
+      'openai/gpt-5.5',
+      'openai/gpt-5.4',
+    ]);
   });
 
   it('lists no Fast entries without Codex sign-in, where Fast has no effect', () => {
