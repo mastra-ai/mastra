@@ -16,6 +16,7 @@ export default defineConfig({
     'src/fs-routing/index.ts',
     'src/stored-agents/index.ts',
     'src/tool-args-order/index.ts',
+    'src/workflow-storage/index.ts',
   ],
   format: ['esm', 'cjs'],
   fixedExtension: false,

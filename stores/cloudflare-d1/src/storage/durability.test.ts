@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createSampleThread,
-  createSignalAdmissionTest,
-  createWorkflowStepGuardTests,
-} from '@internal/storage-test-utils';
+import { createSampleThread, createSignalAdmissionTest, createThreadMoveTest } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
 import type { StorageThreadType } from '@mastra/core/memory';
 import {
@@ -79,10 +75,6 @@ describe('signal admission', () => {
   });
 });
 
-describe('step guards across two stores', () => {
-  createWorkflowStepGuardTests({ storage: store, peerStorage: peer });
-});
-
 describe('Workers that start at the same time', () => {
   it.each(['an empty database', 'a database of an earlier version'])('all initialize %s', async database => {
     const prefix = `init_${randomUUID().slice(0, 8)}_`;
@@ -104,34 +96,28 @@ describe('Workers that start at the same time', () => {
   });
 });
 
+createThreadMoveTest({
+  storage: store,
+  refuseOwner: resourceId =>
+    binding
+      .prepare(
+        `CREATE TRIGGER refused_owner BEFORE UPDATE ON ${tablePrefix}mastra_threads WHEN NEW.resourceId = '${resourceId}'
+         BEGIN SELECT RAISE(ABORT, 'refused owner'); END`,
+      )
+      .run(),
+});
+
+it('rejects an update of a resource whose stored metadata is not JSON', async () => {
+  const memory = (await store.getStore('memory'))!;
+  await memory.updateResource({ resourceId: 'unreadable', metadata: { plan: 'pro' } });
+  await binding.prepare(`UPDATE ${tablePrefix}mastra_resources SET metadata = '{' WHERE id = 'unreadable'`).run();
+
+  await expect(memory.updateResource({ resourceId: 'unreadable', workingMemory: 'notes' })).rejects.toThrow(
+    'Resource unreadable is stored but could not be read',
+  );
+});
+
 describe('writes from two Workers', () => {
-  it('keeps every metadata key and working memory entry', async () => {
-    const memory = (await store.getStore('memory'))!;
-    const other = (await peer.getStore('memory'))!;
-    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
-    const resourceId = `resource-${randomUUID()}`;
-    const keys = Array.from({ length: 20 }, (_, i) => `key${i}`);
-
-    await Promise.all(
-      keys.flatMap((key, i) => {
-        const target = i % 2 ? memory : other;
-        return [
-          target.updateThreadMetadata({ id: thread.id, update: () => ({ [key]: i }) }),
-          target.mergeResourceWorkingMemory({
-            resourceId,
-            merge: existing => JSON.stringify({ ...JSON.parse(existing ?? '{}'), [key]: i }),
-          }),
-        ];
-      }),
-    );
-
-    const expected = Object.fromEntries(keys.map((key, i) => [key, i]));
-    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata).toMatchObject(expected);
-    const resource = await memory.getResourceById({ resourceId });
-    // Working memory is text, also when it holds a JSON document.
-    expect(JSON.parse(resource!.workingMemory!)).toEqual(expected);
-  });
-
   it.each(['a stored', 'a new'])('keeps the metadata of %s resource when only working memory is saved', async kind => {
     const memory = (await store.getStore('memory'))!;
     const resourceId = randomUUID();
@@ -451,61 +437,6 @@ describe('a write that lands between the read and the batch of another', () => {
     expect(interrupt).toHaveBeenCalledOnce();
     expect(updated).toMatchObject({ title: 'renamed', metadata: { seen: true } });
     expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ title: 'renamed' });
-  });
-});
-
-describe('guarded v1 writes', () => {
-  it('leaves a run alone when it is not the one the caller read', async () => {
-    const workflows = (await store.getStore('workflows'))!;
-    const run = { workflowName: 'guards', runId: randomUUID() };
-    const snapshot = snapshotOf(run.runId);
-
-    expect(await workflows.persistWorkflowSnapshot({ ...run, snapshot, requireStoredRun: true })).toBe(false);
-    expect(await workflows.loadWorkflowSnapshot(run)).toBeNull();
-
-    const resumed = { ...snapshot, appliedTriggerEventIds: ['resume-1'] };
-    await workflows.persistWorkflowSnapshot({ ...run, snapshot: resumed });
-    const stale = { ...snapshot, status: 'failed' as const };
-    expect(await workflows.persistWorkflowSnapshot({ ...run, snapshot: stale, expectedLastTriggerEventId: null })).toBe(
-      false,
-    );
-    await workflows.deleteWorkflowRunById({ ...run, expectedStatus: 'success' });
-    expect(await workflows.loadWorkflowRunStatus(run)).toBe('running');
-
-    expect(
-      await workflows.persistWorkflowSnapshot({ ...run, snapshot: stale, expectedLastTriggerEventId: 'resume-1' }),
-    ).toBe(true);
-    await workflows.deleteWorkflowRunById({ ...run, expectedStatus: 'failed' });
-    expect(await workflows.loadWorkflowSnapshot(run)).toBeNull();
-  });
-});
-
-describe('thread ownership', () => {
-  it('refuses to save a thread of another resource, and moves it with its messages', async () => {
-    const memory = (await store.getStore('memory'))!;
-    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
-    await memory.saveMessages({
-      messages: [
-        {
-          id: randomUUID(),
-          threadId: thread.id,
-          resourceId: thread.resourceId,
-          role: 'user',
-          createdAt: new Date(),
-          content: { format: 2, parts: [{ type: 'text', text: 'hi' }] },
-        },
-      ],
-    });
-
-    await expect(memory.saveThread({ thread: { ...thread, resourceId: 'someone-else' } })).rejects.toMatchObject({
-      id: expect.stringContaining('RESOURCE_ID_MISMATCH'),
-    });
-    expect((await memory.getThreadById({ threadId: thread.id }))?.resourceId).toBe(thread.resourceId);
-
-    await memory.updateThreadResourceId({ threadId: thread.id, resourceId: 'new-owner' });
-    const { messages } = await memory.listMessages({ threadId: thread.id });
-    expect(messages.map(message => message.resourceId)).toEqual(['new-owner']);
-    expect((await memory.getThreadById({ threadId: thread.id }))?.resourceId).toBe('new-owner');
   });
 });
 

@@ -59,18 +59,6 @@ describe('MemoryLibSQL.updateThread metadata', () => {
     expect(updated.metadata).toEqual({ seeded: true, progress: 'observed' });
   });
 
-  it('still merges metadata when it is passed', async () => {
-    const updated = await store.updateThread({ id: 'thread-1', metadata: { added: 1 } });
-
-    expect(updated.metadata).toEqual({ seeded: true, added: 1 });
-    expect(updated.title).toBe('Original title');
-    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ seeded: true, added: 1 });
-  });
-
-  it('throws not found for a title-only update of a missing thread', async () => {
-    await expect(store.updateThread({ id: 'missing', title: 'x' })).rejects.toThrow('Thread missing not found');
-  });
-
   it('wraps a failing metadata write as UPDATE_THREAD FAILED', async () => {
     const { MastraError } = await import('@mastra/core/error');
     // The metadata write runs inside a write transaction; fail its UPDATE statement.

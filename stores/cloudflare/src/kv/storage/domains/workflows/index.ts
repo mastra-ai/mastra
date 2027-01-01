@@ -83,7 +83,7 @@ export class WorkflowsStorageCloudflare extends WorkflowsStorage {
       const { workflowName, runId, resourceId, snapshot, createdAt, updatedAt } = params;
       const now = new Date();
 
-      // Check if existing record exists to preserve createdAt
+      // Check if existing record exists to preserve createdAt, and resourceId when none is given
       const existingKey = this.#db.getKey(TABLE_WORKFLOW_SNAPSHOT, { workflow_name: workflowName, run_id: runId });
       const existing = await this.#db.getKV(TABLE_WORKFLOW_SNAPSHOT, existingKey);
 
@@ -93,7 +93,7 @@ export class WorkflowsStorageCloudflare extends WorkflowsStorage {
         value: {
           workflow_name: workflowName,
           run_id: runId,
-          resourceId,
+          resourceId: resourceId ?? existing?.resourceId,
           snapshot: JSON.stringify(snapshot),
           createdAt: existing?.createdAt ?? createdAt ?? now,
           updatedAt: updatedAt ?? now,

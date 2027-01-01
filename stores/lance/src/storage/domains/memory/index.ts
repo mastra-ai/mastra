@@ -150,7 +150,7 @@ export class StoreMemoryLance extends MemoryStorage {
   }
 
   /**
-   * Saves a thread to the database. This function doesn't overwrite existing threads.
+   * Saves a thread to the database, replacing the stored thread with that id.
    * @param thread - The thread to save
    * @returns The saved thread
    */
@@ -158,7 +158,7 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       const record = { ...thread, metadata: JSON.stringify(thread.metadata) };
       const table = await this.client.openTable(TABLE_THREADS);
-      await table.add([record], { mode: 'append' });
+      await table.mergeInsert('id').whenMatchedUpdateAll().whenNotMatchedInsertAll().execute([record]);
 
       return thread;
     } catch (error: any) {

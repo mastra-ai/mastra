@@ -21,6 +21,7 @@ import {
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type { SqliteClient as Client, SqliteInValue as InValue } from '../../db/client';
+import { ensureIndexes } from '../../db/setup';
 import { buildSelectColumns } from '../../db/utils';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -217,28 +218,25 @@ export class SchedulesLibSQL extends SchedulesStorage {
       if (!migrated) throw error;
     }
 
-    await this.#client.batch(
-      [
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_schedules_status_next_fire ON "${TABLE_SCHEDULES}" ("status", "next_fire_at")`,
-          args: [],
-        },
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_schedule_triggers_schedule_fire ON "${TABLE_SCHEDULE_TRIGGERS}" ("schedule_id", "actual_fire_at")`,
-          args: [],
-        },
-        // One public id per tenant; NULLs are distinct, so rows without a tenant never collide here.
-        {
-          sql: `CREATE UNIQUE INDEX IF NOT EXISTS mastra_schedules_tenant_key ON "${TABLE_SCHEDULES}" ("tenant_id", "tenant_key")`,
-          args: [],
-        },
-        {
-          sql: `CREATE UNIQUE INDEX IF NOT EXISTS mastra_schedule_triggers_tenant_key ON "${TABLE_SCHEDULE_TRIGGERS}" ("tenant_id", "tenant_key")`,
-          args: [],
-        },
-      ],
-      'write',
-    );
+    await ensureIndexes(this.#client, [
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_schedules_status_next_fire ON "${TABLE_SCHEDULES}" ("status", "next_fire_at")`,
+        args: [],
+      },
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_schedule_triggers_schedule_fire ON "${TABLE_SCHEDULE_TRIGGERS}" ("schedule_id", "actual_fire_at")`,
+        args: [],
+      },
+      // One public id per tenant; NULLs are distinct, so rows without a tenant never collide here.
+      {
+        sql: `CREATE UNIQUE INDEX IF NOT EXISTS mastra_schedules_tenant_key ON "${TABLE_SCHEDULES}" ("tenant_id", "tenant_key")`,
+        args: [],
+      },
+      {
+        sql: `CREATE UNIQUE INDEX IF NOT EXISTS mastra_schedule_triggers_tenant_key ON "${TABLE_SCHEDULE_TRIGGERS}" ("tenant_id", "tenant_key")`,
+        args: [],
+      },
+    ]);
   }
 
   /**

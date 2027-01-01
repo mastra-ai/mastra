@@ -544,6 +544,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       runId: string;
       /** The run's abort signal: once it fires, a failed attempt is final and no retry starts. */
       abortSignal?: AbortSignal;
+      /** The foreach item being run. All items share `stepId`, so durable engines need it to tell them apart. */
+      foreachIndex?: number;
     },
   ): Promise<
     | {

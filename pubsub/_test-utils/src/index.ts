@@ -15,15 +15,19 @@ export { StreamsProxy, dropFirstWrite, hold } from './proxy';
  * The delivery behavior `RedisStreamsPubSub` and `ValkeyStreamsPubSub` share,
  * against a real server. Fix a bug in one of them with a case here, and the
  * other fails until the fix is ported.
+ *
+ * The comments name the column of the pubsub compatibility table a group stands for.
  */
 export function createStreamsTestSuite(fixture: StreamsFixture) {
   describe(fixture.name, () => {
+    // Column "Evented runs on several processes"
     definePublishTests(fixture);
     defineDeliveryTests(fixture);
     defineRedeliveryTests(fixture);
     defineLocalTests(fixture);
     defineRetentionTests(fixture);
     defineSubscribeTests(fixture);
+    // Column "Leases"
     defineLeaseTests(fixture);
   });
 }

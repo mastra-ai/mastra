@@ -67,7 +67,14 @@ import type {
 import sql from 'mssql';
 import { EXACT_COLLATION, MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import { assertRunFence, DB_NOW_MS, inTransaction, retryWriteRace, withRunFence } from '../../db/run-fencing';
+import {
+  assertRunFence,
+  DB_NOW_MS,
+  inTransaction,
+  isDuplicateKeyError,
+  retryWriteRace,
+  withRunFence,
+} from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName, buildDateRangeFilter, prepareWhereClause } from '../utils';
 import { MssqlObservationalMemory } from './observational-memory';
@@ -847,6 +854,7 @@ export class MemoryMSSQL extends MemoryStorage {
     update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
     fence?: RunFence;
   }): Promise<StorageThreadType | null> {
+    const callbackError: { error?: unknown } = {};
     try {
       const table = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
       return await inTransaction(this.pool, async tx => {
@@ -863,7 +871,13 @@ export class MemoryMSSQL extends MemoryStorage {
           ...row,
           metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
         };
-        const metadata = update(thread);
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
         if (!metadata) return thread;
 
         const merged = { ...thread.metadata, ...metadata };
@@ -872,12 +886,12 @@ export class MemoryMSSQL extends MemoryStorage {
           .request()
           .input('id', id)
           .input('metadata', JSON.stringify(merged))
-          .input('updatedAt', updatedAt)
+          .input('updatedAt', sql.DateTime2, updatedAt)
           .query(`UPDATE ${table} SET metadata = @metadata, [updatedAt] = @updatedAt WHERE id = @id`);
         return { ...thread, metadata: merged, updatedAt };
       });
     } catch (error) {
-      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
@@ -962,7 +976,8 @@ export class MemoryMSSQL extends MemoryStorage {
         const now = new Date();
         const updateThreadReq = tx.request();
         updateThreadReq.input('resourceId', resourceId);
-        updateThreadReq.input('updatedAt', now);
+        // Without a type the driver sends a DATETIME, which rounds the milliseconds.
+        updateThreadReq.input('updatedAt', sql.DateTime2, now);
         updateThreadReq.input('threadId', threadId);
         await updateThreadReq.query(
           `UPDATE ${threadsTable} SET [resourceId] = @resourceId, [updatedAt] = @updatedAt WHERE id = @threadId`,
@@ -2266,9 +2281,15 @@ export class MemoryMSSQL extends MemoryStorage {
           createdAt: new Date(),
           updatedAt: new Date(),
         };
-        await this.#fenced(fence, 'updateResource', q =>
-          this.db.insert({ tableName: TABLE_RESOURCES, record: newResource, transaction: q }),
-        );
+        try {
+          await this.#fenced(fence, 'updateResource', q =>
+            this.db.insert({ tableName: TABLE_RESOURCES, record: newResource, transaction: q }),
+          );
+        } catch (error) {
+          // Another process created the resource after the read above.
+          if (isDuplicateKeyError(error)) return this.updateResource({ resourceId, workingMemory, metadata, fence });
+          throw error;
+        }
         return newResource;
       }
 

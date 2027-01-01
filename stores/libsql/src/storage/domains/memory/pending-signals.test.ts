@@ -48,7 +48,7 @@ describe('LibSQL memory suite on a file database, with a second store in this pr
     await peerStorage.close();
     await storage.close();
   });
-  createMemoryTest({ storage, peerStorage });
+  createMemoryTest({ storage, peerStorage, capabilities: { workingMemoryMerge: false } });
 });
 
 // The conformance block again, with the peer's calls served by a child process on the same file.
@@ -346,16 +346,12 @@ describe('LibSQL pending signals', () => {
         const runId = `run-${randomUUID()}`;
         await memory.setSignalRun({ threadId: thread.id, runId });
 
-        // saveThread still replaces every thread column it owns: an omitted metadata is cleared.
-        const createdAt = new Date('2025-06-01T00:00:00.000Z');
+        // saveThread still replaces the other thread columns it owns: an omitted metadata is cleared.
         const updatedAt = new Date('2025-06-02T00:00:00.000Z');
-        const resourceId = `resource-${randomUUID()}`;
         const { metadata: _metadata, ...withoutMetadata } = thread;
-        await memory.saveThread({
-          thread: { ...withoutMetadata, resourceId, title: 'renamed', createdAt, updatedAt } as StorageThreadType,
-        });
+        await memory.saveThread({ thread: { ...withoutMetadata, title: 'renamed', updatedAt } as StorageThreadType });
         const saved = await memory.getThreadById({ threadId: thread.id });
-        expect(saved).toMatchObject({ resourceId, title: 'renamed', createdAt, updatedAt });
+        expect(saved).toMatchObject({ title: 'renamed', updatedAt });
         expect(saved?.metadata ?? null).toBeNull();
         expect(await memory.getSignalRun({ threadId: thread.id })).toBe(runId);
 

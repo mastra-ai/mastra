@@ -7,6 +7,7 @@ import { asBindParameters, executeOptions, jsonBind, rows } from '../../../share
 import type { ObjectRow } from '../../../shared/connection';
 import { assertJsonPath } from '../../../vector/identifiers';
 import type { OracleTxClient } from '../../db';
+import { claimTransaction } from '../../db/run-fencing';
 import { toDate } from '../../domain-utils';
 import { MESSAGE_RESOURCE_ID, THREAD_CREATED_AT, THREAD_RESOURCE_ID, THREAD_UPDATED_AT } from './schema';
 import {
@@ -64,11 +65,38 @@ export async function saveThread(
   { thread, fence }: { thread: StorageThreadType; fence?: RunFence },
 ): Promise<StorageThreadType> {
   try {
-    await ctx.db.tx(async client => {
+    // A missing row can't be locked: if another save inserts it first, this insert fails and is retried.
+    return await claimTransaction(ctx.db, async client => {
       await assertMemoryFence(ctx, client, fence, 'saveThread');
-      await mergeThreadRow(ctx, client, thread);
+      const stored = await lockThread(ctx, client, thread.id);
+      if (!stored) {
+        await insertThreadRow(ctx, client, thread);
+        return thread;
+      }
+      if (stored.resourceId !== thread.resourceId) {
+        throw storageError(
+          'SAVE_THREAD',
+          'RESOURCE_ID_MISMATCH',
+          { threadId: thread.id, resourceId: thread.resourceId },
+          new Error(
+            `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          ),
+          ErrorCategory.USER,
+        );
+      }
+      await client.none(
+        `UPDATE ${table(ctx, TABLE_THREADS)}
+         SET title = :title, metadata = :metadata, ${THREAD_UPDATED_AT} = :updatedAt
+         WHERE id = :id`,
+        {
+          id: thread.id,
+          title: optionalStringBind(thread.title),
+          metadata: jsonBind(thread.metadata ?? {}),
+          updatedAt: thread.updatedAt ?? new Date(),
+        },
+      );
+      return { ...thread, createdAt: stored.createdAt };
     });
-    return thread;
   } catch (error) {
     if (error instanceof MastraError) throw error;
     throw storageError('SAVE_THREAD', 'FAILED', { threadId: thread.id }, error);
@@ -76,70 +104,7 @@ export async function saveThread(
 }
 
 /**
- * Upserts one thread row against the given client. Only `saveThread` may
- * upsert; `cloneThread` (memory/index.ts) uses the insert-only
- * `insertThreadRow` below so a concurrent clone can never overwrite an
- * existing destination thread.
- */
-export async function mergeThreadRow(
-  ctx: Pick<MemoryContext, 'schemaName'>,
-  client: Pick<OracleTxClient, 'none'>,
-  thread: StorageThreadType,
-): Promise<void> {
-  // Upsert threads because titles and metadata are often produced after the
-  // first message, while the thread id must remain stable for memory lookups.
-  await client.none(
-    `
-        MERGE INTO ${table(ctx, TABLE_THREADS)} target
-        USING (
-          SELECT
-            :id AS id,
-            :resourceId AS resource_id,
-            :title AS title,
-            :metadata AS metadata,
-            :createdAt AS created_at,
-            :updatedAt AS updated_at
-          FROM dual
-        ) source
-        ON (target.id = source.id)
-        WHEN MATCHED THEN UPDATE SET
-          target.${THREAD_RESOURCE_ID} = source.resource_id,
-          target.title = source.title,
-          target.metadata = source.metadata,
-          target.${THREAD_UPDATED_AT} = source.updated_at
-        WHEN NOT MATCHED THEN INSERT (
-          id,
-          ${THREAD_RESOURCE_ID},
-          title,
-          metadata,
-          ${THREAD_CREATED_AT},
-          ${THREAD_UPDATED_AT}
-        ) VALUES (
-          source.id,
-          source.resource_id,
-          source.title,
-          source.metadata,
-          source.created_at,
-          source.updated_at
-        )`,
-    {
-      id: thread.id,
-      resourceId: thread.resourceId,
-      title: optionalStringBind(thread.title),
-      metadata: jsonBind(thread.metadata ?? {}),
-      createdAt: thread.createdAt ?? new Date(),
-      updatedAt: thread.updatedAt ?? new Date(),
-    },
-  );
-}
-
-/**
- * Insert-only variant of `mergeThreadRow` for `cloneThread` (memory/index.ts).
- * The clone destination must be brand new, so an existing row has to fail the
- * INSERT (ORA-00001) — which the caller translates to DESTINATION_EXISTS —
- * instead of being silently updated by a MERGE. Runs against the caller's
- * transaction client, alongside the cloned-messages insert, so a failure
- * partway through rolls back the whole clone.
+ * Inserts a new thread. Fails with ORA-00001 when the id is stored, so that a clone can't replace it.
  */
 export async function insertThreadRow(
   ctx: Pick<MemoryContext, 'schemaName'>,

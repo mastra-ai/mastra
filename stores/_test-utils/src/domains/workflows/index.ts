@@ -4,15 +4,21 @@ import type { WorkflowRunState } from '@mastra/core/workflows';
 import { beforeAll, describe, it, expect, beforeEach } from 'vitest';
 import { checkWorkflowSnapshot, createSampleSuspendedSnapshotWithThread, createSampleWorkflowSnapshot } from './data';
 import { createWorkflowEngineTests } from './engine';
+import { createWorkflowRunGuardTests } from './run-guards';
 import { createRunJournalTests } from './run-journal';
 import { createUpdatedAtTests } from './updated-at';
 
 export interface WorkflowsTestOptions {
   storage: MastraStorage;
+  peerStorage?: MastraStorage;
   workflowResultsNoopWhenRunMissing?: boolean;
 }
 
-export function createWorkflowsTests({ storage, workflowResultsNoopWhenRunMissing }: WorkflowsTestOptions) {
+export function createWorkflowsTests({
+  storage,
+  peerStorage,
+  workflowResultsNoopWhenRunMissing,
+}: WorkflowsTestOptions) {
   let workflowsStorage: WorkflowsStorage;
   let supportsConcurrentUpdates: boolean;
 
@@ -22,10 +28,12 @@ export function createWorkflowsTests({ storage, workflowResultsNoopWhenRunMissin
       throw new Error('Workflows storage not found');
     }
     workflowsStorage = store;
+    await peerStorage?.init();
     supportsConcurrentUpdates = workflowsStorage.supportsConcurrentUpdates();
   });
 
   createRunJournalTests({ getStore: () => workflowsStorage });
+  createWorkflowRunGuardTests({ storage, peerStorage });
   createUpdatedAtTests({ getStore: () => workflowsStorage });
   createWorkflowEngineTests({ storage, getStore: () => workflowsStorage });
 
