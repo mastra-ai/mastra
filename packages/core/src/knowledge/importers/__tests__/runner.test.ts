@@ -199,6 +199,33 @@ describe('runKnowledgeImport', () => {
     expect(host.flushes.flatMap(f => f.ops)).toEqual([{ op: 'declare', item: { sourceId: 'plain', title: 'Plain' } }]);
   });
 
+  it('rejects a deferred rewrite before buffering when the host only supports bodies', async () => {
+    const host = new RecordingHost();
+    host.capabilities = { contract: 2, sequences: false, bodies: true };
+    Object.assign(host, { listBodies: vi.fn() });
+    const caught: unknown[] = [];
+    await runKnowledgeImport({
+      importers: [
+        importer(async ({ items }) => {
+          await items
+            .declare({
+              sourceId: 'late',
+              title: 'Late',
+              deferBody: true,
+              schema: 'ticket',
+              properties: {},
+              rewriteFrom: [{ revision: 'r1', type: null }],
+            })
+            .catch(e => caught.push(e));
+        }),
+      ],
+      host,
+      bindingId: 'b1',
+    });
+    expect(caught).toMatchObject([{ code: 'unsupported' }]);
+    expect(host.flushes.flatMap(f => f.ops)).toEqual([]);
+  });
+
   describe('sequence items', () => {
     const message = { externalId: 'm1', occurredAt: '2026-11-29T10:00:00.000Z', body: 'hi' };
 

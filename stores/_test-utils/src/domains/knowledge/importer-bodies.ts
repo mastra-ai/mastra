@@ -389,6 +389,37 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
   });
 
   describe('a page that is already there', () => {
+    it('keeps a pending body when every write after anchor recovery is refused', async () => {
+      const { knowledge, run, page } = setup([{ id: 'b1', target: 'docs:acme#ticket' }]);
+      await run(declare({ sourceId: 'ticket' }));
+      const ticket = (await page('ticket/ticket'))!;
+      const anchor = (await page('ticket'))!;
+      const storage = await knowledge.getStorage();
+      await storage.createPage({
+        parentId: ticket.id,
+        key: 'occupied',
+        name: 'Mine',
+        body: '',
+        provenance: { author: 'user:ada' },
+      });
+
+      // As after a rebind, the binding's own unfinished item now occupies the target.
+      await knowledge.upsertPage({ scope: 'docs:acme', path: 'old', name: 'Old' });
+      await knowledge.movePage({ scope: 'docs:acme', path: 'ticket', parent: 'old' });
+      await knowledge.movePage({ scope: 'docs:acme', path: 'old/ticket/ticket' });
+      await storage.transaction(tx =>
+        tx.importers!.setBindingAnchor({ bindingId: 'b1', expected: anchor.id, pageId: null }),
+      );
+      const receipt = await run(declare({ sourceId: 'occupied' }));
+      expect(receipt.refused).toEqual([{ sourceId: 'occupied', reason: 'occupied' }]);
+      expect(await storage.importers!.getNode('b1', 'ticket')).toMatchObject({ pageId: ticket.id });
+
+      const seen: string[] = [];
+      await run(fillAll(seen));
+      expect(seen).toEqual(['ticket']);
+      expect(await page('ticket')).toMatchObject({ id: ticket.id, body: 'Text of ticket.' });
+    });
+
     it("is refused when someone else's page holds the path", async () => {
       const { knowledge, run, page } = setup();
       await run(declare({ sourceId: 'a' }));
