@@ -154,6 +154,7 @@ import type { AgentSkillsInput, AgentSkillsResolver, SkillInput } from '../skill
 import type { WorkflowsStorage } from '../storage';
 import { getSnapshotMemoryInfo } from '../storage';
 import type { GoalObjectiveRecord } from '../storage/domains/thread-state/base';
+import { currentRunGeneration } from '../storage/run-fencing';
 import type { ChunkType, MastraAgentNetworkStream, MastraOnFinishCallback } from '../stream';
 import { ChunkFrom } from '../stream';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
@@ -15905,10 +15906,11 @@ export class Agent<
     { runId, requestContext, memory, ...thread }: PlainRunThread,
     start: { messages: MessageListInput; abortSignal?: AbortSignal; needsThread: boolean },
   ): Promise<StoredPlainRun | undefined> {
-    const { messages, abortSignal, needsThread } = start;
+    const { messages, abortSignal } = start;
     const hold = await this.#findStoredHold({ requestContext, memory, ...thread });
     if (!hold) return undefined;
 
+    const needsThread = start.needsThread && !(await this.#isInsideOwnRunOn(hold));
     const fence = await this.#plainEngine().claimRun(runId, this.logger);
     return this.#createStoredRun(hold, fence, {
       abortSignal,
@@ -15916,6 +15918,18 @@ export class Agent<
       wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
       needsThread,
     });
+  }
+
+  /** Whether a run of this agent that has the thread made this call. The thread runtime doesn't know a resumed run yet. */
+  async #isInsideOwnRunOn(hold: ThreadHold): Promise<boolean> {
+    const isCaller = (runId: string) => {
+      const fence = ExecutionFence.getLocalActive(runId);
+      return fence?.agentId === this.id && currentRunGeneration(runId) === fence.generation;
+    };
+    if (![...ExecutionFence.localRunIds()].some(isCaller)) return false;
+
+    const holder = await hold.storedRun();
+    return holder !== undefined && isCaller(holder);
   }
 
   /**

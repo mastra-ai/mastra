@@ -920,6 +920,46 @@ describe('a message that a plain reply read before it stopped at an approval', (
   );
 });
 
+it.each(
+  (['approveToolCall', 'resumeGenerate'] as const).flatMap(method =>
+    (['its own server', 'another server'] as const).flatMap(server =>
+      (['awaits', 'does not await'] as const).map(wait => [method, server, wait] as const),
+    ),
+  ),
+)(
+  'a tool approved with %s() on %s can call its own agent on the same thread, and %s it',
+  async (method, server, wait) => {
+    const chat = new Conversation();
+    let nested: Promise<string> | undefined;
+    const callsItsAgent = (agent: () => Agent<any, any, any>) =>
+      createTool({
+        id: 'pay',
+        description: 'pay',
+        inputSchema: z.object({}),
+        requireApproval: true,
+        execute: async () => {
+          nested = agent().stream('nested', { memory }).then(readAll);
+          if (wait === 'awaits') await nested;
+          return {};
+        },
+      });
+    const a: Agent<any, any, any> = chat.server('A', { tools: { pay: callsItsAgent(() => a) } });
+    const b: Agent<any, any, any> = chat.server('B', { tools: { pay: callsItsAgent(() => b) } });
+    const parked = await askToPay(a);
+    const agent = server === 'its own server' ? a : b;
+
+    const answer =
+      method === 'approveToolCall'
+        ? await readAll(await agent.approveToolCall(parked))
+        : (await agent.resumeGenerate({ approved: true }, parked)).text;
+
+    expect(answer).toBe('reply to pay');
+    expect(await nested).toBe('reply to nested');
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+  },
+  20_000,
+);
+
 // Each agent can have a bus of its own, and then only storage knows who started whom.
 it('a tool that calls another agent on the thread of its own reply is refused at once, also over another bus', async () => {
   const chat = new Conversation();
