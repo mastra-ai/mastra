@@ -13,6 +13,8 @@ interface RemoteRunWaitTarget {
   refused?: { holderIsLive: boolean };
   /** Ends the wait when the caller gives up. */
   abortSignal?: AbortSignal;
+  /** Nobody waits for the outcome, so the process may exit meanwhile. */
+  inBackground?: boolean;
 }
 
 /**
@@ -123,6 +125,7 @@ export class RemoteRunWait {
   #scheduleRecheck(): void {
     if (this.#settled) return;
     this.#timer = setTimeout(() => void this.#recheck(), AGENT_LEASE_TTL_MS);
+    if (this.target.inBackground) this.#timer.unref?.();
   }
 
   async #recheck(): Promise<void> {

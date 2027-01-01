@@ -162,6 +162,19 @@ export class StoredThreadHold implements ThreadHold {
     return new RemoteRunWait(this.options, { runId, store: this.options.store, untilSuspended }).finish();
   }
 
+  async leavesSilently(runId: string): Promise<boolean> {
+    const { store, agent } = this.options;
+    const abortSignal = agent.getMastraInstance?.()?.__shutdownSignal;
+    let liveRunId: string | undefined = runId;
+    while ((liveRunId = await this.liveRun().catch(() => liveRunId))) {
+      const target = { runId: liveRunId, store, refused: { holderIsLive: true }, abortSignal, inBackground: true };
+      const wait = new RemoteRunWait(this.options, target);
+      await wait.finish();
+      if (abortSignal?.aborted || wait.endStatus) return false;
+    }
+    return !(await this.parkedRun());
+  }
+
   async reserve(runId: string, fromRunId?: string) {
     if (fromRunId) this.options.runtime.leaveStoredThread(this.options.thread, fromRunId);
     return { acquired: true, owner: runId };

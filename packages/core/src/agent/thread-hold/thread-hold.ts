@@ -42,6 +42,8 @@ export interface ThreadHold {
   sendToHolder(message: ThreadMessage): Promise<HolderAnswer | undefined> | undefined;
   /** Waits until a run of another server ends or gives up the thread. */
   waitForRun(runId: string, untilSuspended?: boolean): Promise<'ended' | 'suspended'>;
+  /** Waits in the background until the thread is free. Resolves `false` when a live server starts what waits on it. */
+  leavesSilently?(runId: string): Promise<boolean>;
 
   /**
    * Reserves the thread for a run about to start here. Without a lease, the run only takes it when it enters.
