@@ -21,9 +21,12 @@ import type {
   SqliteResultSet as ResultSet,
   SqliteTransaction as Transaction,
 } from '../../db/client';
+import { setupIsCurrent } from '../../db/setup';
 import { withClientWriteLock } from '../../db/write-lock';
 import { KNOWLEDGE_IMPORTER_DDL, LibSQLKnowledgeImporters } from './importers';
 import {
+  insertPageState,
+  missingPageRows,
   KNOWLEDGE_PAGE_DDL,
   KNOWLEDGE_PAGE_TABLES,
   LibSQLKnowledgePages,
@@ -168,6 +171,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     if (coreFeatures.has('knowledge-importers')) {
       const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
+        inTransaction: !!this.#inTransaction,
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
         // A view's schema changes commit only with the enclosing transaction, so a view reads the
@@ -290,41 +294,45 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   }
 
   override async init(): Promise<void> {
-    await this.#transaction(async tx => {
-      // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
-      const before = await this.#pagesSnapshot(tx);
-      for (const table of legacyKnowledgeTablesToDrop(before)) {
-        await tx.execute(`DROP TABLE IF EXISTS "${table}"`);
-      }
-      const inspection = await this.#inspectPages(tx);
-      if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
-      for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
-      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-        await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
-      }
-      if (this.#sequences) {
-        for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
-        await upgradeKnowledgeSequenceItemColumns(tx);
-        await upgradeKnowledgeSequenceItemCount(tx);
-      }
-      await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
-      if (this.#sequences) {
-        const itemLinks = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks;
-        await upgradeKnowledgeLinkItemTargets(tx, itemLinks);
-        // The items linking one page itself, in the order a page read lists them.
-        await tx.execute(
-          `CREATE INDEX IF NOT EXISTS "idx_${itemLinks}_to_page" ON "${itemLinks}" (toPageId, sequenceId, itemId) WHERE toItemId IS NULL`,
-        );
-      }
-      await upgradeKnowledgePinKinds(tx);
-      await tx.execute({
-        sql: `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`,
-        args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
-      });
-      await upgradeKnowledgeActivityFeed(tx);
-      await upgradeKnowledgePageTimes(tx);
-      await upgradeKnowledgeNoteRecord(tx);
+    const setup = (tx: Executor) => this.#setup(tx);
+    if (!this.#inTransaction && (await setupIsCurrent(this.#client, setup, missingPageRows))) return;
+    await this.#transaction(setup);
+  }
+
+  async #setup(tx: Executor): Promise<void> {
+    // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
+    const before = await this.#pagesSnapshot(tx);
+    for (const table of legacyKnowledgeTablesToDrop(before)) {
+      await tx.execute(`DROP TABLE IF EXISTS "${table}"`);
+    }
+    const inspection = await this.#inspectPages(tx);
+    if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
+    for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
+    if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+    }
+    if (this.#sequences) {
+      for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
+      await upgradeKnowledgeSequenceItemColumns(tx);
+      await upgradeKnowledgeSequenceItemCount(tx);
+    }
+    await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
+    if (this.#sequences) {
+      const itemLinks = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks;
+      await upgradeKnowledgeLinkItemTargets(tx, itemLinks);
+      // The items linking one page itself, in the order a page read lists them.
+      await tx.execute(
+        `CREATE INDEX IF NOT EXISTS "idx_${itemLinks}_to_page" ON "${itemLinks}" (toPageId, sequenceId, itemId) WHERE toItemId IS NULL`,
+      );
+    }
+    await upgradeKnowledgePinKinds(tx);
+    await tx.execute({
+      sql: insertPageState,
+      args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
     });
+    await upgradeKnowledgeActivityFeed(tx);
+    await upgradeKnowledgePageTimes(tx);
+    await upgradeKnowledgeNoteRecord(tx);
   }
 
   override async dangerouslyReset(): Promise<void> {
@@ -346,7 +354,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         'write',
       );
     });
-    await this.init();
+    await this.#transaction(tx => this.#setup(tx));
   }
 
   override materializeScope(

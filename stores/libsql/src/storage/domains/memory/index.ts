@@ -107,6 +107,7 @@ import {
   withRunFence,
 } from '../../db/run-fencing';
 import type { RunFenceCheck, SqliteWriter } from '../../db/run-fencing';
+import { ensureIndexes } from '../../db/setup';
 import { buildSelectColumns, safeStringify } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
@@ -324,19 +325,16 @@ export class MemoryLibSQL extends MemoryStorage {
       ifNotExists: Object.keys(SIGNAL_THREAD_COLUMNS),
     });
 
-    await this.#client.batch(
-      [
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_messages_thread_created_at ON ${TABLE_MESSAGES} (thread_id, "createdAt")`,
-          args: [],
-        },
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_messages_thread_resource_created_at ON ${TABLE_MESSAGES} (thread_id, "resourceId", "createdAt")`,
-          args: [],
-        },
-      ],
-      'write',
-    );
+    await ensureIndexes(this.#client, [
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_messages_thread_created_at ON ${TABLE_MESSAGES} (thread_id, "createdAt")`,
+        args: [],
+      },
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_messages_thread_resource_created_at ON ${TABLE_MESSAGES} (thread_id, "resourceId", "createdAt")`,
+        args: [],
+      },
+    ]);
 
     if (omSchema) {
       // Create index on lookupKey for efficient OM queries
