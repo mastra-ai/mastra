@@ -17,6 +17,7 @@ import type { PaginationInfo } from '@mastra/core/storage';
 // Copied from packages/core/src/storage/domains/memory/queue-thread.ts, which @mastra/core 1.86 lacks.
 const PENDING_QUEUE_THREAD_PREFIX = 'mastra-queue:pending:';
 const TAKEN_QUEUE_THREAD_PREFIX = 'mastra-queue:taken:';
+const QUEUED_QUEUE_THREAD_PREFIX = 'mastra-queue:queued:';
 
 /**
  * Whether a stored row sits in `threadId`'s own signal queue. Saving a queued signal moves its row
@@ -25,7 +26,8 @@ const TAKEN_QUEUE_THREAD_PREFIX = 'mastra-queue:taken:';
 export function isOwnQueuedSignalRow(stored: Pick<MastraDBMessage, 'threadId'>, threadId: string): boolean {
   return (
     stored.threadId === PENDING_QUEUE_THREAD_PREFIX + threadId ||
-    stored.threadId === TAKEN_QUEUE_THREAD_PREFIX + threadId
+    stored.threadId === TAKEN_QUEUE_THREAD_PREFIX + threadId ||
+    stored.threadId === QUEUED_QUEUE_THREAD_PREFIX + threadId
   );
 }
 

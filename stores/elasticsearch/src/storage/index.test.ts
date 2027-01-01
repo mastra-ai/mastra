@@ -26,7 +26,17 @@ createTestSuite(
     id: 'elasticsearch-test-store',
     url,
   }),
-  { workflowResultsNoopWhenRunMissing: false },
+  {
+    workflowResultsNoopWhenRunMissing: false,
+    // Core's default moves a thread through `saveThread`, then its messages.
+    threadOwnerCheck: false,
+    atomicThreadMove: false,
+    // Reads a document, changes it and writes it back, without a version check.
+    atomicThreadUpdates: false,
+    atomicResourceUpdates: false,
+    // Replaces a stored message without reading it.
+    savedMessagesKeepCreatedAt: false,
+  },
 );
 
 // Configuration validation tests

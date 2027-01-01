@@ -108,7 +108,7 @@ import {
 } from '../../db/run-fencing';
 import type { RunFenceCheck, SqliteWriter } from '../../db/run-fencing';
 import { ensureIndexes } from '../../db/setup';
-import { buildSelectColumns } from '../../db/utils';
+import { buildSelectColumns, safeStringify } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -1303,17 +1303,12 @@ export class MemoryLibSQL extends MemoryStorage {
   }
 
   async saveResource({ resource }: { resource: StorageResourceType }): Promise<StorageResourceType> {
-    return this.#insertResource(resource, undefined);
-  }
-
-  async #insertResource(resource: StorageResourceType, check: RunFenceCheck | undefined): Promise<StorageResourceType> {
     await this.#db.insert({
       tableName: TABLE_RESOURCES,
       record: {
         ...resource,
         // metadata is handled by prepareStatement which stringifies jsonb columns
       },
-      check,
     });
 
     return resource;
@@ -1331,56 +1326,53 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     const check = this.#runFenceCheck(fence, 'updateResource');
-    const existingResource = await this.getResourceById({ resourceId });
+    let existing = await this.getResourceById({ resourceId });
+    // Single statements: a transaction here would fail the reads made meanwhile on a caller's `:memory:` client.
+    const now = new Date();
 
-    if (!existingResource) {
-      // Create new resource if it doesn't exist
-      const newResource: StorageResourceType = {
-        id: resourceId,
-        workingMemory,
-        metadata: metadata || {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      return this.#insertResource(newResource, check);
+    if (!existing) {
+      const created = { id: resourceId, workingMemory, metadata: metadata || {}, createdAt: now, updatedAt: now };
+      const { rows } = await this.#fencedWrite('updateResource', check, writer =>
+        writer.execute({
+          sql: `INSERT INTO "${TABLE_RESOURCES}" (id, "workingMemory", metadata, "createdAt", "updatedAt")
+                VALUES (?, ?, jsonb(?), ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id`,
+          args: [
+            resourceId,
+            workingMemory ?? null,
+            safeStringify(created.metadata),
+            now.toISOString(),
+            now.toISOString(),
+          ],
+        }),
+      );
+      if (rows.length > 0) return created;
+      // Another process created the resource after the read above.
+      existing = (await this.getResourceById({ resourceId }))!;
     }
 
-    const updatedResource = {
-      ...existingResource,
-      workingMemory: workingMemory !== undefined ? workingMemory : existingResource.workingMemory,
-      metadata: {
-        ...existingResource.metadata,
-        ...metadata,
-      },
-      updatedAt: new Date(),
+    const updated = {
+      ...existing,
+      workingMemory: workingMemory !== undefined ? workingMemory : existing.workingMemory,
+      metadata: { ...existing.metadata, ...metadata },
+      updatedAt: now,
     };
-
-    const updates: string[] = [];
-    const values: InValue[] = [];
-
+    const updates = ['"updatedAt" = ?'];
+    const args: InValue[] = [now.toISOString()];
     if (workingMemory !== undefined) {
-      updates.push('workingMemory = ?');
-      values.push(workingMemory);
+      updates.push('"workingMemory" = ?');
+      args.push(workingMemory);
     }
-
     if (metadata) {
       updates.push('metadata = jsonb(?)');
-      values.push(JSON.stringify(updatedResource.metadata));
+      args.push(safeStringify(updated.metadata));
     }
-
-    updates.push('updatedAt = ?');
-    values.push(updatedResource.updatedAt.toISOString());
-
-    values.push(resourceId);
-
     await this.#fencedWrite('updateResource', check, writer =>
       writer.execute({
-        sql: `UPDATE ${TABLE_RESOURCES} SET ${updates.join(', ')} WHERE id = ?`,
-        args: values,
+        sql: `UPDATE "${TABLE_RESOURCES}" SET ${updates.join(', ')} WHERE id = ?`,
+        args: [...args, resourceId],
       }),
     );
-
-    return updatedResource;
+    return updated;
   }
 
   async getThreadById({
@@ -1445,31 +1437,14 @@ export class MemoryLibSQL extends MemoryStorage {
       return await this.#write('updateThreadResourceId', async () => {
         const tx = await this.#client.transaction('write');
         try {
-          const result = await tx.execute({
-            sql: `SELECT * FROM "${TABLE_THREADS}" WHERE id = ?`,
-            args: [threadId],
-          });
-          const row = result.rows?.[0] as
-            | (Omit<StorageThreadType, 'createdAt' | 'updatedAt'> & { createdAt: string; updatedAt: string })
-            | undefined;
-
-          if (!row) {
+          const thread = await this.#readThreadInTransaction(tx, threadId);
+          if (!thread) {
             throw new Error(`Thread "${threadId}" not found`);
           }
 
-          const currentResourceId = row.resourceId as string;
-          const normalized: StorageThreadType = {
-            id: row.id as string,
-            resourceId: currentResourceId,
-            title: row.title as string,
-            metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata as any),
-            createdAt: new Date(row.createdAt),
-            updatedAt: new Date(row.updatedAt),
-          };
-
-          if (currentResourceId === resourceId) {
+          if (thread.resourceId === resourceId) {
             await tx.commit();
-            return normalized;
+            return thread;
           }
 
           const now = new Date();
@@ -1483,7 +1458,7 @@ export class MemoryLibSQL extends MemoryStorage {
           });
 
           await tx.commit();
-          return { ...normalized, resourceId, updatedAt: now };
+          return { ...thread, resourceId, updatedAt: now };
         } catch (error) {
           await tx.rollback();
           throw error;
@@ -1654,19 +1629,30 @@ export class MemoryLibSQL extends MemoryStorage {
     assertNotQueueThreadId(thread.id, 'saveThread');
     try {
       // The thread's signal run is not part of the thread, so saving the thread keeps it.
-      await this.#db.insertPreserving({
+      const stored = await this.#db.insertPreserving({
         tableName: TABLE_THREADS,
         record: {
           ...thread,
           // metadata is handled by prepareStatement which stringifies jsonb columns
         },
-        preserve: Object.keys(SIGNAL_THREAD_COLUMNS),
+        preserve: ['createdAt', ...Object.keys(SIGNAL_THREAD_COLUMNS)],
+        match: 'resourceId',
         check: this.#runFenceCheck(fence, 'saveThread'),
       });
 
-      return thread;
+      if (!stored) {
+        throw new MastraError({
+          id: createStorageErrorId('LIBSQL', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+
+      return { ...thread, createdAt: new Date(stored.createdAt as string) };
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       const mastraError = new MastraError(
         {
           id: createStorageErrorId('LIBSQL', 'SAVE_THREAD', 'FAILED'),

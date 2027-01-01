@@ -587,7 +587,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
       ) source
       ON (target.workflow_name = source.workflow_name AND target.run_id = source.run_id)
       WHEN MATCHED THEN UPDATE SET
-        target.${WORKFLOW_RESOURCE_ID} = source.resource_id,
+        target.${WORKFLOW_RESOURCE_ID} = COALESCE(source.resource_id, target.${WORKFLOW_RESOURCE_ID}),
         target.snapshot = source.snapshot,
         target.${WORKFLOW_UPDATED_AT} = source.updated_at
       WHEN NOT MATCHED THEN INSERT (

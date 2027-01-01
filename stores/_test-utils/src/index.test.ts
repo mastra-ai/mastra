@@ -16,7 +16,8 @@ import { createObservabilityVNextTests } from './domains/observability-vnext';
 import { createTestSuite } from './factory';
 
 // Test InMemoryStore (MockStore)
-createTestSuite(new MockStore(), { scopedTraceDeletion: true });
+// It moves a thread through `saveThread`, core's default, so `saveThread` can't refuse another owner.
+createTestSuite(new MockStore(), { scopedTraceDeletion: true, threadOwnerCheck: false });
 
 describe('Pending agent signals on InMemoryStore', () => {
   it('are supported and not shared across processes', async () => {

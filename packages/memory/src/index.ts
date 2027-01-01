@@ -2112,8 +2112,9 @@ export class Memory extends MastraMemory {
           typeof thread.metadata?.workingMemory === 'string' && thread.resourceId
             ? await memoryStore.getResourceById({ resourceId: thread.resourceId })
             : null;
+        // Outside the try: after a refused save, the cleanup would delete another process's thread.
+        const savedThread = await memoryStore.saveThread({ thread: persistedThread });
         try {
-          const savedThread = await memoryStore.saveThread({ thread: persistedThread });
           if (typeof thread.metadata?.workingMemory === 'string' && thread.resourceId) {
             await this.handleWorkingMemoryFromMetadata({
               workingMemory: thread.metadata.workingMemory,
@@ -3425,7 +3426,14 @@ ${workingMemory}`;
     return this.withValidatedMessageMutation(
       memoryStore,
       messages,
-      async (validatedMessages, existingById) => {
+      async (acceptedMessages, existingById) => {
+        // A message saved again keeps its first date. Most stores ignore a new one but return it, and
+        // the message's vector would get it.
+        const validatedMessages = acceptedMessages.map(message => {
+          const stored = existingById.get(message.id);
+          if (!stored || isOwnQueuedSignalRow(stored, message.threadId!)) return message;
+          return { ...message, createdAt: new Date(stored.createdAt) };
+        });
         const startedWrite = Date.now();
         writeStartedAt = startedWrite;
         phasesMs.mutationChecks = startedWrite - mutationStartedAt;

@@ -370,15 +370,16 @@ export class MemoryStorageDO extends MemoryStorage {
   }
 
   async saveResource({ resource }: { resource: StorageResourceType }): Promise<StorageResourceType> {
-    return this.#insertResource(resource, undefined);
+    await this.#insertResource(resource, undefined);
+    return resource;
   }
 
-  /** `overwritten` are the columns written when the resource already exists. */
+  /** `overwritten` columns replace those of a stored resource. Returns whether a row was written. */
   async #insertResource(
     resource: StorageResourceType,
     check: RunFenceCheck | undefined,
     overwritten = ['workingMemory', 'metadata', 'createdAt', 'updatedAt'],
-  ): Promise<StorageResourceType> {
+  ): Promise<boolean> {
     const fullTableName = this.#db.getTableName(TABLE_RESOURCES);
 
     // Prepare the record for SQL insertion
@@ -409,8 +410,7 @@ export class MemoryStorageDO extends MemoryStorage {
     );
 
     try {
-      await executeFenced(this.#db, check, query.build());
-      return resource;
+      return await executeFenced(this.#db, check, query.build());
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -456,9 +456,9 @@ export class MemoryStorageDO extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     const check = this.#runFenceCheck(fence, 'updateResource');
-    const existingResource = await this.getResourceById({ resourceId });
+    let existingResource = await this.getResourceById({ resourceId });
 
-    // Only what the caller gave: another write can land after the read above, also one that creates the resource.
+    // Only what the caller gave: another write can land after the read above.
     const columns = ['updatedAt'];
     if (workingMemory !== undefined) columns.push('workingMemory');
     if (metadata !== undefined) columns.push('metadata');
@@ -472,7 +472,18 @@ export class MemoryStorageDO extends MemoryStorage {
         createdAt: new Date(),
         updatedAt: new Date(),
       };
-      return this.#insertResource(newResource, check, columns);
+      if (await this.#insertResource(newResource, check, [])) return newResource;
+      // Another process created the resource after the read above.
+      existingResource = await this.getResourceById({ resourceId });
+      if (!existingResource) {
+        throw new MastraError({
+          id: createStorageErrorId('CLOUDFLARE_DO', 'UPDATE_RESOURCE', 'UNREADABLE'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Resource ${resourceId} is stored but could not be read`,
+          details: { resourceId },
+        });
+      }
     }
 
     const updatedAt = new Date();

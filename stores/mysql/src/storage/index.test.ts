@@ -35,7 +35,11 @@ const store = new MySQLStore(TEST_CONFIG);
 // MySQL does not persist tool mocks / tool mock reports — it rejects them.
 // The peer has its own pool, standing in for a second process.
 const peerStore = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-peer' });
-createTestSuite(store, { toolMocks: false, skillsMetadataFilter: false }, { peerStorage: peerStore });
+createTestSuite(
+  store,
+  { toolMocks: false, skillsMetadataFilter: false, saveMessagesReturnsStoredDate: true },
+  { peerStorage: peerStore },
+);
 
 describe('MySQL dataset field fidelity', () => {
   const writer = store.stores.datasets;
