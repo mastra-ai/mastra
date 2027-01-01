@@ -151,6 +151,13 @@ describe('importer item paths', () => {
     expect((await page('notion/manual'))?.name).toBe('Original');
   });
 
+  it('keeps a URL source ID intact when the title is blank', async () => {
+    const { run, page } = setup();
+    const sourceId = 'http://localhost:3000/docs';
+    await run([{ op: 'upsert', item: item({ sourceId, title: '' }) }]);
+    expect((await page('notion/http~3A~2F~2Flocalhost~3A3000~2Fdocs'))?.name).toBe(sourceId);
+  });
+
   it('uses the raw path leaf or key before encoding, not the source id', async () => {
     const { run, page } = setup();
     await run([
