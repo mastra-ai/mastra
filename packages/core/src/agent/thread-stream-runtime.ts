@@ -6765,15 +6765,18 @@ export class AgentThreadStreamRuntime {
    */
   async readRunClaimInTime(
     run: Pick<EndedThreadRun, 'agent' | 'runId'>,
+    /** Called with the time a live claim ends unless it is renewed, on the clock of the store. */
+    onLive?: (leaseExpiresAt: Date) => void,
   ): Promise<'live' | 'released' | 'unknown' | 'unfenced'> {
     if (ExecutionFence.isSurvivingHere(run.runId)) return 'live';
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     const read = (async function readRunClaim() {
       const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
       if (!store || !(await store.supportsRunFencing())) return 'unfenced' as const;
-      return (await store.getRunOwnership({ runId: run.runId }))?.live === true
-        ? ('live' as const)
-        : ('released' as const);
+      const claim = await store.getRunOwnership({ runId: run.runId });
+      if (!claim?.live) return 'released' as const;
+      if (claim.leaseExpiresAt) onLive?.(claim.leaseExpiresAt);
+      return 'live' as const;
     })();
     return Promise.race([
       read,
