@@ -521,8 +521,12 @@ type PageOpsInput = KnowledgeImportSinkInput & {
 };
 
 class RefusedFlush extends Error {
-  constructor(readonly result: KnowledgeImportSinkResult) {
+  readonly result: KnowledgeImportSinkResult;
+
+  constructor(result: KnowledgeImportSinkResult) {
     super('Every page operation was refused.');
+    // The savepoint rolls back page writes. Discard the work queued for after it commits, too.
+    this.result = { ...result, applied: false, embeds: [], waits: { drop: [], declared: [] } };
   }
 }
 
@@ -897,7 +901,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
   if (typeof anchor === 'string') {
     for (const op of ops)
       result.refused.push({ sourceId: op.op === 'remove' ? op.sourceId : op.item.sourceId, reason: anchor });
-    if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+    if (anchorChanged) throw new RefusedFlush(result);
     return result;
   }
   const anchorPage = anchor?.page ?? null;
@@ -2017,7 +2021,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     // A removal never needs a new target. Keep the anchor only for an accepted write.
     const refused = new Set(result.refused.map(item => item.sourceId));
     if (!input.ops.some(op => op.op !== 'remove' && !refused.has(op.item.sourceId))) {
-      throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+      throw new RefusedFlush(result);
     }
   }
   if (input.settle) {
