@@ -13,6 +13,7 @@ import type {
 } from '@internal/factory-contract';
 import {
   BOARD_PHASES_SORTS,
+  CHAT_PLATFORMS,
   FACTORY_TOOL_GROUPS,
   boardPhasesResponseSchema,
   cardSchema,
@@ -1040,8 +1041,8 @@ export const sessionRowsResponseSchema = z.object({
   ),
   /** Boards some row belongs to, whatever the filters. */
   boards: z.array(z.string()),
-  /** Set when some row started on Discord, whatever the filters. */
-  discord: z.literal(true).optional(),
+  /** Chat platforms some row started on, whatever the filters. Absent from older servers. */
+  chatPlatforms: z.array(z.enum(CHAT_PLATFORMS)).optional(),
   /** People who own some row, whatever the filters. */
   owners: z.array(z.object({ userId: z.string(), name: z.string().optional(), avatarUrl: z.string().optional() })),
 });
@@ -1394,7 +1395,11 @@ export const skillCreateBodySchema = z
 
 const sessionPathSchema = z.object({ sessionId: z.string().min(1).max(512) });
 const sessionVisibilitySchema = z.enum(['private', 'org']);
-const sessionOwnershipLockSchema = z.enum(['card', 'slack-thread', 'discord-thread', 'side-session']);
+const sessionOwnershipLockSchema = z.enum([
+  'card',
+  ...CHAT_PLATFORMS.map(platform => `${platform}-thread` as const),
+  'side-session',
+]);
 
 /** A session row as the session routes send it. */
 const userSessionSchema = z.object({

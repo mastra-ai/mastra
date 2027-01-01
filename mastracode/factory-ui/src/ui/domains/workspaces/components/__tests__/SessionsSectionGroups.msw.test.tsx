@@ -209,6 +209,31 @@ describe('Sessions sidebar groups', () => {
     expect(sessionPropertiesTrigger()).toBeInTheDocument();
   });
 
+  it('offers only the chat platforms sessions started on, in the Source filter and the Group menu', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () =>
+        HttpResponse.json({ sessions: [...sessions, session('discord-new', 'Discord new', 'discord/1298', 'new')] }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findByRole('link', { name: 'Discord new' });
+
+    await openSessionProperty(user, 'Source');
+    expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual([
+      'All sources',
+      'Work',
+      'Release Preview',
+      'User',
+      'Discord',
+    ]);
+    await closeSessionProperties(user);
+
+    await openSessionProperty(user, 'Group');
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Discord' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Slack' })).not.toBeInTheDocument();
+  });
+
   it('says so when every group that has sessions is hidden', async () => {
     localStorage.setItem(
       'mastracode.sessionListView',

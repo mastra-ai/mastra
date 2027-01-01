@@ -1,5 +1,12 @@
-import { SESSION_ROW_GROUP_BYS, SESSION_ROW_STATUSES, sessionRowGroupKeys } from '@internal/factory-contract';
+import {
+  CHAT_PLATFORMS,
+  SESSION_ROW_GROUP_BYS,
+  SESSION_ROW_STATUSES,
+  sessionRowGroupKeys,
+} from '@internal/factory-contract';
+import type { ChatPlatform } from '@internal/factory-contract';
 import type { DropdownMenuRadioOption } from '@mastra/playground-ui/components/DropdownMenu';
+import { CHAT_PLATFORM_DISPLAY } from '@mastra/playground-ui/domains/chat/transcript/services/chat-platforms';
 
 import type { InstalledBoardInfo } from '../../../../api/types';
 import { orderedBoards } from '@mastra/playground-ui/domains/factory';
@@ -40,15 +47,13 @@ export interface SessionGroup extends SessionGroupHeading {
 export interface SessionGroupContext {
   catalog: readonly InstalledBoardInfo[] | undefined;
   boardIds: readonly string[];
-  /** Whether any session started on Discord. */
-  discord?: boolean;
+  /** Chat platforms some session started on. Absent from older servers. */
+  chatPlatforms?: readonly ChatPlatform[];
   owners: readonly SessionOwner[];
   viewerUserId: string | undefined;
 }
 
 const USER_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.user, label: 'User', icon: 'user' };
-const SLACK_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.slack, label: 'Slack', icon: 'slack' };
-const DISCORD_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.discord, label: 'Discord', icon: 'discord' };
 const ALL_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.all, label: 'All', icon: 'all' };
 
 const STATUS_GROUPS: readonly SessionGroupHeading[] = SESSION_ROW_STATUSES.map(status => ({
@@ -64,7 +69,8 @@ function boardHeading(boardId: string, label: string): SessionGroupHeading {
 function boardGroupHeadings(
   catalog: readonly InstalledBoardInfo[] | undefined,
   boardIds: readonly string[],
-  discord = false,
+  // An older server doesn't say, and Slack was always listed then.
+  chatPlatforms: readonly ChatPlatform[] = ['slack'],
 ): SessionGroupHeading[] {
   const catalogBoards = orderedBoards(catalog ?? []);
   const catalogIds = new Set(catalogBoards.map(board => board.id));
@@ -78,8 +84,12 @@ function boardGroupHeadings(
     ...catalogBoards.map(board => boardHeading(board.id, board.title)),
     ...uncatalogedBoards.map(({ id }) => boardHeading(id, id.charAt(0).toUpperCase() + id.slice(1))),
     USER_GROUP,
-    SLACK_GROUP,
-    ...(discord ? [DISCORD_GROUP] : []),
+    // A newer server can name a platform this version can't show.
+    ...CHAT_PLATFORMS.filter(platform => chatPlatforms.includes(platform)).map(platform => ({
+      key: sessionRowGroupKeys[platform],
+      label: CHAT_PLATFORM_DISPLAY[platform].name,
+      icon: platform,
+    })),
   ];
 }
 
@@ -89,7 +99,7 @@ export function sessionGroupHeadings(
 ): readonly SessionGroupHeading[] {
   switch (groupBy) {
     case 'board':
-      return boardGroupHeadings(context.catalog, context.boardIds, context.discord);
+      return boardGroupHeadings(context.catalog, context.boardIds, context.chatPlatforms);
     case 'status':
       return STATUS_GROUPS;
     case 'owner':

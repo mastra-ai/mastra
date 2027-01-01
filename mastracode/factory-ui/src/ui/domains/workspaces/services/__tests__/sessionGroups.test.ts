@@ -9,6 +9,7 @@ const [workBoard] = builtinBoardCatalog.boards;
 const context = (overrides: Partial<SessionGroupContext>): SessionGroupContext => ({
   catalog: builtinBoardCatalog.boards,
   boardIds: [],
+  chatPlatforms: [],
   owners: [],
   viewerUserId: 'viewer',
   ...overrides,
@@ -17,10 +18,10 @@ const context = (overrides: Partial<SessionGroupContext>): SessionGroupContext =
 const labels = (headings: readonly { label: string }[]) => headings.map(heading => heading.label);
 
 describe('board headings', () => {
-  it('orders Work, custom boards, then User and Slack, whatever the catalog order', () => {
+  it('orders Work, custom boards, then User, whatever the catalog order', () => {
     const headings = sessionGroupHeadings('board', context({ catalog: [releaseBoard, workBoard] }));
 
-    expect(labels(headings)).toEqual(['Work', 'Release Preview', 'User', 'Slack']);
+    expect(labels(headings)).toEqual(['Work', 'Release Preview', 'User']);
   });
 
   it('names a board some session sits on but the catalog lacks after its id, before User', () => {
@@ -29,22 +30,25 @@ describe('board headings', () => {
       context({ catalog: [workBoard, releaseBoard], boardIds: ['release', 'ops'] }),
     );
 
-    expect(labels(headings)).toEqual(['Work', 'Release Preview', 'Ops', 'User', 'Slack']);
+    expect(labels(headings)).toEqual(['Work', 'Release Preview', 'Ops', 'User']);
   });
 
-  it('lists Discord after Slack once a session started there', () => {
-    const headings = sessionGroupHeadings('board', context({ discord: true }));
+  it.each<{ server: string; chatPlatforms: SessionGroupContext['chatPlatforms']; listed: string[] }>([
+    { server: 'no chat sessions', chatPlatforms: [], listed: [] },
+    { server: 'only Slack sessions', chatPlatforms: ['slack'], listed: ['Slack'] },
+    { server: 'only Discord sessions', chatPlatforms: ['discord'], listed: ['Discord'] },
+    { server: 'both', chatPlatforms: ['slack', 'discord'], listed: ['Slack', 'Discord'] },
+    { server: "an older server, which doesn't say", chatPlatforms: undefined, listed: ['Slack'] },
+  ])('lists chat platforms after User, given $server', ({ chatPlatforms, listed }) => {
+    const headings = sessionGroupHeadings('board', context({ chatPlatforms }));
 
-    expect(headings.slice(-2)).toMatchObject([
-      { key: 'slack', label: 'Slack' },
-      { key: 'discord', label: 'Discord' },
-    ]);
+    expect(labels(headings)).toEqual(['Work', 'User', ...listed]);
   });
 
   it('keys each heading as the server keys its group', () => {
-    const headings = sessionGroupHeadings('board', context({ boardIds: ['ops'] }));
+    const headings = sessionGroupHeadings('board', context({ boardIds: ['ops'], chatPlatforms: ['slack', 'discord'] }));
 
-    expect(headings.map(heading => heading.key)).toEqual(['board:work', 'board:ops', 'user', 'slack']);
+    expect(headings.map(heading => heading.key)).toEqual(['board:work', 'board:ops', 'user', 'slack', 'discord']);
   });
 
   it('puts stored groups first in stored order, appends unseen groups in default order, and skips stale keys', () => {
@@ -52,7 +56,7 @@ describe('board headings', () => {
 
     const ordered = orderGroupHeadings(defaults, ['user', 'board:gone', 'board:review']);
 
-    expect(labels(ordered)).toEqual(['User', 'Work', 'Release Preview', 'Slack']);
+    expect(labels(ordered)).toEqual(['User', 'Work', 'Release Preview']);
   });
 });
 

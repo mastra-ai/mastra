@@ -1,6 +1,8 @@
 // Browser-safe: part of @internal/factory-contract, which Factory's server and UIs share.
 import { z } from 'zod';
 
+import { CHAT_PLATFORMS } from '../work-item-branch.js';
+
 export const SESSION_ROW_WINDOW = 5;
 export const SESSION_ROW_WINDOW_MAX = 500;
 export const SESSION_ROW_PINS_MAX = 100;
@@ -23,8 +25,8 @@ export function sessionRowOwnerKey(userId: string): string {
 export const sessionRowGroupKeys = {
   board: (boardId: string) => `${SESSION_ROW_BOARD_PREFIX}${boardId}`,
   user: 'user',
-  slack: 'slack',
-  discord: 'discord',
+  // Each chat platform's key is its name.
+  ...z.enum(CHAT_PLATFORMS).enum,
   status: (status: (typeof SESSION_ROW_STATUSES)[number]) => `status:${status}`,
   owner: sessionRowOwnerKey,
   all: 'all',
@@ -40,7 +42,7 @@ export const sessionRowOwnerSchema = z.union([
 
 /** Where a row's sessions start: `board:<board id>` for a card's, `user` for one a person started, `slack` or `discord` for one started there. The keys `groupBy=board` groups under. */
 export const sessionRowSourceSchema = z.union([
-  z.enum([sessionRowGroupKeys.user, sessionRowGroupKeys.slack, sessionRowGroupKeys.discord]),
+  z.enum([sessionRowGroupKeys.user, ...CHAT_PLATFORMS]),
   z
     .string()
     .regex(new RegExp(`^${SESSION_ROW_BOARD_PREFIX}.+$`))
