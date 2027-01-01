@@ -204,21 +204,20 @@ describe('runKnowledgeImport', () => {
     host.capabilities = { contract: 2, sequences: false, bodies: true };
     Object.assign(host, { listBodies: vi.fn() });
     const caught: unknown[] = [];
+    const Calendar = importer(async ({ items }) => {
+      await items
+        .declare({
+          sourceId: 'late',
+          title: 'Late',
+          deferBody: true,
+          schema: 'ticket',
+          properties: {},
+          rewriteFrom: [{ revision: 'r1', type: null }],
+        })
+        .catch(e => caught.push(e));
+    });
     await runKnowledgeImport({
-      importers: [
-        importer(async ({ items }) => {
-          await items
-            .declare({
-              sourceId: 'late',
-              title: 'Late',
-              deferBody: true,
-              schema: 'ticket',
-              properties: {},
-              rewriteFrom: [{ revision: 'r1', type: null }],
-            })
-            .catch(e => caught.push(e));
-        }),
-      ],
+      importers: [new Calendar({ id: binding.id, target: binding.target })],
       host,
       bindingId: 'b1',
     });

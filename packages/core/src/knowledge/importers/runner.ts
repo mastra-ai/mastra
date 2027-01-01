@@ -387,7 +387,7 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   const push = async (handed: KnowledgeImporterOp) => {
     if (stop) throw stop;
     if (
-      (handed.op === 'declare' || handed.op === 'upsert') &&
+      (handed.op === 'declare' || handed.op === 'declareBody' || handed.op === 'upsert') &&
       handed.item.rewriteFrom &&
       !started.capabilities?.pageRewrites
     )
