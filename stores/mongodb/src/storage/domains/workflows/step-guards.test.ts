@@ -20,8 +20,9 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
     const eventedDb = `${dbName}_${name}`;
     const stores: MongoDBStore[] = [];
     afterAll(async () => {
-      await client.db(eventedDb).dropDatabase();
+      // Closed first: the drop waits up to 60 seconds for a transaction that a run left open.
       await Promise.all(stores.map(store => store.close()));
+      await client.db(eventedDb).dropDatabase();
     });
     return {
       connect: async () => {
