@@ -291,6 +291,10 @@ export class SchedulesMySQL extends SchedulesStorage {
       setClauses.push(`${quoteIdentifier('next_fire_at', 'column name')} = ?`);
       params.push(update.nextFireAt as number);
     }
+    if ('target' in update && update.target !== undefined) {
+      setClauses.push(`${quoteIdentifier('target', 'column name')} = ?`);
+      params.push(JSON.stringify(update.target));
+    }
     if ('metadata' in update) {
       setClauses.push(`${quoteIdentifier('metadata', 'column name')} = ?`);
       params.push(update.metadata ? JSON.stringify(update.metadata) : null);

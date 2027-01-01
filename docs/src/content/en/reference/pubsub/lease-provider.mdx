@@ -11,9 +11,11 @@ packages:
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) also claim each run through a lease when the workflows store doesn't support run fencing, so crash recovery can tell whether another process still drives the run.
 
+Thread leases are legacy, because [durable agents on shared storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage) coordinate threads without them. Other uses of `LeaseProvider`, such as the run claim above, aren't legacy.
+
 Leasing is separate from pub/sub. A `LeaseProvider` implementation needs actual lock coordination, whether through an atomic Redis operation such as `SET` or Lua or through an in-memory map for a single process. For backends that omit leasing, the signals runtime preserves single-process behavior with a no-op provider.
 
-The built-in [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) implements `LeaseProvider`, which is what enables signals to coordinate across instances in distributed and serverless deployments.
+To coordinate signals across instances in distributed and serverless deployments, choose a distributed [backend with leases](/docs/server/pubsub#choosing-a-backend).
 
 ## Usage example
 
@@ -158,6 +160,5 @@ When the configured pub/sub backend doesn't implement `LeaseProvider`, the runti
 ## Related
 
 - [PubSub](/reference/pubsub/base): The event delivery contract, separate from leasing
-- [RedisStreamsPubSub](/reference/pubsub/redis-streams): The built-in backend that implements `LeaseProvider`
 - [Signals](/docs/signals/overview): The runtime that uses leasing to coordinate thread execution across processes
 - [Channels](/docs/channels): Uses leasing to coordinate agent runs in serverless and multi-instance deployments

@@ -1483,7 +1483,7 @@ The pattern uses:
     import { useChat } from '@ai-sdk/react'
     import { DefaultChatTransport } from 'ai'
     import { useState } from 'react'
-    import type { AgentDataPart, AgentStepDataPart } from '@mastra/ai-sdk'
+    import type { AgentDataPartWithAncestry, AgentStepDataPart } from '@mastra/ai-sdk'
 
     export function NestedAgentChat() {
       const [input, setInput] = useState('')
@@ -1515,7 +1515,7 @@ The pattern uses:
                   return <p key={index}>{part.text}</p>
                 }
                 if (part.type === 'data-tool-agent') {
-                  const { id, data, depth, parentAgentId } = part as AgentDataPart
+                  const { id, data, depth, parentAgentId } = part as AgentDataPartWithAncestry
                   return (
                     <div key={index} className="nested-agent">
                       <strong>Nested Agent: {id}</strong>
@@ -1554,7 +1554,8 @@ Key points:
 
 - Piping `fullStream` to `context.writer` creates `data-tool-agent` parts
 - Read `data-tool-agent-step` when you need the full payload for the nested step that finished
-- `AgentDataPart` and `AgentStepDataPart` include the same `ancestry`, `depth`, and optional `parentAgentId` fields
+- `AgentDataPartWithAncestry` and `AgentStepDataPartWithAncestry` type the `ancestry`, `depth`, and optional `parentAgentId` fields
+- Entries in `toolCalls` and `toolResults` are flat: read `toolCall.toolName`, not `toolCall.payload.toolName`
 - The `AgentDataPart` has `id` (on the part) and `data.text` (the current nested-agent text snapshot)
 - A tool that throws inside the nested agent is reported in `data.toolErrors`, each entry `{ toolCallId, toolName, args?, errorText, providerExecuted? }`. `errorText` is a JSON-safe string, which means the failure survives serialization to the client instead of arriving as `{}`
 - `toolErrors` resets at each nested step boundary, like `toolCalls` and `toolResults`. For a finished step, read it from `data-tool-agent-step` (`data.step.toolErrors`) or from `data.steps[]` on the final snapshot

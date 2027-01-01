@@ -1293,7 +1293,7 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
     // The Slack account-linking deep link and the Sign-in-with-Slack OIDC
     // start/callback do their own auth (friendly login-redirect for signed-out
     // visitors; the OIDC callback authenticates via its signed `state`) — see
-    // connect-route.ts.
+    // account-linking.ts.
     if (c.req.method === 'GET' && (path === '/connect/slack' || path.startsWith('/connect/slack/'))) {
       return next();
     }

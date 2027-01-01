@@ -21,6 +21,7 @@ import {
   isRunBound,
   sessionMemoryResourceId,
   listFactorySessionThreads,
+  listOwnFactorySessionThreads,
   sessionThreadsToMove,
   userSessionResourceFor,
 } from '../session/session-threads.js';
@@ -544,17 +545,11 @@ function projectSessionRoutes(
   ];
 }
 
-/**
- * The session's newest conversation. A session id is chosen by its creator, so threads found only
- * because their resource matches it may be someone else's: only the session's own thread, or one
- * stamped with its id, counts.
- */
+/** The newest conversation of the session's own. */
 async function newestOwnThread(
   ...[controller, session, workItems]: Parameters<typeof listFactorySessionThreads>
 ): Promise<Awaited<ReturnType<typeof listFactorySessionThreads>>[number] | undefined> {
-  const threads = (await listFactorySessionThreads(controller, session, workItems)).filter(
-    candidate => candidate.id === session.sessionId || candidate.metadata?.factorySessionId === session.sessionId,
-  );
+  const threads = await listOwnFactorySessionThreads(controller, session, workItems);
   return threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
 }
 

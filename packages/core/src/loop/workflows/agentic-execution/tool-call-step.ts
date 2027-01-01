@@ -10,6 +10,7 @@ import { BackgroundTaskWaitAbortedError } from '../../../background-tasks/wait-a
 import type { MastraDBMessage } from '../../../memory';
 import { BACKGROUND_WORK_CONTEXT, notifyBackgroundWorkTerminal } from '../../../processors/background-work-signals';
 import { safeEnqueue } from '../../../stream/base';
+import { formatInvalidToolArgsMessage } from '../../../stream/tool-call-args';
 import { ChunkFrom } from '../../../stream/types';
 import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../../stream/types';
 import {
@@ -1234,9 +1235,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
         if (args === null || args === undefined) {
           return {
             error: serializeToolError(
-              new Error(
-                `Tool "${inputData.toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
-              ),
+              new Error(formatInvalidToolArgsMessage(inputData.toolName, inputData.argsParseError)),
             ),
             ...inputData,
           };

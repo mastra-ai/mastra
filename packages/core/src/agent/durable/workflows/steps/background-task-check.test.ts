@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorkflow } from '../../../../workflows/create';
+import { MessageList } from '../../../message-list';
 import { globalRunRegistry } from '../../run-registry';
 import { createDurableBackgroundTaskCheckStep } from './background-task-check';
 
@@ -126,6 +127,7 @@ describe('createDurableBackgroundTaskCheckStep', () => {
       inputData: input,
       retryCount: 0,
       getInitData: getInitData(),
+      getState: async () => ({ messageListState: new MessageList().serialize() }),
     });
 
     expect(result).toBe(input);
@@ -143,6 +145,7 @@ describe('createDurableBackgroundTaskCheckStep', () => {
       inputData: baseInput(),
       retryCount: 0,
       getInitData: getInitData(),
+      getState: async () => ({ messageListState: new MessageList().serialize() }),
     });
 
     expect(waitForNextTask).not.toHaveBeenCalled();
@@ -157,6 +160,7 @@ describe('createDurableBackgroundTaskCheckStep', () => {
       inputData: baseInput(),
       retryCount: 0,
       getInitData: getInitData(),
+      getState: async () => ({ messageListState: new MessageList().serialize() }),
     });
 
     // When waitTimeoutMs is explicitly configured, the caller drives
@@ -173,6 +177,7 @@ describe('createDurableBackgroundTaskCheckStep', () => {
       inputData: baseInput(),
       retryCount: 0,
       getInitData: getInitData(),
+      getState: async () => ({ messageListState: new MessageList().serialize() }),
     });
 
     // No explicit waitTimeoutMs — durable agent must wait with a default
@@ -191,6 +196,7 @@ describe('createDurableBackgroundTaskCheckStep', () => {
       inputData: baseInput(),
       retryCount: 1,
       getInitData: getInitData(),
+      getState: async () => ({ messageListState: new MessageList().serialize() }),
     });
 
     expect(waitForNextTask).toHaveBeenCalledTimes(1);

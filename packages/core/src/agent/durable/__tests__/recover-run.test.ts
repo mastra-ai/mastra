@@ -390,6 +390,10 @@ describe('DurableAgent.recover(runId)', () => {
     const runId = 'run-recovered-map-signal';
     // The seeded run input carries no `signalsStored`, as a run that keeps its signals in memory.
     await seed(eventedStore, runId, 'running', 'agent-E');
+    // A run on a thread starts only once its thread is saved, so its thread exists when it is recovered.
+    await eventedStore.stores.memory!.saveThread({
+      thread: { id: 't', resourceId: 'r', title: 't', createdAt: new Date(), updatedAt: new Date() },
+    });
     stubWorkflow(evented as unknown as DurableAgent, 'success');
 
     const recovered = await evented.recover(runId);

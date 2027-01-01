@@ -1,4 +1,4 @@
-// How `batchInsertItems` is split, and what a failed chunk leaves behind.
+// How large writes and reads are split, and what a failed chunk leaves behind.
 import { DatasetItemIdentityConflictError } from '@mastra/core/storage';
 import type { DatasetItemPayload } from '@mastra/core/storage';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -198,5 +198,126 @@ describe.each(BACKINGS)('chunked batchInsertItems (%s)', name => {
     const again = await client().datasets.batchInsertItems({ datasetId: 'ds', items: input });
     expect(again.map(item => item.id)).toEqual(result.map(item => item.id));
     expect(await version()).toBe(3);
+  });
+});
+
+describe.each(BACKINGS)('paged reads (%s)', name => {
+  let backed: Backed;
+  beforeAll(async () => {
+    backed = await startBacked(name);
+  });
+  afterAll(() => backed.close());
+  beforeEach(() => backed.clear());
+
+  const all = { page: 0, perPage: false } as const;
+  const createDatasets = async (count: number) => {
+    for (let i = 0; i < count; i++) await backed.datasets.createDataset({ name: `ds ${i}` });
+  };
+
+  it('reads every row of a `perPage: false` list in bounded pages, as one unbounded call returns them', async () => {
+    const { datasets: store, experiments: experimentStore } = backed;
+    await createDatasets(6);
+    await store.createDataset({ id: 'ds', name: 'ds' });
+    // 7 versions of 2 items each
+    for (let i = 0; i < 7; i++) {
+      await store.batchInsertItems({ datasetId: 'ds', items: [{ input: `${i}a` }, { input: `${i}b` }] });
+    }
+    const experimentIds: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const experiment = await experimentStore.createExperiment({
+        datasetId: 'ds',
+        datasetVersion: 7,
+        targetType: 'agent',
+        targetId: 'a',
+        totalItems: 7,
+      });
+      experimentIds.push(experiment.id);
+    }
+    for (let i = 0; i < 7; i++) {
+      const at = new Date(Date.UTC(2025, 0, 1, 0, 0, i % 3));
+      await experimentStore.addExperimentResult({
+        experimentId: experimentIds[0]!,
+        itemId: `item-${i}`,
+        itemDatasetVersion: 7,
+        input: i,
+        output: i,
+        groundTruth: null,
+        error: null,
+        startedAt: at,
+        completedAt: at,
+        retryCount: 0,
+      });
+    }
+    backed.standin.reset();
+    backed.standin.maxRows = 4;
+    const { datasets, experiments } = backed.client({ pageSize: 3 });
+
+    expect(await datasets.listDatasets({ pagination: all })).toEqual(await store.listDatasets({ pagination: all }));
+    expect(await datasets.listItems({ datasetId: 'ds', pagination: all })).toEqual(
+      await store.listItems({ datasetId: 'ds', pagination: all }),
+    );
+    expect(await datasets.listDatasetVersions({ datasetId: 'ds', pagination: all })).toEqual(
+      await store.listDatasetVersions({ datasetId: 'ds', pagination: all }),
+    );
+    expect(await datasets.getItemsByVersion({ datasetId: 'ds', version: 5 })).toEqual(
+      (await store.listItems({ datasetId: 'ds', version: 5, pagination: all })).items,
+    );
+    expect(await experiments.listExperiments({ pagination: all })).toEqual(
+      await experimentStore.listExperiments({ pagination: all }),
+    );
+    expect(await experiments.listExperimentResults({ experimentId: experimentIds[0]!, pagination: all })).toEqual(
+      await experimentStore.listExperimentResults({ experimentId: experimentIds[0]!, pagination: all }),
+    );
+
+    // Every request read one page of at most 3 rows.
+    const pageSizes = backed.standin.requests.map(
+      r => (JSON.parse(r.body) as { args: [{ pagination?: { perPage?: unknown } }] }).args[0].pagination?.perPage,
+    );
+    expect(new Set(pageSizes)).toEqual(new Set([3, undefined]));
+    expect(backed.standin.requests.map(r => r.op)).not.toContain('datasets.getItemsByVersion');
+  });
+
+  it('reads a list that fits in one page with one request', async () => {
+    await createDatasets(2);
+    await backed.datasets.createDataset({ id: 'ds', name: 'ds' });
+    await backed.datasets.batchInsertItems({ datasetId: 'ds', items: [{ input: 'a' }, { input: 'b' }] });
+    backed.standin.reset();
+    const { datasets } = backed.client({ pageSize: 3 });
+
+    expect(await datasets.listDatasets({ pagination: all })).toEqual(
+      await backed.datasets.listDatasets({ pagination: all }),
+    );
+    expect(await datasets.listItems({ datasetId: 'ds', pagination: all })).toEqual(
+      await backed.datasets.listItems({ datasetId: 'ds', pagination: all }),
+    );
+    expect(backed.standin.requests.map(r => r.op)).toEqual(['datasets.listDatasets', 'datasets.listItems']);
+  });
+
+  it('reads each row once, in the order asked for, when rows are written between pages', async () => {
+    await createDatasets(6);
+    const before = (await backed.datasets.listDatasets({ pagination: all })).datasets;
+    const oldest = before.at(-1)!;
+    let pages = 0;
+    const { datasets } = backed.client({
+      pageSize: 2,
+      // Between two pages of the read (after the first request, which finds the list too long for one page):
+      // a new dataset, and an edit that moves the oldest one to the top of `updatedAt DESC`.
+      fetch: async (url, init) => {
+        if (String(url).endsWith('datasets.listDatasets') && ++pages === 3) {
+          await backed.datasets.createDataset({ name: 'new' });
+          await backed.datasets.updateDataset({ id: oldest.id, description: 'edited' });
+        }
+        return fetch(url, init);
+      },
+    });
+
+    const query = { pagination: all, orderBy: { field: 'updatedAt', direction: 'DESC' } } as const;
+    const { datasets: listed } = await datasets.listDatasets(query);
+    // Every row the store holds after both writes, once, newest edit first.
+    const stored = (await backed.datasets.listDatasets(query)).datasets;
+    expect(listed.map(dataset => dataset.id).sort()).toEqual(stored.map(dataset => dataset.id).sort());
+    expect(listed).toHaveLength(before.length + 1);
+    const edited = listed.map(dataset => dataset.updatedAt.getTime());
+    expect(edited).toEqual([...edited].sort((a, b) => b - a));
   });
 });

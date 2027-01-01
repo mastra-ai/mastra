@@ -302,6 +302,11 @@ export type ToolDisplayEvent =
   | {
       kind: 'approval';
       toolCallId: string;
+      /**
+       * The sub-agent's own tool call, when the approval came from one. `toolCallId` is then the
+       * delegation, which stays the same for every approval that sub-agent asks for.
+       */
+      delegatedToolCallId?: string;
       toolName: string;
       displayName: string;
       argsSummary: string;

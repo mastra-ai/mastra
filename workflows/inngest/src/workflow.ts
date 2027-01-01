@@ -632,8 +632,12 @@ export class InngestWorkflow<
 
         // Create the workflow root span durably - exports SPAN_STARTED immediately on first execution
         // On replay, returns memoized ExportedSpan data without re-creating the span
-        const workflowSpanData = await step.run(`workflow.${this.id}.span.start`, async () => {
-          if (!mastra?.observability?.getSelectedInstance({ requestContext })) return undefined;
+        // The result also marks the function run as giving each foreach item its own operation ids.
+        // This step runs before any foreach and is memoized, so a run that started before the marker
+        // existed never gets it and keeps the ids its finished items are stored under.
+        const runStart = await step.run(`workflow.${this.id}.span.start`, async () => {
+          const marker = { indexForeachOperations: true };
+          if (!mastra?.observability?.getSelectedInstance({ requestContext })) return marker;
 
           // A resume continues the suspended run's trace: same sampling decision, nested under its span.
           const suspendedTracingContext = resume
@@ -668,8 +672,10 @@ export class InngestWorkflow<
             mastra,
           });
 
-          return span?.snapshot?.() ?? span?.exportSpan();
+          return { ...(span?.snapshot?.() ?? span?.exportSpan()), ...marker };
         });
+        const { indexForeachOperations = false, ...spanData } = runStart ?? {};
+        const workflowSpanData = 'id' in spanData ? spanData : undefined;
 
         const engine = new InngestExecutionEngine(
           this.#mastra,
@@ -679,6 +685,7 @@ export class InngestWorkflow<
           parentStream,
           inngestRunId,
           workflowSpanData,
+          indexForeachOperations,
         );
 
         let result: WorkflowResult<TState, TInput, TOutput, TSteps>;
@@ -786,6 +793,7 @@ export class InngestWorkflow<
                   { agentVersionId: durableAgentInput.agentVersionId, logger: this.logger },
                   error,
                   getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.failedStepUsage,
                 );
               }
               try {

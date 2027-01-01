@@ -7,7 +7,7 @@ import { parseOptions } from '../config.js';
 import * as texts from '../texts.js';
 import { activityKey, recentKeys } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
-import { pluginRpc, RECONNECTED, serverMissing } from '../ui/rpc-client.js';
+import { serverMissing } from '../ui/rpc-client.js';
 import { createStatusSource, subscribeEvents } from '../ui/status-source.js';
 import {
   activityToast,
@@ -19,6 +19,7 @@ import {
   shouldToast,
 } from './actions.js';
 import type { MemoryCommand, ToastVariant } from './actions.js';
+import { pluginRpc, RECONNECTED } from './rpc.js';
 import type { Notice } from './views.js';
 
 // Views import OpenTUI, so they load only when first drawn inside the TUI.

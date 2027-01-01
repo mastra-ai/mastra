@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
-import { MainHeader } from '@/ds/components/MainHeader';
+import { PageHeader } from '@/ds/components/PageHeader';
 import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { IconLaw } from '@/ds/icons/central/IconLaw';
 import { useLinkComponent } from '@/lib/framework';
@@ -14,18 +14,16 @@ export function DatasetVersionsHeaderFrame({
 }) {
   const { Link } = useLinkComponent();
   return (
-    <MainHeader>
-      <MainHeader.Column>
-        <MainHeader.Title>
-          <IconLaw /> Compare Dataset Versions
-        </MainHeader.Title>
-        <MainHeader.Description>{description}</MainHeader.Description>
-      </MainHeader.Column>
-      <MainHeader.Column>
+    <PageHeader className="mt-6 mb-4">
+      <PageHeader.Title>
+        <IconLaw /> Compare Dataset Versions
+      </PageHeader.Title>
+      <PageHeader.Description>{description}</PageHeader.Description>
+      <PageHeader.Action>
         <Button render={<Link href={datasetHref} />} icon={<IconArrowLeft />}>
           Back to dataset
         </Button>
-      </MainHeader.Column>
-    </MainHeader>
+      </PageHeader.Action>
+    </PageHeader>
   );
 }

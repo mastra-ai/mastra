@@ -22,20 +22,38 @@ afterEach(() => {
 });
 import {
   buildFsRoutes,
+  buildWorkspaceRoutes,
   listArtifacts,
-  listSessionWorkspaceFiles,
-  listSessionWorkspaceTree,
   listSessionRenderedPath,
-  listSessionWorkspaceChanges,
-  listSessionWorkspacePatches,
+  listWorkspaceChanges,
+  listWorkspaceFiles,
+  listWorkspacePatches,
   listWorkspaceRenderedPath,
+  listWorkspaceTree,
+  openSessionWorkspace,
   parseWorkspaceChanges,
   parseWorkspaceChangeStats,
   parseWorkspaceTrackedChanges,
-  readSessionWorkspaceFile,
   readWorkspaceFile,
+  readWorkspaceTreeFile,
+  workspaceSource,
 } from './fs.js';
-import type { SessionFsDeps } from './fs.js';
+import type { SessionFsDeps, WorkspaceChangesScope } from './fs.js';
+
+// A session's workspace is opened, then read, in one step here.
+const listSessionWorkspaceTree = async (session: SourceControlSession, path?: string, deps?: SessionFsDeps) =>
+  listWorkspaceTree(await openSessionWorkspace(session, deps), path);
+const listSessionWorkspaceFiles = async (session: SourceControlSession, deps?: SessionFsDeps) =>
+  listWorkspaceFiles(await openSessionWorkspace(session, deps));
+const readSessionWorkspaceFile = async (session: SourceControlSession, path: string, deps?: SessionFsDeps) =>
+  readWorkspaceTreeFile(await openSessionWorkspace(session, deps), path);
+const listSessionWorkspaceChanges = async (session: SourceControlSession, deps?: SessionFsDeps) =>
+  listWorkspaceChanges(await openSessionWorkspace(session, deps));
+const listSessionWorkspacePatches = async (
+  session: SourceControlSession,
+  scope: WorkspaceChangesScope,
+  deps?: SessionFsDeps,
+) => listWorkspacePatches(await openSessionWorkspace(session, deps), scope);
 
 const execFileAsync = promisify(execFile);
 type CommandsFactory = NonNullable<PlatformFactorySandboxOptions['e2bCommandsFactory']>;
@@ -383,13 +401,17 @@ function unattachableSessionFs() {
   return { create, deps };
 }
 
-async function requestSessionRoute(path: string, sessionFs: SessionFsDeps) {
-  const route = buildFsRoutes({ sessionFs }).find(candidate => candidate.path === path);
+function callRoute(routes: ReturnType<typeof buildFsRoutes>, path: string) {
+  const route = routes.find(candidate => candidate.path === path);
   if (!route || !('handler' in route)) throw new Error(`Missing route: ${path}`);
 
   const app = new Hono<any>();
   app.get('/', context => route.handler(context as never, async () => {}));
   return (query: string) => app.request(`http://localhost/${query}`);
+}
+
+async function requestSessionRoute(path: string, sessionFs: SessionFsDeps) {
+  return callRoute(buildFsRoutes({ sessionFs }), path);
 }
 
 describe('local filesystem routes auth', () => {
@@ -756,10 +778,11 @@ describe('live session file tree', () => {
     await writeFile(join(parent, '.mastra-sandbox', 'setup'), 'done');
 
     const top = await listSessionWorkspaceTree(makeSession());
+    expect(top.rootPath).toBe(parent);
     expect(top.entries).toEqual([
-      { name: 'docs', path: 'docs', type: 'directory' },
+      { name: 'docs', path: 'docs', type: 'directory', repository: 'acme/docs' },
       { name: 'notes', path: 'notes', type: 'directory' },
-      { name: 'repo', path: 'repo', type: 'directory' },
+      { name: 'repo', path: 'repo', type: 'directory', repository: 'acme/repo' },
     ]);
     // Outside a checkout there is no .gitignore to apply.
     executeCommand.mockClear();
@@ -1069,6 +1092,62 @@ describe('live session file tree', () => {
       'src/nested/deep.ts',
     ]);
     expect(ensureUser).toHaveBeenCalledTimes(6);
+  });
+
+  it('serves a sandbox that another host opens, with no Factory session behind it', async () => {
+    const { parent, executeCommand } = await seedHostCheckouts();
+    await execFileAsync('git', ['-C', join(parent, 'repo'), 'add', '-A']);
+    const layout = {
+      root: join(parent, 'repo'),
+      repos: [{ slug: 'acme/repo', dir: join(parent, 'repo'), prefix: '' }],
+    };
+    const sandbox = { id: 'managed', provider: 'managed', executeCommand } as never;
+    const routes = buildWorkspaceRoutes({
+      open: async (_c, workspacePath) => {
+        if (workspacePath === 'someone-elses') throw new Error('Thread is not available to the current user');
+        if (workspacePath === 'asleep') return { workspacePath, reason: 'not-started' };
+        return workspacePath === 'thread-1'
+          ? workspaceSource({ workspacePath, sandbox, layout, baseBranches: new Map([['acme/repo', 'main']]) })
+          : null;
+      },
+    });
+    const request = async (route: string, query: string) => {
+      const response = await callRoute(routes, `/web/workspace/${route}`)(`?${query}`);
+      return { status: response.status, body: await response.json() };
+    };
+
+    expect(await request('tree', 'workspacePath=thread-1&path=src/nested')).toEqual({
+      status: 200,
+      body: {
+        workspacePath: 'thread-1',
+        path: 'src/nested',
+        rootPath: layout.root,
+        available: true,
+        entries: [{ name: 'deep.ts', path: 'src/nested/deep.ts', type: 'file' }],
+      },
+    });
+    expect((await request('file', 'workspacePath=thread-1&path=README.md')).body.content).toBe('# acme/repo');
+    expect((await request('files', 'workspacePath=thread-1')).body.paths).toContain('src/agent.ts');
+    expect((await request('changes', 'workspacePath=thread-1')).body.available).toBe(true);
+    expect((await request('changes/patches', 'workspacePath=thread-1')).body.scope).toBe('branch');
+
+    expect((await request('tree', 'workspacePath=asleep')).body).toMatchObject({
+      available: false,
+      reason: 'not-started',
+    });
+    expect((await request('tree', 'workspacePath=someone-elses')).status).toBe(403);
+    expect((await request('file', 'workspacePath=unknown&path=README.md')).status).toBe(403);
+  });
+
+  it('answers a checkout that git cannot read as a server error, whatever git says about it', async () => {
+    const { parent } = await seedHostCheckouts();
+    await rm(join(parent, 'repo'), { recursive: true });
+    const { deps } = makeSessionFs({ session: makeSession() });
+    const files = await requestSessionRoute('/web/workspace/files', deps);
+
+    const response = await files(`?workspacePath=${makeSession().sessionId}`);
+    expect((await response.json()).error).toContain('No such file or directory');
+    expect(response.status).toBe(500);
   });
 
   it("refuses another user's private session before touching its sandbox", async () => {

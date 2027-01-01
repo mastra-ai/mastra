@@ -1,10 +1,10 @@
-import type { Components } from 'react-markdown';
 import { splitFrontmatter } from './frontmatter';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import type { MarkdownComponents } from '@/ds/components/MarkdownRenderer';
 
 /** Renders a markdown file, showing any leading YAML frontmatter as a code block above the body. */
-export function WorkspaceMarkdownPreview({ content, image }: { content: string; image?: Components['img'] }) {
+export function WorkspaceMarkdownPreview({ content, image }: { content: string; image?: MarkdownComponents['img'] }) {
   const { frontmatter, body } = splitFrontmatter(content);
 
   return (
@@ -15,7 +15,9 @@ export function WorkspaceMarkdownPreview({ content, image }: { content: string; 
         </div>
       )}
       <div className="p-4">
-        <MarkdownRenderer components={image ? { img: image } : undefined}>{body}</MarkdownRenderer>
+        <MarkdownRenderer hardWrapped components={image ? { img: image } : undefined}>
+          {body}
+        </MarkdownRenderer>
       </div>
     </>
   );

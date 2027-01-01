@@ -37,6 +37,7 @@ import {
   relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
+  restoreDeletedKnowledgePage,
   updateKnowledgeNote,
   upsertKnowledgePage,
 } from './host-writes';
@@ -46,6 +47,7 @@ import type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -71,7 +73,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { pauseReason, reembedKnowledge } from './reembed';
+import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -436,6 +438,16 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Restore one ordinary deleted page under its original ID. Pins are not restored.
+   * Host only: the required check must confirm access and ownership against the locked location.
+   * Throws KnowledgePageRestoreError on refusal or KnowledgeUnsupportedCapabilityError on older stores.
+   * @experimental
+   */
+  restoreDeletedPage(input: KnowledgeRestoreDeletedPageInput): Promise<KnowledgePage> {
+    return restoreDeletedKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
    * Moves the page at `scope#path`, with its subtree, under the page at `parent` (a key path; left
    * out, the top of the scope), in `toScope` when given. The page keeps its id, notes, pins and
    * vectors; paths below it change, and links by path are re-resolved. Throws
@@ -556,6 +568,32 @@ export class Knowledge extends MastraBase {
    */
   async reindexLinks(): Promise<number> {
     return reindexKnowledgeLinks(await this.getStorage());
+  }
+
+  /**
+   * Refresh up to 1,000 live page IDs in an existing generation. Serialize work for the same page.
+   * A pause returns empty lists, even if some pages were saved. Retry the same IDs: completed
+   * pages return as unchanged without another embedding call.
+   * Return only current IDs from isCurrent and compare revisions again before acknowledging them.
+   * Retry unreported IDs with reconcileSearchSource for removals, refusals and failed writes.
+   * @experimental
+   */
+  async reconcileSearchPages(options: {
+    pageIds: string[];
+    isCurrent: (ids: string[]) => Promise<string[]>;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{ indexed: string[]; unchanged: string[]; paused?: true; rateLimited?: true }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    try {
+      return await this.#semantic
+        .forBackfill(false, options.pauseOnError)
+        .reconcilePages(options.pageIds, options.isCurrent);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return { indexed: [], unchanged: [], [reason]: true };
+    }
   }
 
   /**
@@ -979,6 +1017,8 @@ export type {
   KnowledgeTreePage,
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
+export { defineKnowledgeConfig } from './define-knowledge-config';
+export type { DefineKnowledgeConfigInput, KnowledgeDefinition, KnowledgeShape } from './define-knowledge-config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
 export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
@@ -996,7 +1036,7 @@ export type {
   KnowledgeItemTypeAccess,
   KnowledgeRole,
 } from './declarations';
-import { KnowledgeSemanticIndex } from './semantic';
+import { KnowledgeSemanticIndex, pauseReason } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
 export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
 export { KnowledgeExclusiveScopeError } from './access';
@@ -1014,6 +1054,7 @@ export type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -1062,3 +1103,4 @@ export interface KnowledgeImporters {
     },
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }
+export { KnowledgePageRestoreError } from '../storage/domains/knowledge/base';

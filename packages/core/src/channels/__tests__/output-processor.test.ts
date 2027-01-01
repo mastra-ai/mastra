@@ -999,6 +999,51 @@ describe('ChatChannelOutputProcessor', () => {
       expect(taskUpdates).toEqual([expect.objectContaining({ id: 't1', status: 'complete', title: 'weather NYC' })]);
     });
 
+    for (const toolDisplay of ['timeline', 'grouped'] as const) {
+      for (const isError of [false, true]) {
+        it(`'${toolDisplay}': settling an approved call's card keeps the Plan open for rows still running (${isError ? 'error' : 'result'})`, async () => {
+          const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay });
+          (channels as any).pendingApprovalCards.set('t1', {
+            displayName: 'weather',
+            argsSummary: 'NYC',
+            startedAt: Date.now() - 1000,
+            messageId: 'card-1',
+            approval: true,
+            private: false,
+          });
+          const outcome = isError
+            ? { type: 'tool-error', payload: { toolCallId: 't1', toolName: 'weather', args: {}, error: 'boom' } }
+            : { type: 'tool-result', payload: { toolCallId: 't1', toolName: 'weather', args: {}, result: 'sunny' } };
+          await drive(
+            channels,
+            [
+              // A resumed background tool re-sends its call before its outcome, beside a tool still running.
+              { type: 'tool-call', payload: { toolCallId: 't2', toolName: 'search', args: {} } },
+              { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: {} } },
+              outcome,
+              { type: 'tool-result', payload: { toolCallId: 't2', toolName: 'search', args: {}, result: 'found' } },
+              { type: 'finish', payload: {} },
+            ],
+            chatThread,
+            { toolCallId: 't1', messageId: 'card-1' },
+          );
+
+          expect(calls.filter(c => c.kind === 'editMessage').map(c => (c as any).messageId)).toContain('card-1');
+          const posts = calls.filter(c => c.kind === 'post');
+          expect(posts).toHaveLength(1);
+          const drained = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+          const last = new Map<string, string>();
+          for (const piece of drained) {
+            if (typeof piece === 'object' && (piece as any).type === 'task_update') {
+              last.set((piece as any).id, (piece as any).status);
+            }
+          }
+          // A failed tool's row is `complete` with ⚠ details, so one failure doesn't flip the Plan header.
+          expect(Object.fromEntries(last)).toEqual({ t1: 'complete', t2: 'complete' });
+        });
+      }
+    }
+
     it("'grouped': an opener before a result-only first tool row still posts on its own", async () => {
       // Same resumed-approval shape, but the model speaks first. The split
       // lives with the header logic, so a `tool-result` (or `tool-error`)
@@ -1321,6 +1366,35 @@ describe('ChatChannelOutputProcessor', () => {
       expect(edits[0]!.messageId).toBe('m1');
       expect(edits[1]!.messageId).toBe('m1');
     });
+
+    it.each([true, false])(
+      'gives each approval of one sub-agent its own buttons, no longer than before (streaming: %s, #30443)',
+      async streaming => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'cards' });
+        const approval = (delegatedToolCallId?: string) => ({
+          type: 'tool-call-approval',
+          payload: { toolCallId: 't1', delegatedToolCallId, toolName: 'weather', args: {} },
+        });
+        await drive(
+          channels,
+          [
+            approval('toolu_01AAAAAAAAAAAAAAAAAAAAAA'),
+            approval('toolu_01BBBBBBBBBBBBBBBBBBBBBB'),
+            approval(),
+            { type: 'finish', payload: {} },
+          ] as any,
+          chatThread,
+        );
+
+        const values = [...JSON.stringify(calls).matchAll(/"id":"tool_approve:t1".*?"value":("(?:[^"\\]|\\.)*")/g)].map(
+          m => JSON.parse(m[1]!) as string,
+        );
+        expect(values).toHaveLength(3);
+        const [first, second, own] = values as [string, string, string];
+        expect(first).not.toBe(second);
+        expect(first.length).toBeLessThanOrEqual(own.length);
+      },
+    );
 
     it('skips the approval card but still returns the chunk when the channels decline to render it', async () => {
       const { channels, calls, chatThread } = makeChannels({ toolDisplay: 'cards' });
@@ -2441,6 +2515,34 @@ describe('ChatChannelOutputProcessor', () => {
       expect((edits[0] as Extract<Call, { kind: 'editMessage' }>).messageId).toBe('seeded-card');
     });
 
+    it('ignores an answered card named by a plain request context value, as a request body could supply', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false });
+      const render = (channels as any)._buildRenderContext(chatThread, 'test', {});
+      const requestContext = new Map<string, unknown>([[CHAT_CHANNEL_RENDER_CONTEXT_KEY, render]]);
+      const processor = new ChatChannelOutputProcessor();
+      const state: Record<string, unknown> = {};
+      const send = (part: any) =>
+        processor.processOutputStream({
+          part,
+          state,
+          requestContext: { get: (key: string) => requestContext.get(key) } as any,
+        } as any);
+
+      await send({ type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } });
+      requestContext.set(
+        CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+        JSON.parse(JSON.stringify({ approvalContext: { toolCallId: 't1', messageId: 'someone-elses-message' } })),
+      );
+      await send({
+        type: 'tool-result',
+        payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
+      });
+      await send({ type: 'step-finish', payload: { stepResult: { isContinued: false } } });
+
+      const edits = calls.filter((c): c is Extract<Call, { kind: 'editMessage' }> => c.kind === 'editMessage');
+      expect(edits.map(edit => edit.messageId)).toEqual(['m1']);
+    });
+
     it('skips channel-emitted tool reactions (add_reaction / remove_reaction)', async () => {
       const { channels, calls, chatThread } = makeChannels({ streaming: false });
       await drive(
@@ -3346,4 +3448,114 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
     expect(rebuild).not.toHaveBeenCalled();
     expect(calls.filter(c => c.kind === 'post')).toEqual([{ kind: 'post', arg: { markdown: 'live path' } }]);
   });
+});
+
+describe('running tool cards another process posted', () => {
+  beforeAll(async () => {
+    await getChatModule();
+  });
+
+  /** A state store processes share, as Redis is. Its first `failDeletes` deletes fail. */
+  function sharedState(failDeletes = 0) {
+    const values = new Map<string, unknown>();
+    return {
+      values,
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: unknown) => void values.set(key, value),
+      delete: async (key: string) => {
+        if (failDeletes-- > 0) throw new Error('cache unavailable');
+        values.delete(key);
+      },
+    };
+  }
+  const toolCall = (runId: string) => ({
+    type: 'tool-call',
+    runId,
+    payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} },
+  });
+  // Each `drive` renders with a fresh driver, as another process would.
+  for (const streaming of [false, true]) {
+    const display = streaming ? 'streaming' : 'static';
+
+    it(`a denial never deletes the card it answered, even when a shared entry still names it (${display})`, async () => {
+      const { channels, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState(1);
+      // This process turns its running card into the approval card but can't clear the shared entry.
+      await drive(
+        channels,
+        [
+          toolCall('run-1'),
+          {
+            type: 'tool-call-approval',
+            runId: 'run-1',
+            payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} },
+          },
+        ],
+        chatThread,
+      );
+      const card = (adapter.editMessage.mock.calls.at(-1) ?? [])[1] as string;
+      expect(card).toBeTruthy();
+
+      await drive(
+        channels,
+        [{ type: 'tool-output-denied', runId: 'run-1', payload: { toolCallId: 'call-1' } }],
+        chatThread,
+        {
+          toolCallId: 'call-1',
+          messageId: card,
+        },
+      );
+
+      expect(adapter.deleteMessage).not.toHaveBeenCalled();
+    });
+
+    it(`a denial deletes a running card another process left (${display})`, async () => {
+      const { channels, calls, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState();
+      await drive(channels, [toolCall('run-1')], chatThread);
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(1);
+
+      await drive(
+        channels,
+        [{ type: 'tool-output-denied', runId: 'run-1', payload: { toolCallId: 'call-1' } }],
+        chatThread,
+        {
+          toolCallId: 'call-1',
+          messageId: 'm9',
+        },
+      );
+
+      expect(adapter.deleteMessage).toHaveBeenCalledWith('test:c1:t1', 'm1');
+      expect(adapter.deleteMessage).not.toHaveBeenCalledWith('test:c1:t1', 'm9');
+    });
+
+    it(`a run's outcome leaves alone a running card an earlier run posted under the same tool-call ID (${display})`, async () => {
+      const { channels, calls, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState();
+      // An aborted run posted this card and never settled it.
+      await drive(channels, [toolCall('run-1')], chatThread);
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(1);
+      const editsBefore = calls.filter(c => c.kind === 'editMessage').length;
+
+      await drive(
+        channels,
+        [
+          {
+            type: 'tool-result',
+            runId: 'run-2',
+            payload: { toolCallId: 'call-1', toolName: 'deploy', args: {}, result: { deployed: true } },
+          },
+        ],
+        chatThread,
+      );
+
+      expect(
+        calls
+          .filter(c => c.kind === 'editMessage')
+          .slice(editsBefore)
+          .some(c => (c as any).messageId === 'm1'),
+      ).toBe(false);
+      expect(adapter.deleteMessage).not.toHaveBeenCalled();
+    });
+  }
 });

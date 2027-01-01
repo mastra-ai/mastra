@@ -21,7 +21,7 @@ export type SidebarNavGroupProps = {
 
 // A thin line under the row's icon runs down the open pages, which start past it.
 const pagesClassName = [
-  'relative pt-px',
+  'relative [&>li:first-child]:mt-px',
   'before:pointer-events-none before:absolute before:inset-y-0 before:z-10 before:w-px before:bg-border-strong',
   'before:left-[calc(var(--sidebar-inside)+8px)]',
   '[&>li>a]:pl-[calc(var(--sidebar-inside)+var(--spacing-icon-md))]',

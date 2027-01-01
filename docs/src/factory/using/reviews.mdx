@@ -18,6 +18,20 @@ Factory brings pull requests from your linked repositories into **Review**. If a
 
 When a review run completes, the agent has finished its review. Merging the pull request and completing the original issue are separate steps.
 
+## Read the verdict
+
+A review on GitHub opens with the verdict, **Approved** or **Changes requested**, and shows the merge risk below it as five lines: the more lines light up, the higher the risk. The verdict says whether something must change before the pull request merges. An approved review can still list smaller findings. The merge risk says how careful to be when you merge, so an approved pull request can still have a high merge risk.
+
+| Merge risk | The change |
+| - | - |
+| Minimal | Touches docs or tests only. |
+| Low | Stays local, has tests, and can be reverted cleanly. |
+| Moderate | Touches shared code, a public API, or several packages. |
+| High | Touches a migration, auth, billing, or concurrency, or is hard to revert. |
+| Critical | Changes data in a way you can't undo, or has a large impact with weak verification. |
+
+The reviewer gives one sentence on what sets the level. On GitLab, the merge risk is one line of text under the verdict.
+
 ## Respond to feedback
 
 Request concrete changes with the affected behavior and expected outcome. For pull requests authored by Factory, changes-requested review feedback can reach the authoring work session.

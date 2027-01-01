@@ -36,6 +36,9 @@ import type { CloudflareStoreConfig, CloudflareWorkersConfig, CloudflareRestConf
  * const workflows = await storage.getStore('workflows');
  * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
  * ```
+ *
+ * @deprecated Use `CloudflareDOStorage` from `@mastra/cloudflare/do`, `D1Store` from `@mastra/cloudflare-d1`,
+ * `PostgresStore` from `@mastra/pg` or `LibSQLStore` from `@mastra/libsql` instead.
  */
 export class CloudflareKVStorage extends MastraCompositeStore {
   stores: StorageDomains;
@@ -137,6 +140,6 @@ export class CloudflareKVStorage extends MastraCompositeStore {
 }
 
 /**
- * @deprecated Use CloudflareKVStorage instead
+ * @deprecated Alias of {@link CloudflareKVStorage}, which is deprecated too. See its notice for what to use instead.
  */
 export const CloudflareStore = CloudflareKVStorage;

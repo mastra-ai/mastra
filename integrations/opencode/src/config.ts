@@ -1,6 +1,7 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
-import { DEFAULT_RATIOS, messageTokensSchema, observationTokensSchema } from './rpc.js';
+import { DEFAULT_RATIOS } from './constants.js';
+import { messageTokensSchema, observationTokensSchema } from './rpc.js';
 import * as texts from './texts.js';
 
 /**
@@ -43,8 +44,9 @@ function formatNumber(value: number | bigint): string {
   return Number(value).toLocaleString('en-US');
 }
 
-/** One sentence per invalid option, path first, joined with "; ". */
-export function describeOptionsError(error: z.ZodError): string {
+/** One sentence per invalid option, path first, joined with "; "; undefined for another error. */
+export function describeOptionsError(error: unknown): string | undefined {
+  if (!(error instanceof z.ZodError)) return undefined;
   return error.issues
     .map(issue => {
       const where = issue.path.map(String).join('.');
@@ -54,11 +56,11 @@ export function describeOptionsError(error: z.ZodError): string {
           return issue.keys.map(name => texts.unknownOption(where === '' ? name : `${where}.${name}`)).join('; ');
         case 'too_small': {
           const bound = issue.inclusive ? texts.BOUNDS.atLeast : texts.BOUNDS.moreThan;
-          return texts.mustBe(subject, bound, formatNumber(issue.minimum as number));
+          return texts.mustBe(subject, bound, formatNumber(issue.minimum));
         }
         case 'too_big': {
           const bound = issue.inclusive ? texts.BOUNDS.atMost : texts.BOUNDS.lessThan;
-          return texts.mustBe(subject, bound, formatNumber(issue.maximum as number));
+          return texts.mustBe(subject, bound, formatNumber(issue.maximum));
         }
         case 'invalid_type':
           return texts.mustBeType(subject, texts.TYPE_NAMES[issue.expected] ?? issue.expected);

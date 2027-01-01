@@ -404,7 +404,7 @@ async function fallbackStep(
   warn(`The memory step for session ${sessionID} failed; filtering by the saved observations`, error);
   runtime.status.set(sessionID, {
     lastError: {
-      message: texts.stepFailed(errorLine(messageOf(error)).replace(/\.+$/, '')),
+      message: texts.stepFailed(errorLine(messageOf(error)).replace(/(?<!\.\.)\.?$/, '.')),
       at: Date.now(),
     },
   });

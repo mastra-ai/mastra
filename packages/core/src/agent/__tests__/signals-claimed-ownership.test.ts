@@ -2293,11 +2293,11 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('reports a failed run to a retry of the same logical message instead of running it again', async () => {
+  it('starts a new run for a retry when the first run failed before the model read the message', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
-    const model = createTextStreamModel('owner response that should never stream');
+    const model = createTextStreamModel('owner response');
     let failNextRun = false;
     const ownerAgent = new Agent({
       id: 'retry-failed-owner',
@@ -2336,23 +2336,22 @@ describe('Agent signals: claimed thread ownership', () => {
       );
       await expect(firstSignal.accepted).rejects.toThrow('owner preparation failed');
 
-      // The failed attempt did run, so its identity stays recorded: the retry must
-      // learn the original turn failed rather than repeat its tools.
+      // The model never read the message and no tool ran, so the retry is not a repeat.
       const retrySignal = senderRuntime.sendSignal(
         senderAgent,
         { type: 'user-message', contents: 'run once and fail', attributes },
         { ...target, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
         pubsub,
       );
-      await expect(retrySignal.accepted).rejects.toThrow('owner preparation failed');
-      expect(model.doStreamCalls ?? []).toHaveLength(0);
+      await expect(retrySignal.accepted).resolves.toMatchObject({ action: 'deliver' });
+      await waitForCondition(() => (model.doStreamCalls ?? []).length === 1);
     } finally {
       claim.unsubscribe();
       subscription.unsubscribe();
     }
   });
 
-  it('reports a queued run failure to a retry of the same logical message', async () => {
+  it('starts a new run for a retry when a queued run failed before the model read the message', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -2417,8 +2416,7 @@ describe('Agent signals: claimed thread ownership', () => {
         ),
       );
 
-      // The queued run started and failed, so its identity must stay recorded on
-      // that failure: the retry has to learn the turn failed rather than resolve to
+      // The model never read the message, so the retry runs it rather than resolve to
       // a run that already errored.
       const retrySignal = senderRuntime.sendSignal(
         senderAgent,
@@ -2426,8 +2424,8 @@ describe('Agent signals: claimed thread ownership', () => {
         { ...target, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
         pubsub,
       );
-      await expect(retrySignal.accepted).rejects.toThrow('queued owner preparation failed');
-      expect(getStreamCount()).toBe(1);
+      await expect(retrySignal.accepted).resolves.toMatchObject({ action: 'deliver' });
+      await waitForCondition(() => getStreamCount() === 2);
     } finally {
       releaseFirst();
       claim.unsubscribe();

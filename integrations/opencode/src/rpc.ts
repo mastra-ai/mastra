@@ -1,23 +1,28 @@
 import { Rpc } from '@opencode/plugin/rpc';
 import { z } from 'zod';
+import {
+  isRatio,
+  MAX_TOKENS,
+  MIN_MESSAGE_TOKENS,
+  MIN_OBSERVATION_TOKENS,
+  PHASES,
+  REASONS,
+  RPC_ID,
+} from './constants.js';
 
-// Contract between the server and the TUI, id `mastra-om`. No OpenTUI or `node:*` imports.
+export {
+  ASSUMED_WINDOW,
+  DEFAULT_RATIOS,
+  isRatio,
+  MAX_TOKENS,
+  MIN_MESSAGE_TOKENS,
+  MIN_OBSERVATION_TOKENS,
+} from './constants.js';
+
+// Contract between the server and its UIs. No OpenTUI or `node:*` imports; the desktop window
+// imports only types from here.
 
 const sessionInput = z.strictObject({ sessionID: z.string().min(1) });
-
-/** The engine refuses `messageTokens` at or below the preset's `bufferActivation` of 2,000. */
-export const MIN_MESSAGE_TOKENS = 5_000;
-export const MIN_OBSERVATION_TOKENS = 1_000;
-export const MAX_TOKENS = 1_000_000;
-
-/** A value below 1 is a share of the session model's context window, as the engine reads `bufferTokens`. */
-export const isRatio = (value: number) => value > 0 && value < 1;
-
-/** Mastra Code's 30,000 and 40,000 (mastracode/sdk/src/constants.ts) on a 200,000-token window. */
-export const DEFAULT_RATIOS = { messageTokens: 0.15, observationTokens: 0.2 } as const;
-
-/** The window a ratio applies to when the model's is unknown: Mastra Code's defaults are tuned for it. */
-export const ASSUMED_WINDOW = 200_000;
 
 const thresholdSchema = (min: number) =>
   z.number().superRefine((value, ctx) => {
@@ -46,8 +51,8 @@ export const statusSchema = z.strictObject({
    * attach turns it back on. `disabled`: `enabled: false`.
    * `invalid-options` and `error`: `lastError.message` names the option or what failed.
    */
-  reason: z.enum(['child', 'backlog', 'detached', 'disabled', 'invalid-options', 'error']).optional(),
-  phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
+  reason: z.enum(REASONS).optional(),
+  phase: z.enum(PHASES),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
   /** Effective observation threshold, after settings and the context-window guard; unset until a hook records it. */
@@ -113,7 +118,7 @@ const unavailable = z.strictObject({ reason: z.string() });
 export const statusAnswerSchema = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
 export const MastraOm = Rpc.define({
-  id: 'mastra-om',
+  id: RPC_ID,
   methods: {
     'status.get': { input: sessionInput, output: statusAnswerSchema },
     'observations.get': { input: sessionInput, output: observationsSchema },

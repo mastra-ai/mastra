@@ -148,6 +148,7 @@ export type {
   SandboxStartOutcome,
   SandboxStartResult,
   ExecutionResult,
+  CommandInvocation,
   CommandOptions,
   CommandResult,
   ExecuteCommandOptions,

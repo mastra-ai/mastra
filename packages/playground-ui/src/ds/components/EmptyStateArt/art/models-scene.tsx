@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './models-scene.css';
 
 export function ModelsScene({ id }: SceneProps) {
   return (

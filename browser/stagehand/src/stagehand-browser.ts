@@ -134,7 +134,7 @@ export class StagehandBrowser extends MastraBrowser {
       disableAPI: config.disableAPI,
       selfHeal: config.selfHeal ?? true,
       domSettleTimeout: config.domSettleTimeout,
-      verbose: (config.verbose ?? 0) as 0 | 1 | 2,
+      verbose: config.verbose ?? 0,
       systemPrompt: config.systemPrompt,
       logger: config.logger ?? (() => {}),
       disablePino: config.disablePino ?? true,
@@ -245,7 +245,7 @@ export class StagehandBrowser extends MastraBrowser {
     this.sharedManager = await this.createStagehandInstance();
 
     // Register the Stagehand instance with the thread manager
-    this.threadManager.setSharedManager(this.sharedManager as any);
+    this.threadManager.setSharedManager(this.sharedManager);
 
     // Listen for browser/context close events to detect external closure
     this.setupCloseListener(this.sharedManager, () => this.handleBrowserDisconnected());
@@ -568,7 +568,7 @@ export class StagehandBrowser extends MastraBrowser {
       if (context) {
         const activePage = context.activePage();
         if (activePage) {
-          return activePage as V3Page;
+          return activePage;
         }
         // Fall back to first page if no active page
         const pages = context.pages();
@@ -726,7 +726,7 @@ export class StagehandBrowser extends MastraBrowser {
           description: a.description,
           method: a.method,
           arguments: a.arguments,
-        })) as StagehandAction[],
+        })),
         url: page?.url() ?? url,
         hint:
           actions.length > 0
@@ -1143,7 +1143,7 @@ export class StagehandBrowser extends MastraBrowser {
       }
     });
 
-    return stream as unknown as ScreencastStream;
+    return stream;
   }
 
   /**

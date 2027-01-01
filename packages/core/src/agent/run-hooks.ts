@@ -1,3 +1,8 @@
+import {
+  CONTROLLER_RUN_BINDING_KEY,
+  CONTROLLER_RUN_HOOKS,
+  controllerRunBindingSchema,
+} from '../agent-controller/worker-run-binding';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
@@ -14,6 +19,8 @@ export type RunHookUsage = {
   totalTokens?: number;
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
+  cacheCreationInputTokens5m?: number;
+  cacheCreationInputTokens1h?: number;
   reasoningTokens?: number;
 };
 
@@ -61,6 +68,8 @@ export type RunFinishEvent = RunHookEvent & {
 
 export type RunErrorEvent = RunHookEvent & {
   error: { name: string; message: string; id?: string };
+  /** Tokens the step that failed used, when it reported any before failing. */
+  usage?: RunHookUsage;
   /** Tokens the run's steps used, including what the step that failed reported. */
   totalUsage: RunHookUsage;
 };
@@ -76,6 +85,9 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
   threadId: string;
   title: string;
 };
+
+/** Each step that finished before the abort was already reported by `onStepFinish`. */
+export type RunAbortEvent = RunHookEvent;
 
 /**
  * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, which
@@ -99,6 +111,8 @@ export type RunHooks = {
   onFinish?: (event: RunFinishEvent) => void | Promise<void>;
   /** Called when the run fails. */
   onError?: (event: RunErrorEvent) => void | Promise<void>;
+  /** Called when the run is aborted, while running or while suspended. */
+  onAbort?: (event: RunAbortEvent) => void | Promise<void>;
   /** Called when the run suspends: a tool call waits for approval or a tool suspended itself. */
   onSuspend?: (event: RunSuspendEvent) => void | Promise<void>;
   /** Called after memory generates and saves a title for the run's thread. */
@@ -109,19 +123,44 @@ const ATTEMPTS = 3;
 const ATTEMPT_TIMEOUT_MS = 30_000;
 const RETRY_DELAYS_MS = [100, 400];
 const PRIMARY_USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens'] as const;
-const DETAIL_USAGE_KEYS = ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const;
+const DETAIL_USAGE_KEYS = [
+  'cachedInputTokens',
+  'cacheCreationInputTokens',
+  'cacheCreationInputTokens5m',
+  'cacheCreationInputTokens1h',
+  'reasoningTokens',
+] as const;
 const USAGE_KEYS = [...PRIMARY_USAGE_KEYS, ...DETAIL_USAGE_KEYS] as const;
 
 export type RunHookName = keyof RunHooks;
 /** The event run hook `K` receives. */
 export type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
 
-/** The run hooks that apply to an agent's runs: Mastra's, then the Agent's. */
+type HasRunHooks = { __getRunHooks?(): RunHooks | undefined };
+
+/**
+ * The run hooks that apply to an agent's run: those of the AgentController that started it, then
+ * Mastra's, then the Agent's. The controller's hooks keep its bookkeeping, such as thread usage,
+ * ahead of user hooks.
+ */
 export function runHookLevels(
-  mastra: { __getRunHooks?(): RunHooks | undefined } | undefined,
-  agent: { __getRunHooks?(): RunHooks | undefined } | undefined,
+  mastra: (HasRunHooks & { getAgentControllerById?(id: string): HasRunHooks | undefined }) | undefined,
+  agent: HasRunHooks | undefined,
+  requestContext: RequestContext | undefined,
 ): RunHooks[] {
-  return [mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter((hooks): hooks is RunHooks => !!hooks);
+  const binding = controllerRunBindingSchema.safeParse(requestContext?.getRaw(CONTROLLER_RUN_BINDING_KEY));
+  const controllerId = binding.success ? binding.data.controllerId : undefined;
+  const liveEntry = requestContext?.get('controller') as
+    | { controllerId?: unknown; [CONTROLLER_RUN_HOOKS]?: () => RunHooks }
+    | undefined;
+  const controllerHooks =
+    controllerId === undefined
+      ? undefined
+      : (mastra?.getAgentControllerById?.(controllerId)?.__getRunHooks?.() ??
+        (liveEntry?.controllerId === controllerId ? liveEntry[CONTROLLER_RUN_HOOKS]?.() : undefined));
+  return [controllerHooks, mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter(
+    (hooks): hooks is RunHooks => !!hooks,
+  );
 }
 
 class RunHookTimeoutError extends Error {}

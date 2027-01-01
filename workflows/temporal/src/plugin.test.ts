@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Mastra } from '@mastra/core/mastra';
-import { resolveCurrentSpan } from '@mastra/core/observability';
+import { InternalSpans, resolveCurrentSpan } from '@mastra/core/observability';
 import { Observability, TestExporter } from '@mastra/observability';
-import { CancelledFailure } from '@temporalio/activity';
+import { ApplicationFailure, CancelledFailure } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BuildBundler } from './mastra-deployer';
 import { MastraPlugin } from './plugin';
@@ -56,8 +56,12 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
     path.join(temporalWorkflowDir, 'index.js'),
     `
       export { ApplicationFailure, TemporalFailure, isCancellation } from ${JSON.stringify(import.meta.resolve('@temporalio/workflow'))};
-      export const CancellationScope = { nonCancellable: fn => fn() };
       const getMock = () => globalThis.__temporalWorkflowMock;
+      export class CancellationScope {
+        static nonCancellable = fn => fn();
+        run = fn => fn();
+        cancel = () => getMock().cancel();
+      }
       export const condition = (...args) => getMock().condition(...args);
       export const defineQuery = (...args) => getMock().defineQuery(...args);
       export const defineSignal = (...args) => getMock().defineSignal(...args);
@@ -511,6 +515,31 @@ describe('Temporal prebuild integration', () => {
           }),
         });
         export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
+        const small = createStep({ id: 'small', execute: async () => ({}) });
+        const count = createStep({ id: 'count', execute: async ({ inputData }) => ({ count: (inputData.count ?? 0) + 1 }) });
+        const done = createStep({ id: 'done', execute: async ({ inputData }) => inputData });
+        const counted = async ({ inputData }) => inputData.count === 2;
+        const broken = async () => false;
+        const late = async () => true;
+        export const brokenBranchWorkflow = createWorkflow({ id: 'broken-branch-workflow' })
+          .branch([[broken, done], [late, small]])
+          .commit();
+        const item = createStep({ id: 'item', execute: async ({ inputData }) => inputData });
+        export const eachWorkflow = createWorkflow({ id: 'each-workflow' }).foreach(item, { concurrency: 2 }).commit();
+        export const controlFlowWorkflow = createWorkflow({ id: 'control-flow-workflow' })
+          .parallel([pack, small])
+          .sleep(10)
+          .dountil(count, counted)
+          .branch([[counted, done]])
+          .commit();
+        export const tracingContext = async ({ inputData }) => inputData,
+          namedMapWorkflow = createWorkflow({ id: 'named-map-workflow' }).map(tracingContext).commit();
+        export const mapWorkflow = createWorkflow({ id: 'map-workflow' })
+          .map(async ({ inputData, tracingContext }) => {
+            tracingContext.currentSpan.createChildSpan({ type: 'generic', name: 'inside map' }).end();
+            return inputData;
+          })
+          .commit();
       `,
         {
           'mastra.mjs': "export { mastra } from './app.mjs';",
@@ -533,6 +562,8 @@ describe('Temporal prebuild integration', () => {
       const activities = workerOptions.activities as Record<string, (params: unknown) => Promise<unknown>>;
 
       let workflows: Record<string, RunWorkflow> = {};
+      // What a test does when the run cancels a scope.
+      const scope = { cancel: () => {} };
       // Each run registers its handlers, so the first of each name is the top-level run's.
       const handlers: Record<string, ((payload?: unknown) => unknown)[]> = {};
       (globalThis as typeof globalThis & { __temporalWorkflowMock: unknown }).__temporalWorkflowMock = {
@@ -551,11 +582,12 @@ describe('Temporal prebuild integration', () => {
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: (name: string, handler: (payload?: unknown) => unknown) => (handlers[name] ??= []).push(handler),
         sleep: async () => {},
+        cancel: () => scope.cancel(),
         log: { info: () => {} },
       };
       workflows = await import(moduleUrl(path.join(tempDir, 'node_modules', '.mastra', 'workflow.mjs')));
 
-      return { workflows, activities, exporter, observability, handlers };
+      return { workflows, activities, exporter, observability, handlers, scope };
     }
 
     it('records a run, its steps, a nested workflow and a resume as one trace', async () => {
@@ -598,6 +630,43 @@ describe('Temporal prebuild integration', () => {
       ]);
     });
 
+    it('gives a nested workflow its own tracing policy, not the policy of the run', async () => {
+      const { workflows, exporter, handlers } = await buildWorker();
+      const hidden = { internal: InternalSpans.WORKFLOW };
+
+      const run = workflows.tripWorkflow!({
+        inputData: {},
+        runId: 'run-1',
+        tracing: { tracingPolicy: hidden, tracingPolicies: { 'trip-workflow': hidden } },
+      });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'packing-workflow'"`,
+        `└── workflow_step: "workflow step: 'pack'"`,
+        `    └── generic: "inside pack"`,
+      ]);
+    });
+
+    it('gives the tracing options of a resume to the resumed run span', async () => {
+      const { workflows, exporter, handlers } = await buildWorker();
+
+      const run = workflows.tripWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      handlers['mastra.resume']![0]!({
+        step: 'approve',
+        resumeData: { ok: true },
+        tracingOptions: { metadata: { approvedBy: 'ops' } },
+      });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))).toMatchObject({
+        metadata: { approvedBy: 'ops' },
+      });
+    });
+
     it('records a run when the entry re-exports its Mastra instance through other modules', async () => {
       const { workflows, exporter } = await buildWorker({ reExportMastra: true });
 
@@ -609,6 +678,55 @@ describe('Temporal prebuild integration', () => {
         `└── workflow_step: "workflow step: 'pack'"`,
         `    └── generic: "inside pack"`,
       ]);
+    });
+
+    it('records a parallel, a sleep, a loop and a branch as spans with their steps under them', async () => {
+      const { workflows, activities, exporter } = await buildWorker();
+      // An app registers its condition functions as Activities itself.
+      activities.counted = async params => (params as { inputData: { count: number } }).inputData.count === 2;
+
+      await expect(workflows.controlFlowWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+      });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'control-flow-workflow'"`,
+        `├── workflow_parallel: "parallel: '2 branches'"`,
+        `│   ├── workflow_step: "workflow step: 'pack'"`,
+        `│   │   └── generic: "inside pack"`,
+        `│   └── workflow_step: "workflow step: 'small'"`,
+        `├── workflow_sleep: "sleep: 10ms"`,
+        `├── workflow_loop: "loop: 'dountil'"`,
+        `│   ├── workflow_step: "workflow step: 'count'"`,
+        `│   ├── workflow_conditional_eval: "condition: 'dountil'"`,
+        `│   ├── workflow_step: "workflow step: 'count'"`,
+        `│   └── workflow_conditional_eval: "condition: 'dountil'"`,
+        `└── workflow_conditional: "conditional: '1 conditions'"`,
+        `    ├── workflow_conditional_eval: "condition '0'"`,
+        `    └── workflow_step: "workflow step: 'done'"`,
+      ]);
+    });
+
+    it('gives a map callback its span as tracing context', async () => {
+      const { workflows, exporter } = await buildWorker();
+
+      await expect(workflows.mapWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+      });
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'map-workflow'"`,
+        `└── workflow_step: "workflow step: 'mapping_map-workflow_0'"`,
+        `    └── generic: "inside map"`,
+      ]);
+    });
+
+    it('runs a map callback that has the name of a value the callback receives', async () => {
+      const { workflows } = await buildWorker();
+
+      await expect(workflows.namedMapWorkflow!({ inputData: { city: 'Delhi' } })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
     });
 
     it('runs a step inside its span', async () => {
@@ -673,6 +791,47 @@ describe('Temporal prebuild integration', () => {
       await expect(run).resolves.toMatchObject({ status: 'success' });
     });
 
+    it('fails the run when a condition fails and ends the span of every condition', async () => {
+      const { workflows, activities, exporter, scope } = await buildWorker();
+      activities.broken = async () => {
+        throw ApplicationFailure.nonRetryable('boom');
+      };
+      // This condition never returns. Temporal fails its call when the run cancels it.
+      activities.late = () =>
+        new Promise((_, reject) => {
+          scope.cancel = () => reject(new CancelledFailure('cancelled'));
+        });
+      const endSpan = activities['mastra.span.end']!;
+      activities['mastra.span.end'] = async params => {
+        if ((params as { status: string }).status === 'canceled') {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return endSpan(params);
+      };
+
+      await expect(workflows.brokenBranchWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
+    it('keeps an item that starts after a failed item under the foreach span', async () => {
+      const { workflows, activities, exporter } = await buildWorker();
+      const item = activities.item!;
+      activities.item = async params => {
+        if ((params as { inputData: number }).inputData === 1) {
+          throw ApplicationFailure.nonRetryable('boom');
+        }
+        // The second item ends after the foreach span. Then its worker starts the third item.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return item(params);
+      };
+
+      await expect(workflows.eachWorkflow!({ inputData: [1, 2, 3], tracing: {} })).rejects.toThrow('boom');
+      const items = () => exporter.getAllSpans().filter(span => span.name === "workflow step: 'item'");
+      await vi.waitFor(() => expect(items()).toHaveLength(2));
+      const foreach = exporter.getAllSpans().find(span => span.name === "loop: 'foreach'")!;
+      expect(items().map(span => span.parentSpanId)).toEqual([foreach.id, foreach.id]);
+    });
+
     it('records parallel steps that resume together under the resumed run span', async () => {
       const { workflows, activities, handlers, exporter } = await buildWorker();
       const startSpan = activities['mastra.span.start']!;
@@ -695,10 +854,13 @@ describe('Temporal prebuild integration', () => {
 
       await expect(run).resolves.toMatchObject({ status: 'success' });
       const resumed = exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!;
+      const parallel = exporter.getAllSpans().find(span => span.parentSpanId === resumed.id)!;
+      expect(parallel).toMatchObject({ name: "parallel: '2 branches'", attributes: { status: 'success' } });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
       expect(
         exporter
           .getAllSpans()
-          .filter(span => span.parentSpanId === resumed.id)
+          .filter(span => span.parentSpanId === parallel.id)
           .map(span => span.name)
           .sort(),
       ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
@@ -765,9 +927,9 @@ describe('Temporal prebuild integration', () => {
       expect(
         exporter
           .getAllSpans()
-          .filter(span => span.type === 'workflow_run')
+          .filter(span => span.type === 'workflow_run' || span.type === 'workflow_parallel')
           .map(span => span.attributes?.status),
-      ).toEqual(['failed']);
+      ).toEqual(['failed', 'failed']);
     });
 
     it('runs a step when observability throws in its Activity', async () => {

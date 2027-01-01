@@ -35,6 +35,14 @@ export function phaseRunnerName(
   return agents?.find(agent => agent.id === agentId)?.name || agentId;
 }
 
+/** Who works a card in this phase. Only a working phase runs an agent; a card resting or done has none at work. */
+export function agentAtWork(
+  phase: Pick<InstalledPhaseInfo, 'agentId' | 'kind'>,
+  agents: BoardCatalogResponse['agents'],
+): string | undefined {
+  return phase.kind === 'working' ? phaseRunnerName(phase, agents) : undefined;
+}
+
 /** The agent a phase names when it is not the default, as `phaseRunnerName` words it. */
 export function phaseAgentName(
   phase: Pick<InstalledPhaseInfo, 'agentId'>,

@@ -1,0 +1,87 @@
+name: Vault GitHub access
+description: Sets up GitHub access for this job.
+
+inputs:
+  vault-url:
+    description: Vault URL.
+    required: true
+  workload-id:
+    description: Workload ID.
+    required: true
+  rewrite-git-remotes:
+    description: Whether to configure git remotes for the whole job.
+    required: false
+    default: 'true'
+
+outputs:
+  token:
+    description: Session token.
+    value: ${{ steps.session.outputs.token }}
+  git-url:
+    description: Base URL for git remotes.
+    value: ${{ steps.session.outputs.git-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Open a Vault session
+      id: session
+      shell: bash
+      env:
+        VAULT_URL: ${{ inputs.vault-url }}
+        WORKLOAD_ID: ${{ inputs.workload-id }}
+        REWRITE: ${{ inputs.rewrite-git-remotes }}
+      run: |
+        set -euo pipefail
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+          echo "::error::No OIDC token available. Give this job \`permissions: id-token: write\`."
+          exit 1
+        fi
+        VAULT_URL="${VAULT_URL%/}"
+        case "$VAULT_URL" in
+          https://*) ;;
+          *) echo "::error::vault-url must be an https origin"; exit 1 ;;
+        esac
+
+        if [ -z "$WORKLOAD_ID" ]; then
+          echo "::error::workload-id is empty. Copy it from the grant in Settings → Vault."
+          exit 1
+        fi
+
+        for ATTEMPT in 1 2 3; do
+          OIDC=$(curl -fsS --retry 3 \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            --get --data-urlencode "audience=${VAULT_URL}" "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq -r '.value')
+          echo "::add-mask::${OIDC}"
+
+          RESPONSE=$(jq -n --arg token "$OIDC" --arg id "$WORKLOAD_ID" '{token: $token, workloadId: $id}' | curl -sS --max-time 30 \
+            -H 'Content-Type: application/json' --data @- \
+            -w '\n%{http_code}' "${VAULT_URL}/v1/vault/workload/sessions") || true
+          STATUS=$(tail -n1 <<<"$RESPONSE")
+          BODY=$(sed '$d' <<<"$RESPONSE")
+          case "$STATUS" in
+            000 | 408 | 429 | 5??) [ "$ATTEMPT" = 3 ] || sleep $((ATTEMPT * 2)) ;;
+            *) break ;;
+          esac
+        done
+        if [ "$STATUS" != 200 ]; then
+          echo "::error::Vault refused the session (${STATUS}): $(jq -r '.error // "unknown"' <<<"$BODY" 2>/dev/null || echo unknown)"
+          exit 1
+        fi
+        TOKEN=$(jq -r '.token' <<<"$BODY")
+        echo "::add-mask::${TOKEN}"
+        PROXY=$(jq -r '.vaultUrl' <<<"$BODY")
+        PROXY="${PROXY%/}"
+        case "$PROXY" in
+          https://*) ;;
+          *) echo "::error::Vault returned a non-https proxy URL"; exit 1 ;;
+        esac
+        echo "token=${TOKEN}" >> "$GITHUB_OUTPUT"
+
+        HOST="${PROXY#https://}"
+        echo "GH_HOST=${HOST}" >> "$GITHUB_ENV"
+        echo "git-url=${PROXY}/v1/vault/git/" >> "$GITHUB_OUTPUT"
+        if [ "$REWRITE" = true ]; then
+          git config --global url."${PROXY}/v1/vault/git/".insteadOf https://github.com/
+        fi
+        echo "Vault session open until $(jq -r '.expiresAt' <<<"$BODY"); GitHub access goes through ${HOST}."

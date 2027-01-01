@@ -42,9 +42,7 @@ type SentrySpanOp = { opType: string; opName: string };
 export function buildSpanTypeConfig(
   entries: Array<[SpanType | undefined, SentrySpanOp]>,
 ): Partial<Record<SpanType, SentrySpanOp>> {
-  return Object.fromEntries(
-    entries.filter((entry): entry is [SpanType, SentrySpanOp] => entry[0] !== undefined),
-  ) as Partial<Record<SpanType, SentrySpanOp>>;
+  return Object.fromEntries(entries.filter((entry): entry is [SpanType, SentrySpanOp] => entry[0] !== undefined));
 }
 
 const SPAN_TYPE_CONFIG: Partial<Record<SpanType, SentrySpanOp>> = buildSpanTypeConfig([
@@ -331,7 +329,7 @@ export class SentryExporter extends BaseExporter {
         if (parentData?.spanType === SpanType.AGENT_RUN) {
           const modelAttr = span.attributes as ModelGenerationAttributes;
           parentData.generation = {
-            model: modelAttr.model,
+            model: modelAttr.responseModel || modelAttr.model,
             output: span.output,
             usage: modelAttr.usage,
           };

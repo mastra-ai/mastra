@@ -72,7 +72,7 @@ Extra scheduler instances add availability, not throughput. Each one polls stora
 
 Executes agent tool calls marked with `background: { enabled: true }` without blocking the response stream.
 
-A background tool call is bound to the agent run that made it, so it runs on the process that executes the agent loop. An API server with `MASTRA_WORKERS=false` doesn't hand its agents' tool calls to a dedicated background task worker: a durable agent runs the tool inline, and a regular agent returns a dispatch error as the tool result unless you pass `disableBackgroundTasks: true`. See [BackgroundTaskWorker](/reference/workers/overview#backgroundtaskworker).
+A background tool call is bound to the agent run that made it, so it runs on the process that executes the agent loop. An API server with `MASTRA_WORKERS=false` doesn't hand its agents' tool calls to a dedicated background task worker: both durable and regular agents run the tool inline. See [BackgroundTaskWorker](/reference/workers/overview#backgroundtaskworker).
 
 The background task worker manages concurrency limits, task lifecycle, and result delivery through the PubSub bus.
 
@@ -226,6 +226,7 @@ x-worker: &worker
     context: .
     args:
       MASTRA_OUTPUT: .mastra/worker
+  stop_grace_period: 15s
 
 x-mastra-environment: &shared-environment
   DATABASE_URL: postgres://mastra:${POSTGRES_PASSWORD}@postgres:5432/mastra
@@ -416,7 +417,15 @@ You can run more than one scheduler worker. Each schedule occurrence is claimed 
 
 ### Health checks
 
-Worker build artifacts expose `GET /health` on `PORT`, or port `4111` when `PORT` isn't set. The endpoint returns `503` while `startWorkers()` is initializing and `200` after every selected worker starts successfully. Use this endpoint for deployment readiness checks. If you also use it for liveness checks, configure a startup probe or an initial delay that allows worker initialization to finish.
+Worker build artifacts expose `GET /health` on `PORT`, or port `4111` when `PORT` isn't set. The endpoint returns `503` while `startWorkers()` is initializing and `200` after every selected worker starts successfully. During [graceful shutdown](#graceful-shutdown) it returns `503` again. Use this endpoint for deployment readiness checks. If you also use it for liveness checks, configure a startup probe or an initial delay that allows worker initialization to finish.
+
+### Graceful shutdown
+
+On `SIGINT` or `SIGTERM`, a worker process runs [`mastra.shutdown()`](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys) and then exits. Runs in progress get up to [`server.drainTimeout`](/reference/configuration#serverdraintimeout) (5 seconds by default) to finish. The worker then hands back the agent threads it holds, stops workspaces, sends pending observability data, and closes storage. A second signal ends the process immediately.
+
+Workers follow the same `server` settings as the API process: `drainTimeout`, [`drain`](/reference/configuration#serverdrain), and [`handleShutdownSignals`](/reference/configuration#serverhandleshutdownsignals). Set your platform's termination grace period to at least `drainTimeout` plus 7 seconds for cleanup.
+
+With `handleShutdownSignals: false`, your config module must handle `SIGINT` and `SIGTERM` in workers too: call `mastra.shutdown()`, then exit the process. `/health` returns `503` once your handler calls `mastra.shutdown()`. Until then, or if the handler only calls `stopWorkers()`, it keeps returning `200`. Without a handler, a worker that's a container's main process ignores `SIGTERM` until the platform kills it.
 
 ### Crash recovery
 
@@ -428,7 +437,7 @@ A step can run more than once. If a worker stops during a step, or after the ste
 
 The scheduler calculates the next fire time from the current time after it restarts. It doesn't replay schedules that elapsed while it was unavailable.
 
-If an instance crashes while a default-engine workflow run is executing, the [recovery loop](/docs/workflows/overview#recovery-loop) of an instance running the orchestration worker restarts the run at the first pass after the run's lease expired and `recovery.workflowGraceMs` passed. A `mastra worker` process calls `stopWorkers()` on `SIGTERM` and exits without `shutdown()`. The default-engine runs it was executing wait as long as a crashed instance's. See [known limitations](#known-limitations) and [durable agent crash recovery](/docs/harness/durable-agents#crash-recovery).
+If an instance crashes while a default-engine workflow run is executing, the [recovery loop](/docs/workflows/overview#recovery-loop) of an instance running the orchestration worker restarts the run at the first pass after the run's lease expired and `recovery.workflowGraceMs` passed. The same wait applies to a default-engine run that's still executing when its worker exits, because [graceful shutdown](#graceful-shutdown) doesn't hand those runs back. See [known limitations](#known-limitations) and [durable agent crash recovery](/docs/harness/durable-agents#crash-recovery).
 
 ## Known limitations
 

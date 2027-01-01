@@ -5,16 +5,16 @@ import * as TableStories from './table.stories';
 
 # Table
 
-`Table` has two visual variants. The existing `default` variant is unchanged; `variant="inset"` gives it the raised DataList surface and content-sized rows. Both variants are built from the native table elements: `table`, `thead`, `tbody`, `tr`, `th`, and `td`. The compound parts render those elements and accept their native props. What goes inside a cell is up to you.
+`Table` draws rows of data on the raised DataList surface, with content-sized rows. It is built from the native table elements: `table`, `thead`, `tbody`, `tr`, `th`, and `td`. The compound parts render those elements and accept their native props. What goes inside a cell is up to you.
 
 ```tsx
 import { Table } from '@mastra/playground-ui/components/Table';
 ```
 
-<Canvas of={TableStories.Inset} />
+<Canvas of={TableStories.Default} />
 
 ```tsx
-<Table variant="inset" aria-labelledby="credit-history">
+<Table aria-labelledby="credit-history">
   <Table.Header>
     <Table.Row>
       <Table.Head>Type</Table.Head>
@@ -38,85 +38,47 @@ import { Table } from '@mastra/playground-ui/components/Table';
 
 ## Table or DataList
 
-The inset Table variant and DataList draw the same surface, so a page can mix them. They do different jobs.
+Table and DataList draw the same surface, so a page can mix them. They do different jobs.
 
 - **`Table`** is for rows of data people read and compare, such as credit history, usage, plans, invoices, and settings records. Interaction lives in cells (a link, a menu, an input) or in an optional whole-row link.
 - **`DataList`** is for lists of entities people click into, such as agents, traces, runs, logs, and datasets. It adds the gliding row hover, keyboard row navigation, sticky and reorderable columns, virtualization, and infinite loading.
 
 Choose `DataList` when the rendered view needs its list-specific navigation, sticky or reorderable columns, or virtualization. Total record count is not the deciding factor: a million-record dataset rendered as 25-row pages is still a Table use case.
 
-## Variants and compatibility
-
-Import both variants from the existing `@mastra/playground-ui/components/Table` entrypoint. There is no separate table package or new entrypoint.
-
-- **`variant="default"`**, or omit `variant`: keeps the existing table markup, sizing, styling, selection, and row keyboard behavior. `size="default"` and `size="small"` keep their existing meaning.
-- **`variant="inset"`**: adds the raised surface and horizontal scroll area. Rows have a 36px minimum and grow with their contents. `size` does not change inset row density; use content composition rather than a fixed height.
-- **`columnDividers`** is off by default and applies only to inset tables. It separates body columns, not the header labels. It is not a horizontal-border variant.
-
-Existing imports (`Thead`, `Th`, `Tbody`, `Row`, `Cell`, `TxtCell`, `EntryCell`, and `DateTimeCell`) keep working. These parts also read the inset variant from the table, so opting into it does not require switching to compound names.
-
-The two header shapes are intentionally different:
-
-```tsx
-<Table>
-  <Thead>
-    <Th>Name</Th>
-    <Th>Status</Th>
-  </Thead>
-  <Tbody>{rows}</Tbody>
-</Table>
-
-<Table variant="inset">
-  <Table.Header>
-    <Table.Row>
-      <Table.Head>Name</Table.Head>
-      <Table.Head>Status</Table.Head>
-    </Table.Row>
-  </Table.Header>
-  <Table.Body>{rows}</Table.Body>
-</Table>
-```
-
-`Thead` renders both `thead` and its `tr`, preserving its original API. `Table.Header` renders only `thead`, so you supply `Table.Row` explicitly. Do not put a row inside `Thead`; that would nest two `tr` elements.
-
-<Canvas of={TableStories.Default} />
-
 ## Parts and props
 
-The recipes below use `variant="inset"`. Every compound part spreads the rest of its props onto its element, so `id`, `aria-*`, `data-*`, `ref`, event handlers, and `colSpan` work the way they do in plain HTML. `className` is for layout only: width, placement, and display. The look comes from the props below.
+Every compound part spreads the rest of its props onto its element, so `id`, `aria-*`, `data-*`, `ref`, event handlers, and `colSpan` work the way they do in plain HTML. `className` is for layout only: width, placement, and display. The look comes from the props below.
 
 ### `Table`
 
-Renders a `table`. The inset variant adds a raised card and horizontal scroll area around it.
+Renders a `table` inside a raised card and a horizontal scroll area.
 
-- `variant?: 'default' | 'inset'`, default `'default'`.
-- `size?: 'default' | 'small'`, default `'default'`; applies to the default variant.
-- In inset mode, `className` applies to the outer card, while `style`, `ref`, events, and native table attributes apply to the `table`. In default mode, both `className` and `style` apply to the `table`.
-- `columnDividers?: boolean` draws a 1px line between columns.
+- `className` applies to the outer card, while `style`, `ref`, events, and native table attributes apply to the `table`.
+- `columnDividers?: boolean`, off by default, draws a 1px line between body columns, not between the header labels.
 - Name the table with `aria-label`, or with `aria-labelledby` pointing at the visible heading.
 
 ### `Table.Header`
 
-Renders `thead`. Holds one header row.
+Renders `thead`. Holds one `Table.Row`.
 
 ### `Table.Body`
 
-Renders `tbody` (the same component as `Tbody`). In inset mode it holds the data rows, rounds the top of the first row, and separates rows with a 1px gap.
+Renders `tbody`. Holds the data rows, rounds the top of the first row, and separates rows with a 1px gap.
 
 ### `Table.Row`
 
-Renders `tr` (the same component as `Row`). The default variant preserves existing `selected`, `isActive`, and row-action behavior; `selected` has no effect in inset tables. In inset mode a row that contains a `Table.RowLink` highlights on hover and keyboard focus.
+Renders `tr`. A row that contains a `Table.RowLink` or `Table.RowButton` highlights on hover and keyboard focus.
 
 ### `Table.Head`
 
-Renders `th` (the same component as `Th`). The alignment below applies to inset tables.
+Renders `th`.
 
 - `align?: 'start' | 'center' | 'end'`, default `'start'`. Use `'end'` for numeric columns.
 - Set `aria-sort` on a sortable column.
 
 ### `Table.Cell`
 
-Renders `td` (the same component as `Cell`). In inset mode it renders children directly, without the legacy flex wrapper. The props below apply to inset tables.
+Renders `td`.
 
 - `align?: 'start' | 'center' | 'end'`, default `'start'`. Use `'end'` for numbers, matching the column's head.
 - `tone?: 'ink' | 'muted'`, default `'ink'`. Leave data cells at `'ink'`; see **Text color** below for when `'muted'` applies.
@@ -160,8 +122,6 @@ The prop type is exported as `TablePaginationProps`.
 
 ## Sizing and layout
 
-The following sizing rules apply to the inset variant.
-
 **Row height comes from the content.** Every row is at least 36px tall, the same as a `DataList` row, so rows stay even when one of them holds a button. A cell with two lines of text or a wrapped paragraph makes its row taller. The header row is 40px.
 
 **Columns size to their content.** The widest value in a column sets its width. To give the spare width to one column, put `className="w-full"` on its `Table.Head`. For a fixed width, put a width class such as `w-32` on the head, or use a native `<colgroup>`.
@@ -188,7 +148,7 @@ The following sizing rules apply to the inset variant.
 
 **Numbers use tabular figures** across the whole table, so digits line up from row to row without an extra class.
 
-**Wide tables scroll sideways** inside the card instead of widening the page. Inset tables are keyboard-focusable: Tab to the table, then use the arrow keys to scroll its overflow area. Row links and cell controls remain subsequent Tab stops. The native `tabIndex` prop can override this, but do not remove the only focusable element from a read-only scroll area.
+**Wide tables scroll sideways** inside the card instead of widening the page. Tables are keyboard-focusable: Tab to the table, then use the arrow keys to scroll its overflow area. Row links and cell controls remain subsequent Tab stops. The native `tabIndex` prop can override this, but do not remove the only focusable element from a read-only scroll area.
 
 ## Recipes
 
@@ -211,10 +171,10 @@ Stack two elements in the cell. Use `Txt` for the second line so it takes the ca
 
 Keep one row per record. `columnDividers` draws a 1px line between columns. Inputs, switches, and selects work in any cell. Numeric inputs follow the number rule: right-align the column.
 
-<Canvas of={TableStories.InsetComposition} />
+<Canvas of={TableStories.Composition} />
 
 ```tsx
-<Table variant="inset" columnDividers aria-labelledby="agent-usage">
+<Table columnDividers aria-labelledby="agent-usage">
   <Table.Header>
     <Table.Row>
       <Table.Head>Agent</Table.Head>
@@ -252,7 +212,7 @@ Avoid `rowSpan` for grouping. Merged cells are hard to scan and read out of orde
 
 Put a `Table.RowLink` in the cell that names the row. It is a real link: Tab reaches it, Enter follows it, and Cmd-click opens it in a new tab. A click anywhere else in the row follows it too, and the row highlights on hover and keyboard focus. Buttons, links, menus, inputs, and other focusable controls in the same row keep their own clicks, and selecting text in the row does not follow the link, with no extra code. Cmd-click, Ctrl-click, Shift-click and middle-click open a new tab from the link itself only: browsers open no tab for a click handed on by a script, so those clicks elsewhere in the row do nothing.
 
-<Canvas of={TableStories.InsetLinkedRows} />
+<Canvas of={TableStories.LinkedRows} />
 
 ```tsx
 <Table.Row>
@@ -274,7 +234,7 @@ Use one `Table.RowLink` per row. For a row that opens something on the page inst
 
 When clicking a row opens a drawer, dialog, or side panel instead of navigating, use `Table.RowButton`. It behaves like `Table.RowLink`: a click anywhere else in the row activates it, the row highlights on hover and focus, and other controls in the row keep their own clicks. Enter and Space activate it.
 
-<Canvas of={TableStories.InsetRowButtons} />
+<Canvas of={TableStories.RowButtons} />
 
 ```tsx
 <Table.Row>
@@ -285,13 +245,13 @@ When clicking a row opens a drawer, dialog, or side panel instead of navigating,
 </Table.Row>
 ```
 
-Use one `Table.RowLink` or `Table.RowButton` per row, never both. Whole-row targets need `variant="inset"`; in a default table they render as a plain link or button in their cell. Never put `onClick` on `Table.Row` itself: a `tr` can't take keyboard focus, so the row would only work with a mouse.
+Use one `Table.RowLink` or `Table.RowButton` per row, never both. Never put `onClick` on `Table.Row` itself: a `tr` can't take keyboard focus, so the row would only work with a mouse.
 
 ### Showing and hiding columns
 
 Columns are just the cells you render, so the caller keeps the visible set and renders the matching `Table.Head` and `Table.Cell`s. A `DropdownMenu` with `CheckboxItem`s in the `ActionRow` is the control. Keep the first column, which names the row, always visible.
 
-<Canvas of={TableStories.InsetColumnPicker} />
+<Canvas of={TableStories.ColumnPicker} />
 
 ```tsx
 const [hidden, setHidden] = useState<ReadonlySet<ColumnId>>(new Set());
@@ -320,7 +280,7 @@ const visible = columns.filter(column => !hidden.has(column.id));
   </DropdownMenu.Content>
 </DropdownMenu>
 
-<Table variant="inset" aria-label="Credit history">
+<Table aria-label="Credit history">
   <Table.Header>
     <Table.Row>
       {visible.map(column => (
@@ -350,7 +310,7 @@ To remember the choice across visits, store the hidden set where the page keeps 
 
 Controls go in an `ActionRow` above the table: search and filters in `ActionRow.Start`, everything else in `ActionRow.End`. When the table has an `ActionRow`, put section links such as “Open billing portal” at the end of it rather than beside the heading, so every control sits on one line above the table. Filter the rows yourself and render the empty row when nothing matches.
 
-<Canvas of={TableStories.InsetSearchAndFilter} />
+<Canvas of={TableStories.SearchAndFilter} />
 
 ```tsx
 <ActionRow>
@@ -369,18 +329,18 @@ Controls go in an `ActionRow` above the table: search and filters in `ActionRow.
     />
   </ActionRow.End>
 </ActionRow>
-<Table variant="inset" aria-labelledby="credit-history">…</Table>
+<Table aria-labelledby="credit-history">…</Table>
 ```
 
 For filters on several fields, use `PropertyFilterCreator`, and show the applied filters with `PropertyFilterApplied`.
 
-<Canvas of={TableStories.InsetPropertyFilter} />
+<Canvas of={TableStories.PropertyFilter} />
 
 ### Sorting
 
 Keep the sort in your own state, sort the rows before rendering them, and put a `Table.SortButton` in each sortable `Table.Head`. Set `aria-sort` on the head so screen readers announce the order.
 
-<Canvas of={TableStories.InsetSorting} />
+<Canvas of={TableStories.Sorting} />
 
 ```tsx
 <Table.Head align="end" aria-sort={sort.key === 'balance' ? sort.direction : 'none'}>
@@ -396,7 +356,7 @@ When the server sorts, keep the sort in the URL with `useUrlSort` from `@mastra/
 
 ### Pagination
 
-<Canvas of={TableStories.InsetPagination} />
+<Canvas of={TableStories.Pagination} />
 
 The caller owns the page, the page size, and the rows. Filter and sort the full list first, then slice it. Reset to the first page whenever the search, filters, sort, or page size changes, so a shorter result never strands someone on an empty page.
 
@@ -419,7 +379,6 @@ const pageCredits = filtered.slice(page * pageSize, (page + 1) * pageSize);
   }}
 />
 <Table
-  variant="inset"
   aria-label="Credit history"
   footer={
     <Table.Pagination
@@ -443,16 +402,16 @@ For a cursor API that only reports whether more rows exist, pass `hasMore` inste
 
 With many pages, the first and last stay visible and the rest collapse around the current page:
 
-<Canvas of={TableStories.InsetPaginationManyPages} />
+<Canvas of={TableStories.PaginationManyPages} />
 
 ### Loading
 
 Render the real header right away and fill the body with `SkeletonText` placeholders, one per cell. Set `aria-busy` on the table while it loads. The header and the surface stay put when the data arrives.
 
-<Canvas of={TableStories.InsetLoading} />
+<Canvas of={TableStories.Loading} />
 
 ```tsx
-<Table variant="inset" aria-labelledby="credit-history" aria-busy={isLoading}>
+<Table aria-labelledby="credit-history" aria-busy={isLoading}>
   <CreditHeader />
   <Table.Body>
     {isLoading
@@ -474,7 +433,7 @@ Render the real header right away and fill the body with `SkeletonText` placehol
 
 Keep the header and render one row with a cell that spans every column. Say what is empty, and keep the table on the page so nothing jumps when rows appear.
 
-<Canvas of={TableStories.InsetEmpty} />
+<Canvas of={TableStories.Empty} />
 
 ```tsx
 <Table.Row>
@@ -492,13 +451,13 @@ When the table is the only thing on the page and there has never been any data, 
 - `Table.Head` renders `th`, so a screen reader reads the column name with each cell. Give an icon-only column a hidden label: `<Table.Head><span className="sr-only">Actions</span></Table.Head>`.
 - A row link's text is what screen readers announce, so put it in the cell that names the row: the project name, not the price.
 - Give every icon button in a row an `aria-label` that names the row, such as `More actions for support-agent`.
-- For an inset navigation row, do not put `onClick` on `Table.Row`. Use `Table.RowLink` for native navigation, Cmd-click, and an accessible link name. The existing legacy row-action behavior remains available but is not a substitute for a link.
+- For a navigation row, do not put `onClick` on `Table.Row`. Use `Table.RowLink` for native navigation, Cmd-click, and an accessible link name.
 - Set `aria-sort` on sortable heads and `aria-busy` on a table that is loading.
 - Keep `Table.Pagination` outside the table markup, and name it with `aria-label` when a page has more than one pager. The current page is marked with `aria-current="page"`.
 
 ## Avoid
 
 - Restyling a part with `className`: colors, text sizes, padding, heights, borders, radius, or shadows. Use `align`, `tone`, and `columnDividers`, or compose the content. If a table needs a look the props do not cover, ask for a new prop.
-- Wrapping an inset `Table` in a `Card`. The table already draws its own raised surface.
+- Wrapping a `Table` in a `Card`. The table already draws its own raised surface.
 - Joining several facts in one cell with `·`. Give each fact its own column.
 - Adding TanStack Table to sort or filter a few dozen rows. In the caller that is a `.toSorted()` and a `.filter()`.

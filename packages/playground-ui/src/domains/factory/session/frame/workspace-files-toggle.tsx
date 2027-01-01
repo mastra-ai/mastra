@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import { SessionPanelToggle } from '../panel-frame';
-import { cardRadiusClass, cardWidthStyle, popoverSizeClass } from '../thread/workspace-viewer/layout';
+import { PanelStack } from '../panel-stack';
+import {
+  cardRadiusClass,
+  cardWidthStyle,
+  popoverCardHeightClass,
+  popoverTrackClass,
+  popoverWidthClass,
+} from '../thread/workspace-viewer/layout';
 import type { WorkspacePanelSize } from '../thread/workspace-viewer/layout';
 import { useWorkspacePanel } from './use-workspace-panel';
 
@@ -8,6 +15,7 @@ import { WorkspaceFilesContent } from './workspace-files-content';
 import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { IconSidebarSimpleRightWide } from '@/ds/icons/central/IconSidebarSimpleRightWide';
+import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 export function WorkspaceFilesToggle() {
@@ -36,11 +44,22 @@ export function WorkspaceFilesToggle() {
         sideOffset={8}
         style={cardWidthStyle}
         padding="flush"
-        fill
-        animateSize
-        className={cn(cardRadiusClass, popoverSizeClass[size])}
+        cards
+        className={cn(cardRadiusClass, popoverTrackClass, popoverWidthClass[size])}
       >
-        <WorkspaceFilesContent visible={open} onSizeChange={setSize} />
+        <PanelStack
+          full={size !== 'compact'}
+          card={{
+            className: cn(
+              overlaySurfaceStyle,
+              cardRadiusClass,
+              popoverCardHeightClass[size],
+              'transition-[height] duration-360 ease-out-custom [interpolate-size:allow-keywords] motion-reduce:transition-none',
+            ),
+          }}
+        >
+          <WorkspaceFilesContent visible={open} onSizeChange={setSize} />
+        </PanelStack>
       </PopoverContent>
     </Popover>
   );

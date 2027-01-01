@@ -12,9 +12,10 @@ export function refreshWorkspaceAfterRun(queryClient: QueryClient, workspacePath
 }
 
 /**
- * After a tool that can change files finishes: mark the Files tab's folders and open file stale,
- * so what's on screen refetches. The file index lists every path in one read, so even on screen
- * it only goes stale, and is read again when the viewer next reaches for Go to file.
+ * After a tool that can change files finishes: mark the viewer's folders, open file and diffs stale,
+ * so what's on screen refetches. The file index lists every path in one read and the overview's
+ * changes run git in every checkout, so those only go stale, even on screen, and are read again when
+ * the viewer next reaches for them.
  */
 export function refreshWorkspaceFiles(queryClient: QueryClient, workspacePath: string): void {
   const fileIndex = hashKey(factoryWebKeys.workspaceFileIndex(workspacePath));
@@ -27,6 +28,12 @@ export function refreshWorkspaceFiles(queryClient: QueryClient, workspacePath: s
     refetchType: 'none',
   });
   void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceFileScope(workspacePath) });
+  void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspacePatchesScope(workspacePath) });
+  void queryClient.invalidateQueries({
+    queryKey: factoryWebKeys.workspaceChanges(workspacePath),
+    exact: true,
+    refetchType: 'none',
+  });
 }
 
 /** Refreshes a workspace's cached reads after the session changes it. */

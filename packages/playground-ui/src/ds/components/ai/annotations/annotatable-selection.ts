@@ -1,7 +1,7 @@
 import { escapeRegExp } from '@/lib/string';
 
-/** Every `Message` marks its content with this slot, in Studio and Factory alike. */
-const ANNOTATABLE_SELECTOR = '[data-slot="message-content"]';
+/** Every `Message` marks its content with this slot, in Studio and Factory alike. A host opts one out from above. */
+const ANNOTATABLE_SELECTOR = '[data-slot="message-content"]:not([data-annotatable="false"] *)';
 
 export interface AnnotatablePart {
   element: Element;

@@ -11,7 +11,14 @@ import type { SwapBufferedToActiveResult } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BufferingCoordinator } from '../buffering-coordinator';
-import { getOMFlagWriteKey, getOMLockKey, isInOMCommit, runOMCommit, waitingOMCommits } from '../commit-queue';
+import {
+  getOMFlagWriteKey,
+  getOMLockKey,
+  isInOMCommit,
+  runOMCommit,
+  runOMFlagWrite,
+  waitingOMCommits,
+} from '../commit-queue';
 import { AsyncBufferObservationStrategy } from '../observation-strategies/async-buffer';
 import { ObservationalMemory } from '../observational-memory';
 
@@ -48,11 +55,15 @@ function message(
 
 function createOM(
   storage: InMemoryMemory,
-  opts: { bufferTokens?: number | false; reflection?: { observationTokens: number; bufferActivation?: number } } = {},
+  opts: {
+    scope?: 'thread' | 'resource';
+    bufferTokens?: number | false;
+    reflection?: { observationTokens: number; bufferActivation?: number };
+  } = {},
 ) {
   const om = new ObservationalMemory({
     storage,
-    scope: 'thread',
+    scope: opts.scope ?? 'thread',
     observation: { model: 'openai/gpt-4o-mini', messageTokens: 1_000, bufferTokens: opts.bufferTokens ?? 200 },
     reflection: { model: 'openai/gpt-4o-mini', ...(opts.reflection ?? { observationTokens: 2_000 }) },
   });
@@ -132,6 +143,74 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe.each(['thread', 'resource'] as const)('a %s ID that ends with ":buffering-flag"', scope => {
+  /** Two unrelated threads and resources, where one scoped ID is the other plus the flag suffix. */
+  async function setup() {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage, { scope, bufferTokens: false });
+    const conversation = async (id: string) => {
+      const threadId = scope === 'thread' ? id : randomUUID();
+      const resourceId = scope === 'resource' ? id : randomUUID();
+      const now = new Date();
+      await storage.saveThread({ thread: { id: threadId, resourceId, title: id, createdAt: now, updatedAt: now } });
+      const record = await om.getOrCreateRecord(threadId, resourceId);
+      return {
+        key: getOMLockKey(scope, threadId, resourceId),
+        savePendingTokens: (pendingTokens: number, abortSignal?: AbortSignal) =>
+          om.setPendingMessageTokens({ recordId: record.id, threadId, resourceId, pendingTokens, abortSignal }),
+        pendingTokens: async () => (await om.getOrCreateRecord(threadId, resourceId)).pendingMessageTokens,
+      };
+    };
+    const id = randomUUID();
+    return { plain: await conversation(id), suffixed: await conversation(`${id}:buffering-flag`) };
+  }
+
+  const outcomeOf = (write: Promise<void>) =>
+    Promise.race([write.then(() => 'ended'), sleep(300).then(() => 'waiting')]);
+
+  it('does not hold up a step on the unsuffixed ID while its own commit is slow', async () => {
+    const { plain, suffixed } = await setup();
+    const gate = deferred();
+    const slowCommit = runOMCommit(suffixed.key, () => gate.promise);
+
+    const step = plain.savePendingTokens(1_234);
+    const outcome = await outcomeOf(step);
+    gate.resolve();
+    await Promise.all([slowCommit, step]);
+
+    expect(outcome).toBe('ended');
+  });
+
+  it('saves its pending tokens while a flag write on the unsuffixed ID is slow', async () => {
+    const { plain, suffixed } = await setup();
+    const gate = deferred();
+    const slowFlagWrite = runOMFlagWrite(plain.key, () => gate.promise);
+
+    const step = suffixed.savePendingTokens(1_234);
+    const outcome = await outcomeOf(step);
+    gate.resolve();
+    await Promise.all([slowFlagWrite, step]);
+
+    expect(outcome).toBe('ended');
+  });
+
+  it('keeps the pending tokens of a step aborted while a flag write on the unsuffixed ID is slow', async () => {
+    const { plain, suffixed } = await setup();
+    const gate = deferred();
+    const slowFlagWrite = runOMFlagWrite(plain.key, () => gate.promise);
+
+    const abort = new AbortController();
+    const step = suffixed.savePendingTokens(1_234, abort.signal).catch(() => {});
+    await sleep(50);
+    abort.abort(new Error('aborted'));
+    await step;
+    gate.resolve();
+    await slowFlagWrite;
+
+    expect(await suffixed.pendingTokens()).toBe(1_234);
+  });
 });
 
 describe('OM commit queue with real ObservationalMemory', () => {

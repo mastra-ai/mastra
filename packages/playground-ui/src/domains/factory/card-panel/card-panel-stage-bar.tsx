@@ -9,7 +9,7 @@ import {
   useCardMoves,
 } from '../index';
 import type { CardStagePhase, PullRequestSubscription } from '../index';
-import { phaseRunnerName } from '../rules/phase-summary';
+import { agentAtWork } from '../rules/phase-summary';
 import type { CardControls } from './card-controls';
 import { cardStages, stageBlockReason, stageDescription } from './card-stage-bar';
 import type { StageStep } from './card-stage-bar';
@@ -50,8 +50,7 @@ export function CardPanelStageBar({
   });
   const stages = cardStages(item, board);
   if (!stages) return null;
-  // Only a working phase runs an agent; a card resting or done has none at work.
-  const agent = stages.current.kind === 'working' ? phaseRunnerName(stages.current, data.agents) : undefined;
+  const agent = agentAtWork(stages.current, data.agents);
 
   const held = (phase: InstalledPhaseInfo) => !canMoveTo(owner.kind, phase.kind);
   const shared = (phase: InstalledPhaseInfo, blockedReason?: string): CardStagePhase => ({

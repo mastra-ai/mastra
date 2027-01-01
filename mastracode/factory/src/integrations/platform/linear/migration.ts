@@ -132,6 +132,11 @@ export class PlatformLinearMigration {
     return this.#migratedConnections.get(connectionId) ?? null;
   }
 
+  /** Whether a connection can be reauthorized in place: Nango can't do that for one the migration imported. */
+  reconnectable(connectionId: string): boolean {
+    return this.#statusKnown && !this.#migratedConnections.has(connectionId);
+  }
+
   /** Reads the platform's migration status and updates {@link state}. */
   async refreshStatus(): Promise<LinearMigrationState> {
     const { pending, notLinked } = await this.#needed();

@@ -65,7 +65,7 @@ describe('VercelSandboxProcessManager', () => {
     expect(runCommand).toHaveBeenCalledTimes(1);
     const params = runCommand.mock.calls[0]![0];
     expect(params.cmd).toBe('sh');
-    expect(params.args).toEqual(['-c', 'echo hello']);
+    expect(params.args.at(-1)).toBe('echo hello');
     expect(params.detached).toBe(true);
 
     const result = await handle.wait();

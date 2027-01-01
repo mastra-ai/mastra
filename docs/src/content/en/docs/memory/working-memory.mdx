@@ -299,7 +299,7 @@ Schema-based working memory uses **merge semantics**, meaning the agent only nee
 
 ### Concurrent updates
 
-With `scope: 'resource'` and a storage adapter that supports atomic merges (currently `@mastra/pg`), each merge runs inside a row-locked database transaction. Concurrent updates to different fields from separate processes are all kept. Other adapters merge in the application, which only serializes writers inside a single process.
+With `scope: 'resource'`, updates to different fields from several processes are all kept if the storage supports atomic merges. Otherwise, only updates from the same process are safe.
 
 To merge a partial update from your own code, call `memory.mergeWorkingMemory()`:
 

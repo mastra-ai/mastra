@@ -13,6 +13,7 @@ import type {
   FactoryRuleRejectionCode,
   FactoryDispatchFailureCode,
 } from '@internal/factory-contract';
+import { PROVIDER_AUTH_REQUIRED_ERROR } from '@mastra/code-sdk/auth/provider-auth-error';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type {
   AgentController,
@@ -250,10 +251,21 @@ function httpStatus(error: unknown): number | undefined {
   return 'status' in error && typeof error.status === 'number' ? error.status : undefined;
 }
 
+const OBSERVATIONAL_MEMORY_PROCESSOR = 'observational-memory';
+// The model resolver's wording. A memory failure reports it as text only, without the error's name.
+const NO_USABLE_CREDENTIAL = /\bno usable \S+ credential is available\b/i;
+
+function isSignInRequired(error: unknown): boolean {
+  return error instanceof Error && error.name === PROVIDER_AUTH_REQUIRED_ERROR;
+}
+
 function runErrorCode(error: unknown, message: string): FactoryDispatchFailureCode {
   const lower = message.toLowerCase();
   if (lower.includes(CREDENTIAL_RESOLUTION_FAILURE)) {
     return lower.includes(NO_AUTHENTICATED_USER) ? 'run_user_unauthenticated' : 'run_credentials_unavailable';
+  }
+  if (isSignInRequired(error) || isSignInRequired(causeOf(error)) || NO_USABLE_CREDENTIAL.test(message)) {
+    return 'run_sign_in_required';
   }
   const status = httpStatus(error) ?? httpStatus(causeOf(error));
   if (status === 401 || status === 403) return 'run_credentials_unavailable';
@@ -358,6 +370,7 @@ function watchRun(
   let omFailure: string | undefined;
   // The run's own error event precedes its `agent_end: 'error'` and is the only place the cause appears.
   let runError: unknown;
+  let stoppedByProcessor = false;
   // Re-armed before a redelivery so the second send waits on its own run's
   // ending rather than seeing the one that already resolved.
   const arm = () => {
@@ -365,6 +378,7 @@ function watchRun(
     supersededAtEnd = undefined;
     omFailure = undefined;
     runError = undefined;
+    stoppedByProcessor = false;
     agentEnd = new Promise<void>(resolve => {
       resolveAgentEnd = resolve;
     });
@@ -379,6 +393,8 @@ function watchRun(
     }
     if (event.type === 'error') {
       runError = event.error;
+      // Observational memory also ends a run this way when storage or its model fails, which a retry can fix.
+      stoppedByProcessor = event.finishReason === 'tripwire' && event.processorId !== OBSERVATIONAL_MEMORY_PROCESSOR;
       return;
     }
     if (event.type === 'om_observation_failed' || event.type === 'om_buffering_failed') {
@@ -459,6 +475,10 @@ function watchRun(
           `${label} terminal event was not observed before timeout.`,
         );
       }
+      if (endReason === 'error' && stoppedByProcessor) {
+        const reason = runError instanceof Error ? runError.message : String(runError);
+        throw new RunEndedInError('run_stopped_by_processor', `${label} was stopped: ${reason}`, { cause: runError });
+      }
       if (endReason === 'error') throw runErrorFailure(label, runError);
       if (endReason === 'aborted') {
         if (await stopRequested?.()) throw new FactoryRunStopped();
@@ -470,6 +490,7 @@ function watchRun(
         // account) fail terminally so retries stop hammering a run that can
         // never succeed until the configuration changes.
         if (omFailure) {
+          if (NO_USABLE_CREDENTIAL.test(omFailure)) throw runErrorFailure(label, omFailure);
           if (isPermanentProviderRejection(omFailure)) {
             throw new FactoryDispatchError(
               'run_configuration_invalid',

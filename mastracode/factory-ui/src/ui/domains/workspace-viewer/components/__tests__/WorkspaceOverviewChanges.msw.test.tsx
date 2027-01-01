@@ -6,7 +6,7 @@ import type { WorkspaceChange, WorkspaceChanges } from '@internal/factory-contra
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { WorkspacePanelPage } from '../../context/WorkspacePanelContext';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 import userEvent from '@testing-library/user-event';
 
 const WORKSPACE = '/workspace/overview-changes';
@@ -34,49 +34,45 @@ const modified = (path: string, additions: number, deletions: number): Workspace
 });
 
 describe('workspace overview of the branch’s changes', () => {
-  it('names each file of a small change, conflicts first', async () => {
+  it('says how many lines a small change touches and puts what conflicts first', async () => {
     serveChanges([
       modified('packages/core/src/retry.test.ts', 96, 0),
       { path: 'packages/core/src/retry.ts', status: 'conflicted' },
       modified('CHANGELOG.md', 3, 1),
     ]);
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     const changes = await screen.findByRole('button', { name: 'Changes, 3 files, 1 conflict' });
-    const files = within(changes)
-      .getAllByTitle(/\.(ts|md)$/)
-      .map(row => row.getAttribute('title'));
+    expect(changes).toHaveAccessibleDescription(/99 additions and 1 deletion$/);
+    const files = Array.from(changes.querySelectorAll('[data-path]'), tile => tile.getAttribute('data-path'));
     expect(files).toEqual(['packages/core/src/retry.ts', 'packages/core/src/retry.test.ts', 'CHANGELOG.md']);
-    expect(changes).toHaveTextContent('+99');
-    expect(changes).toHaveTextContent('1 conflict');
+    expect(within(screen.getByRole('region', { name: 'Workspace' })).getByText('1 conflict')).toBeInTheDocument();
   });
 
-  it('draws a large change as tiles and counts the files it has no room for', async () => {
+  it('counts the files of a large change it draws no tile for', async () => {
     serveChanges(Array.from({ length: 150 }, (_, index) => modified(`src/file-${index}.ts`, index, 1)));
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     const changes = await screen.findByRole('button', { name: 'Changes, 150 files' });
-    expect(changes).toHaveTextContent('150 files');
-    // Two rows of 25 tiles fill the dock's 308px: 10px tiles 2px apart.
-    expect(changes).toHaveTextContent('+100 more');
-    expect(within(changes).queryByText('file-0.ts')).not.toBeInTheDocument();
+    expect(changes.querySelectorAll('[data-path]')).toHaveLength(4);
+    expect(changes).toHaveTextContent('+146');
   });
 
   it('names the file under a tile the viewer points at', async () => {
-    serveChanges(Array.from({ length: 150 }, (_, index) => modified(`src/file-${index}.ts`, index, 1)));
+    serveChanges([modified('README.md', 1, 0), modified('src/retry.ts', 7, 2)]);
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-    const changes = await screen.findByRole('button', { name: 'Changes, 150 files' });
-    const tile = changes.querySelector('[data-path="src/file-7.ts"]');
-    if (!(tile instanceof HTMLElement)) throw new Error('No tile for src/file-7.ts');
+    const changes = await screen.findByRole('button', { name: 'Changes, 2 files' });
+    const tile = changes.querySelector('[data-path="src/retry.ts"]');
+    if (!(tile instanceof HTMLElement)) throw new Error('No tile for src/retry.ts');
     await user.hover(tile);
 
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('file-7.ts');
+    expect(tooltip).toHaveTextContent('retry.ts');
     expect(tooltip).toHaveTextContent('src');
     expect(tooltip).toHaveTextContent('+7');
   });
@@ -84,23 +80,22 @@ describe('workspace overview of the branch’s changes', () => {
   it('says so when the branch changed nothing', async () => {
     serveChanges([]);
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toHaveTextContent('No changes');
   });
 
-  it('calls a checkout git could not read unavailable, without blaming the sandbox', async () => {
+  it('offers only the files of a checkout git could not read, without blaming the sandbox', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
         HttpResponse.json({ workspacePath: WORKSPACE, available: false, reason: 'unreadable', changes: [] }),
       ),
     );
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-    expect(await screen.findByRole('button', { name: 'Changes, unavailable' })).toHaveTextContent(
-      'Changes unavailable',
-    );
+    expect(await screen.findByRole('button', { name: 'Show files' })).toBeEnabled();
+    expect(screen.queryByText('Changes unavailable')).not.toBeInTheDocument();
     expect(screen.queryByText(/sandbox/i)).not.toBeInTheDocument();
   });
 });
@@ -108,27 +103,32 @@ describe('workspace overview of the branch’s changes', () => {
 describe('workspace overview of the card’s own pull request', () => {
   const page: WorkspacePanelPage = {
     subject: lead => lead,
-    overview: workspace =>
-      workspace?.({
-        changeRequest: {
-          badge: <a href="https://github.com/mastra-ai/mastra/pull/30895">#30895</a>,
-          status: 'open',
-        },
-      }),
+    overview: () => <a href="https://github.com/mastra-ai/mastra/pull/30895">#30895</a>,
+    panels: workspace => workspace?.({ repository: 'mastra-ai/mastra' }),
   };
 
   it.each([
-    ['while the branch details load', () => delay('infinite')],
-    ['when the branch details fail to load', () => HttpResponse.json({ error: 'boom' }, { status: 500 })],
-  ])('keeps the pull request reachable %s', async (_, answer) => {
-    serveChanges([]);
+    [
+      'while the branch details load',
+      () => delay('infinite'),
+      () => screen.findByLabelText('Loading workspace details'),
+    ],
+    [
+      'when the branch details fail to load',
+      () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+      () => screen.findByText('Branch details unavailable'),
+    ],
+  ])('keeps the pull request and the changes reachable %s', async (_, answer, branchRow) => {
+    serveChanges([modified('README.md', 1, 0)]);
     server.use(http.get(SESSION_URL, answer));
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} sessionId={SESSION_ID} page={page} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} sessionId={SESSION_ID} page={page} />);
 
-    expect(await screen.findByRole('link', { name: '#30895' })).toHaveAttribute(
+    expect(await branchRow()).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '#30895' })).toHaveAttribute(
       'href',
       'https://github.com/mastra-ai/mastra/pull/30895',
     );
+    expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeEnabled();
   });
 });

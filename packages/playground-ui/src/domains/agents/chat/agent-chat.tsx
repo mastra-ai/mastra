@@ -72,7 +72,12 @@ export function AgentChat({
   if (emptyMessagesRef.current.threadId !== threadId) {
     emptyMessagesRef.current = { threadId, messages: [] };
   }
-  const messages = data?.messages ?? emptyMessagesRef.current.messages;
+  // A thread id that has no messages yet (e.g. a session URL) 404s; that's an empty conversation.
+  const missingThread = error instanceof MastraClientError && error.status === 404;
+  // Once the server refuses the thread, the messages kept from an earlier visit don't count anymore.
+  const isRefused = missingThread || (error instanceof MastraClientError && [401, 403].includes(error.status));
+  const history = isRefused ? undefined : data;
+  const messages = history?.messages ?? emptyMessagesRef.current.messages;
   const loadOlderMessages = () => {
     if (!isFetchingNextPage) void fetchNextPage();
   };
@@ -87,13 +92,11 @@ export function AgentChat({
     refreshThreadList,
     runOptionsSlot,
     isHistoryLoading: isMessagesLoading,
-    onLoadPrevious: hasNextPage ? loadOlderMessages : undefined,
+    onLoadPrevious: history && hasNextPage ? loadOlderMessages : undefined,
     isLoadingPrevious: isFetchingNextPage,
   };
 
-  // A thread id that has no messages yet (e.g. a session URL) 404s; that's an empty conversation.
-  const missingThread = error instanceof MastraClientError && error.status === 404;
-  if (error && !data && !missingThread) {
+  if (error && !history && !missingThread) {
     return (
       <div role="alert">
         <Txt>Could not load conversation.</Txt>

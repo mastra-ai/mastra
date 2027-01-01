@@ -88,7 +88,8 @@ export interface McpHttpOAuthConfig {
    * Optional pre-registered OAuth client ID. When omitted, Mastra Code
    * identifies itself with its Client ID Metadata Document URL, which
    * authorization servers supporting URL-based client IDs accept without
-   * any registration step.
+   * any registration step. Servers without that support get a dynamic
+   * registration when they offer one; otherwise set a pre-registered `clientId`.
    */
   clientId?: string;
   /** Optional pre-registered OAuth client secret */

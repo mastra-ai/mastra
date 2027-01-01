@@ -24,6 +24,7 @@ import { isFailedStreamChunk } from '../../processors/stream-reprocess';
 import type { WorkflowRunStatus } from '../../workflows';
 import { DelayedPromise, consumeStream } from '../aisdk/v5/compat';
 import type { ConsumeStreamOptions } from '../aisdk/v5/compat';
+import { parseToolCallArgs } from '../aisdk/v5/transform';
 import { isSignalChunkExcluded } from '../signal-exclusions';
 import type {
   ChunkType,
@@ -164,6 +165,15 @@ export function persistProcessorDataChunk(
   };
   addWriterDataPart(messageList, message);
 }
+
+type PendingToolCall = {
+  meta: ToolCallStreamingMeta;
+  args?: Record<string, unknown>;
+  argsParseError?: string;
+  streamed: boolean;
+  runId: string;
+  from: ToolCallChunk['from'];
+};
 
 type ToolCallStreamingMeta = {
   toolName: string;
@@ -718,16 +728,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    * Tool calls whose input stream ended without any deltas. Their args only arrive with the
    * final `tool-call` chunk, so they wait here instead of being emitted as a synthetic `{}` call.
    */
-  #pendingToolCalls: Record<
-    string,
-    {
-      meta: ToolCallStreamingMeta;
-      args: Record<string, unknown>;
-      streamed: boolean;
-      runId: string;
-      from: ToolCallChunk['from'];
-    }
-  > = Object.create(null);
+  #pendingToolCalls: Record<string, PendingToolCall> = Object.create(null);
   #toolCalls: LLMStepResult<OUTPUT>['toolCalls'] = [];
   #toolResults: LLMStepResult<OUTPUT>['toolResults'] = [];
   #warnings: LLMStepResult<OUTPUT>['warnings'] = [];
@@ -1020,7 +1021,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1054,7 +1055,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1087,7 +1088,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               getObservabilityContext(),
               options.requestContext,
               self.messageList,
-              0,
+              options.processorRetryCount ?? 0,
               {
                 custom: async (data, writerOptions) => {
                   persistProcessorDataChunk(
@@ -1146,10 +1147,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     const emitSyntheticToolCall = (
       controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
       toolCallId: string,
-      meta: ToolCallStreamingMeta,
-      args: Record<string, unknown>,
-      runId: string,
-      from: ToolCallChunk['from'],
+      { meta, args, argsParseError, runId, from }: PendingToolCall,
       truncated: boolean,
     ) => {
       const synthetic: ToolCallChunk = {
@@ -1160,6 +1158,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           toolCallId,
           toolName: meta.toolName,
           args,
+          ...(argsParseError ? { argsParseError } : {}),
           providerExecuted: meta.providerExecuted,
           providerMetadata: meta.providerMetadata,
           dynamic: meta.dynamic,
@@ -1185,7 +1184,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       const pending = self.#pendingToolCalls[toolCallId];
       if (!pending) return;
       delete self.#pendingToolCalls[toolCallId];
-      emitSyntheticToolCall(controller, toolCallId, pending.meta, pending.args, pending.runId, pending.from, truncated);
+      emitSyntheticToolCall(controller, toolCallId, pending, truncated);
     };
     const flushPendingToolCalls = (
       controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
@@ -1330,15 +1329,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               const toolCallId = chunk.payload.toolCallId;
               const meta = self.#toolCallStreamingMeta[toolCallId];
               const deltaParts = self.#toolCallArgsDeltas[toolCallId];
-              let args: Record<string, unknown> = {};
-              if (deltaParts?.length) {
-                try {
-                  const merged = deltaParts.join('');
-                  args = typeof merged === 'string' && merged.length > 0 ? JSON.parse(merged) : {};
-                } catch {
-                  args = {};
-                }
-              }
+              const argsText = deltaParts?.join('');
+              const { args, argsParseError } = argsText
+                ? parseToolCallArgs(argsText)
+                : { args: {}, argsParseError: undefined };
               delete self.#toolCallStreamingMeta[toolCallId];
               delete self.#toolCallArgsDeltas[toolCallId];
               delete self.#toolCallDeltaIdNameMap[toolCallId];
@@ -1349,6 +1343,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 self.#pendingToolCalls[toolCallId] = {
                   meta,
                   args,
+                  ...(argsParseError ? { argsParseError } : {}),
                   streamed: Boolean(deltaParts?.length),
                   runId: chunk.runId,
                   from: chunk.from,
@@ -1941,14 +1936,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   let processedEarlierText: string | undefined;
                   let processedEarlierMessage: MastraDBMessage | undefined;
                   try {
-                    self.messageList = await self.processorRunner.runOutputProcessors(
-                      self.messageList,
-                      resolveObservabilityContext(options),
-                      self.#options.requestContext,
-                      0,
-                      outputResultWriter,
-                      outputResult,
-                    );
+                    const { processorRunner } = self;
+                    const runProcessors = () =>
+                      processorRunner.runOutputProcessors(
+                        self.messageList,
+                        resolveObservabilityContext(options),
+                        self.#options.requestContext,
+                        0,
+                        outputResultWriter,
+                        outputResult,
+                      );
+                    const { whileSavingReply } = self.#options;
+                    self.messageList = await (whileSavingReply ? whileSavingReply(runProcessors) : runProcessors());
 
                     const responseMessages = self.messageList.get.response.db();
                     const resolvedProcessedStepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);

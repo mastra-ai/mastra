@@ -100,7 +100,10 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     expect(held.arrived()).toBe(2);
     expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     const refused = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
-    expect(String(refused.reason)).toContain('"same/x" already exists at that path');
+    expect(refused.reason).toMatchObject({
+      id: 'KNOWLEDGE_PAGE_PATH_TAKEN',
+      message: expect.stringContaining('"same/x" already exists at that path'),
+    });
     expect(await tree('same')).toEqual(['same', 'same/x']);
   });
 

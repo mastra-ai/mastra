@@ -79,6 +79,27 @@ export function equalsStateCopy(copy: unknown, value: unknown, seen = new Set<un
 }
 
 /**
+ * The top-level keys of `final` that a nested run changed since `base`, the parent state it started
+ * from. Compared as JSON, since either side may have been through storage. A key the nested run
+ * removed is left out, as in `rebaseNestedState`.
+ */
+export function changedNestedState(
+  base: Record<string, unknown>,
+  final: Record<string, unknown>,
+): Record<string, unknown> {
+  const baseJson = toJsonState(base);
+  const finalJson = toJsonState(final);
+  const changed: Record<string, unknown> = {};
+  for (const key of Object.keys(final)) {
+    const unchanged =
+      Object.hasOwn(base, key) &&
+      (baseJson && finalJson ? jsonEqual(baseJson[key], finalJson[key]) : equalsStateCopy(base[key], final[key]));
+    if (!unchanged) setKey(changed, key, final[key]);
+  }
+  return changed;
+}
+
+/**
  * The state a nested run hands back to its parent's step: the nested run's changes since `base`,
  * applied to the parent's current state `target`, so changes the parent's other steps made
  * meanwhile are kept.

@@ -178,11 +178,11 @@ Mastra's Babel plugin defers `new Mastra(...)` so that `env` is available when i
 ```typescript
 // ✅ Works — binding is inside new Mastra(), so it's deferred
 export const mastra = new Mastra({
-  storage: new D1Store({ binding: env.DB }),
+  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
 })
 
 // ❌ Breaks — env.DB is undefined at module load
-const storage = new D1Store({ binding: env.DB })
+const storage = new D1Store({ id: 'd1-storage', binding: env.DB })
 export const mastra = new Mastra({ storage })
 ```
 

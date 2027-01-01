@@ -631,6 +631,32 @@ describe('MastraAuthWorkos', () => {
     });
   });
 
+  describe('getUser', () => {
+    // A queued message's turn looks its sender up by ID, and FGA denies a user without memberships. (#32782)
+    it('returns the memberships FGA checks need, for a user who is not signed in', async () => {
+      mockGetUser.mockResolvedValueOnce({ id: 'user123', email: 'test@example.com' });
+      const memberships = [{ id: 'om-1', organizationId: 'org-1', role: { slug: 'admin' } }];
+      mockListOrganizationMemberships.mockResolvedValueOnce({
+        data: memberships,
+        autoPagination: vi.fn().mockResolvedValue(memberships),
+      });
+      const auth = new MastraAuthWorkos({
+        apiKey: mockApiKey,
+        clientId: mockClientId,
+        redirectUri: mockRedirectUri,
+        session: { cookiePassword: mockCookiePassword },
+        fetchMemberships: true,
+      });
+
+      expect(await auth.getUser('user123')).toMatchObject({
+        id: 'user123',
+        workosId: 'user123',
+        organizationId: 'org-1',
+        memberships: [{ id: 'om-1', organizationId: 'org-1' }],
+      });
+    });
+  });
+
   describe('getCurrentUser', () => {
     it('should not fetch memberships when fetchMemberships is disabled', async () => {
       mockWithAuth.mockResolvedValueOnce({
