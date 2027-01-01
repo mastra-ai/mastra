@@ -1,4 +1,4 @@
-import { AgentChannels, AgentControllerChannels } from '@mastra/core/channels';
+import { AgentChannels, AgentControllerChannels, CONTINUE_RUN_MESSAGE } from '@mastra/core/channels';
 import { RequestContext } from '@mastra/core/request-context';
 import { createSlackAdapter } from '@mastra/slack';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -454,7 +454,10 @@ describe('SlackIntegration pull request announcements', () => {
 
     // Error and preliminary results skip the card lookup.
     const get = vi.fn(async () => alertCard);
-    const skipped = setup('slack', { findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })), get });
+    const skipped = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get,
+    });
     await skipped.emit({ ...prResult, payload: { ...prResult.payload, isError: true } });
     await skipped.emit({ ...prResult, payload: { ...prResult.payload, preliminary: true } });
     expect(get).not.toHaveBeenCalled();
@@ -514,5 +517,72 @@ describe('SlackIntegration early typing status', () => {
       'is thinking...',
       '',
     ]);
+  });
+});
+
+describe('SlackIntegration ignorePrefixes', () => {
+  // A linked sender in a subscribed thread, on just enough storage for the real handlers to dispatch.
+  function subscribedThread(ignorePrefixes?: string[]) {
+    const getAccountLink = vi.fn().mockResolvedValue({ orgId: 'org-1', userId: 'user-1' });
+    const listThreads = vi.fn().mockResolvedValue({ threads: [{ id: 'thread-1', resourceId: 'channel:slack-1' }] });
+    const mastra = { getStorage: () => ({ getStore: async () => ({ listThreads }) }) };
+    const integration = new SlackIntegration({ signingSecret: 'secret', ignorePrefixes });
+    const handlers = integration.channels({ storage: { channelIdentity: { getAccountLink } } } as any).handlers!;
+    const thread = {
+      id: 'slack:C1:1.0',
+      adapter: { name: 'slack' },
+      channelId: 'C1',
+      isDM: false,
+      isSubscribed: vi.fn().mockResolvedValue(true),
+      post: vi.fn().mockResolvedValue({ id: 'msg-1' }),
+      postEphemeral: vi.fn().mockResolvedValue({ id: 'eph-1' }),
+      startTyping: vi.fn().mockResolvedValue(undefined),
+      mentionUser: (userId: string) => `<@${userId}>`,
+    } as any;
+    const send = async (text: string, isMention = false) => {
+      const defaultHandler = vi.fn();
+      const message = {
+        id: 'm1',
+        author: { userId: 'U1', userName: 'ana' },
+        text,
+        isMention,
+        attachments: [],
+        raw: { team_id: 'T1' },
+      };
+      await handlers.onSubscribedMessage!(thread, message as any, defaultHandler, {
+        mastra: mastra as any,
+        requestContext: new RequestContext(),
+        skipped: [],
+      });
+      return defaultHandler.mock.calls.length > 0;
+    };
+    return { send, getAccountLink, listThreads };
+  }
+
+  it('skips a message that starts with a configured word before looking anything up', async () => {
+    const { send, getAccountLink, listThreads } = subscribedThread(['off topic']);
+    expect(await send('Off topic: lunch?')).toBe(false);
+    expect(getAccountLink).not.toHaveBeenCalled();
+    expect(listThreads).not.toHaveBeenCalled();
+    expect(await send('off topics to cover today')).toBe(true);
+  });
+
+  it('sends a message starting with `aside` to the agent once the list replaces it', async () => {
+    expect(await subscribedThread().send('aside: lunch?')).toBe(false);
+    expect(await subscribedThread(['btw']).send('aside: lunch?')).toBe(true);
+    expect(await subscribedThread([]).send('aside: lunch?')).toBe(true);
+  });
+
+  it('still runs a click on the Continue button when its word is in the list', async () => {
+    const { send } = subscribedThread(['continue']);
+    // Core sends the click as a mention with this exact text.
+    expect(await send(CONTINUE_RUN_MESSAGE, true)).toBe(true);
+    expect(await send(CONTINUE_RUN_MESSAGE)).toBe(false);
+  });
+
+  it('rejects an empty word when the integration is created', () => {
+    expect(() => new SlackIntegration({ signingSecret: 'secret', ignorePrefixes: ['aside', ' '] })).toThrow(
+      "'ignorePrefixes' can't hold an empty entry",
+    );
   });
 });

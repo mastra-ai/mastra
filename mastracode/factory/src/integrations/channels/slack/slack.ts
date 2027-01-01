@@ -7,6 +7,7 @@ import type { AlertThreadCard, AlertThreads } from '../../alerts/mention.js';
 import type { FactoryChannelsConfig, IntegrationContext } from '../../base.js';
 import type { ReplayRef } from '../gate.js';
 import { createChannelsConfig } from '../handlers.js';
+import type { ChannelHandlerOptions } from '../handlers.js';
 import type { ChannelPlatform } from '../platform.js';
 import { channelRunErrorCard } from '../run-error-card.js';
 import { findAlertThreadCard, markAlertThread, noteAlertMention } from './alert-confinement.js';
@@ -91,12 +92,13 @@ export function createSlackChannelsConfig(
     slack,
     alertThreads,
     adapterOptions,
+    isIgnoredMessage,
   }: {
     slack: SlackCredentials;
     alertThreads?: AlertThreads;
     /** Overrides applied to the Slack channel adapter entry. */
     adapterOptions?: SlackAdapterChannelConfig;
-  },
+  } & ChannelHandlerOptions,
 ): FactoryChannelsConfig {
   // Per HTTP attempt, not per call: the WebClient's own retry policy still
   // waits out a 429. Without it a dead socket hangs a post forever.
@@ -108,5 +110,6 @@ export function createSlackChannelsConfig(
     adapterOptions?.streaming === false
       ? { adapter, ...adapterOptions, formatError }
       : { adapter, ...adapterOptions, formatError, streaming: adapterOptions?.streaming ?? true },
+    { isIgnoredMessage },
   );
 }
