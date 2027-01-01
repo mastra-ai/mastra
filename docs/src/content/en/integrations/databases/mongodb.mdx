@@ -1,6 +1,6 @@
 ---
 title: "MongoDB | Database"
-description: "Store Mastra application data in MongoDB, choose a deployment for durable agents and workflows, and configure collections and indexes."
+description: "Store Mastra application data in MongoDB, run durable agents and workflows, and configure collections and indexes."
 packages:
   - "@mastra/mongodb"
 ---
@@ -40,8 +40,6 @@ export const mastra = new Mastra({
   }),
 })
 ```
-
-`MongoDBStore` reads only the options you pass.
 
 ## Verify the setup
 
@@ -89,50 +87,9 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
-### Deployment requirements
+To save only what changed at each step of a workflow, set its experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
 
-Some features need MongoDB transactions, which need a replica set or a sharded cluster and a store created with `uri`. MongoDB Atlas always runs a replica set, and a replica set with one member is enough.
-
-| Feature | Replica set or sharded cluster | Standalone server or `connectorHandler` |
-| - | - | - |
-| Memory and workflow runs | Yes | Yes |
-| Merged working memory and thread metadata | Yes | Yes |
-| [Run ownership](/docs/harness/durable-agents#run-ownership) and one active run per thread | Yes | No |
-| Signals stored in the database | Yes | No |
-| Storage version 2 | Yes | No |
-| Knowledge [search by meaning](/docs/knowledge/search#add-search-by-meaning) | Yes | No |
-
-Knowledge doesn't work with `connectorHandler`.
-
-In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. A `mongodb+srv` string needs no change.
-
-### Storage version 2
-
-Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
-
-```typescript title="src/mastra/workflows/report.ts"
-import { createStep, createWorkflow } from '@mastra/core/workflows'
-import { z } from 'zod'
-
-const inputSchema = z.object({ region: z.string() })
-const outputSchema = z.object({ url: z.string() })
-
-const writeReport = createStep({
-  id: 'write-report',
-  inputSchema,
-  outputSchema,
-  execute: async ({ inputData }) => ({ url: `https://example.com/reports/${inputData.region}` }),
-})
-
-export const reportWorkflow = createWorkflow({
-  id: 'report',
-  inputSchema,
-  outputSchema,
-  options: { storageVersion: 2 },
-})
-  .then(writeReport)
-  .commit()
-```
+Durable agents and evented workflows on several servers, and `storageVersion: 2`, need a replica set or sharded cluster. MongoDB Atlas always runs a replica set, and one member is enough.
 
 ## Initialization
 
@@ -196,7 +153,7 @@ Pass either `uri` and `dbName`, or `connectorHandler`.
       name: 'connectorHandler',
       type: 'ConnectorHandler',
       description:
-        "Gives the store collections from a connection your application manages. The store then can't use transactions, see [deployment requirements](#deployment-requirements).",
+        'Gives the store collections from a connection your application manages. Use `uri` instead for Knowledge, `storageVersion: 2`, and durable agents on several servers.',
       isOptional: true,
     },
     {
@@ -242,16 +199,3 @@ Pass either `uri` and `dbName`, or `connectorHandler`.
 - `mastra_ai_spans`: Traces
 - `mastra_scorers`: Scores
 - `mastra_notifications`: Notifications
-
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-const memoryStore = await storage.getStore('memory')
-await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
-## Limits
-
-One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit.

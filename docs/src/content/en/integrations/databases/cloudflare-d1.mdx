@@ -9,11 +9,7 @@ packages:
 
 `D1Store` keeps Mastra threads, messages, workflow runs, scores, and background tasks in a [Cloudflare D1](https://developers.cloudflare.com/d1/) database. To serve Mastra from a Worker, start with [Deploy to Cloudflare](/integrations/deploy/cloudflare), which sets up `D1Store` too.
 
-:::warning[Observability isn't supported]
-
-D1 can't store traces, so [Studio](/docs/studio/overview) shows none with D1 as the only storage. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
-
-:::
+Keep traces in another database, such as ClickHouse, with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
 
 ## Installation
 
@@ -61,9 +57,9 @@ export default {
 } satisfies ExportedHandler<Env>
 ```
 
-Pass the binding itself, not a session from `withSession()`.
-
 With `CloudflareDeployer`, create the store [inside `new Mastra()`](/reference/deployer/cloudflare#cloudflare-bindings).
+
+A message can have up to 2 MB in D1, so keep images and other [large attachments](/docs/memory/memory-processors#handling-large-attachments) in external storage.
 
 ### Connect from Node.js
 
@@ -85,8 +81,6 @@ export const storage = new D1Store({
   apiToken: process.env.CLOUDFLARE_API_TOKEN!,
 })
 ```
-
-`D1Store` reads only the options you pass.
 
 ## Verify the setup
 
@@ -133,23 +127,11 @@ The script prints `Storage works`, and the database has the tables your Worker u
 
 The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration. In a Worker you write yourself, call `await mastra.startWorkers()` before you start an evented workflow.
 
-These features need the Workers binding. The REST API and a custom `client` don't support them.
+To save only what changed at each step of a workflow, set its experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
 
-### Storage version 2
+These features need the Workers binding.
 
-Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
-
-```typescript title="src/workflows/report.ts"
-import { createWorkflow } from '@mastra/core/workflows'
-import { z } from 'zod'
-
-export const reportWorkflow = createWorkflow({
-  id: 'report',
-  inputSchema: z.object({ region: z.string() }),
-  outputSchema: z.object({ url: z.string() }),
-  options: { storageVersion: 2 },
-})
-```
+Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower to stay within Cloudflare's limit for [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/).
 
 ## Initialization
 
@@ -168,7 +150,7 @@ To create the tables from a deployment step instead, set `disableInit: true` on 
 
 ## Upgrading
 
-Upgrade all Workers that share the database together, because an older version of `@mastra/cloudflare-d1` can't read the runs and signals that newer Workers store. Pause new requests, let running ones finish, and deploy to 100% of traffic instead of using a gradual deployment.
+When you upgrade `@mastra/cloudflare-d1`, deploy all Workers that share the database together, to 100% of traffic instead of with a gradual deployment.
 
 ## Constructor parameters
 
@@ -240,16 +222,3 @@ Pass `binding` in a Worker. Outside Workers, pass `accountId`, `databaseId`, and
 - `mastra_scorers`: Scores
 - `mastra_background_tasks`: Background tasks
 - `mastra_workflow_definitions`: Dynamic workflows
-
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
-## Limits
-
-- One message, step result, or workflow state can have up to 2 MB, D1's limit for a row. With storage version 1, the whole workflow run must fit. Images stored in messages can exceed it, see [handling large attachments](/docs/memory/memory-processors#handling-large-attachments).
-- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower. Parallel writes to one run add queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/).
