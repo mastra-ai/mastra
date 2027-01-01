@@ -126,6 +126,22 @@ export function createWorkflowDefinitionsTests({ storage }: WorkflowDefinitionsT
       ]);
     });
 
+    it('keeps, replaces and clears a schedule', async () => {
+      const schedule = { cron: '0 9 * * *', inputData: { name: 'Ada' } };
+      await store.upsert({ ...baseInput('wf-1'), schedule });
+      expect((await store.get('wf-1'))?.schedule).toEqual(schedule);
+
+      const schedules = [
+        { id: 'morning', cron: '0 9 * * *' },
+        { id: 'evening', cron: '0 18 * * *' },
+      ];
+      await store.upsert({ id: 'wf-1', schedule: schedules });
+      expect((await store.list()).definitions[0]?.schedule).toEqual(schedules);
+
+      await store.upsert({ id: 'wf-1', schedule: null });
+      expect((await store.get('wf-1'))?.schedule).toBeUndefined();
+    });
+
     it('lists workflows and filters by status', async () => {
       await store.upsert(baseInput('wf-1'));
       await store.upsert(baseInput('wf-2'));

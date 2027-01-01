@@ -12,8 +12,12 @@ import type { LibSQLDomainConfig } from '../../db';
 import type { SqliteClient as Client, SqliteInValue as InValue } from '../../db/client';
 import { buildSelectColumns } from '../../db/utils';
 
+/** `json()` throws on broken text, and a workflow with a broken schedule must still load. */
 function workflowDefinitionSelectColumns(): string {
-  return buildSelectColumns(TABLE_WORKFLOW_DEFINITIONS).replace('json("schedule") as "schedule"', '"schedule"');
+  return buildSelectColumns(TABLE_WORKFLOW_DEFINITIONS).replace(
+    'json("schedule") as',
+    `CASE typeof("schedule") WHEN 'blob' THEN json("schedule") ELSE "schedule" END as`,
+  );
 }
 
 export class WorkflowDefinitionsLibSQL extends WorkflowDefinitionsStorage {
