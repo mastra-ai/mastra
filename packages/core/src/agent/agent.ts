@@ -11292,6 +11292,8 @@ export class Agent<
       ? undefined
       : await this.#findStoredHold({ threadId, resourceId, requestContext });
     if (!hold?.signalsStore) return undefined;
+    // The caller may use this thread, which says nothing about the run it names.
+    if (expectedRunId !== undefined && (await hold.storedRun()) !== expectedRunId) return undefined;
     // Its own server may be closing it right now, and the thread doesn't show it as parked then.
     const isParked = expectedRunId !== undefined && (await this.#plainEngine().isRunParked(expectedRunId));
     const runId = isParked ? expectedRunId : await hold.parkedRun();

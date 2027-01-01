@@ -1116,6 +1116,57 @@ describe('a stop of a plain reply', () => {
   const stopOn = (agent: Agent<any, any, any>, options = {}) =>
     agent.__abortThreadStreamAcrossProcesses({ ...target, ...options });
 
+  // A server checks that the caller may use the thread, not whose the run is.
+  it.each([
+    ['another resource', { threadId: 'own-thread', resourceId: 'other-team' }],
+    ['another thread of its resource', { threadId: 'own-thread', resourceId: memory.resource }],
+    ['its thread under another resource', { threadId: memory.thread, resourceId: 'other-team' }],
+  ])('that names a parked run of a thread it is not for leaves the run alone: %s', async (_, requested) => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const store = (await chat.storage.getStore('memory'))!;
+    const now = new Date();
+    if (requested.threadId === 'own-thread') {
+      const { threadId: id, resourceId } = requested;
+      await store.saveThread({ thread: { id, resourceId, title: '', metadata: {}, createdAt: now, updatedAt: now } });
+    }
+    const parked = await askToPay(a);
+    const publish = vi.spyOn(chat.buses[1]!, 'publish');
+
+    expect(await stopOn(b, { ...requested, expectedRunId: parked.runId })).toBe(false);
+
+    expect(JSON.stringify(publish.mock.calls)).not.toContain(parked.runId);
+    const workflows = (await chat.storage.getStore('workflows'))!;
+    const saved = { workflowName: 'agentic-loop', runId: parked.runId };
+    expect((await workflows.loadWorkflowSnapshot(saved))?.status).toBe('suspended');
+    expect(await readAll(await b.approveToolCall(parked))).toBe('reply to pay');
+  });
+
+  // No bus connects the servers, so only storage can tell the second one.
+  it('that names a parked run still works while its own server closes it', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A', {}, new EventEmitterPubSub()), chat.server('B', {}, new EventEmitterPubSub())];
+    const parked = await askToPay(a);
+    const workflows = (await chat.storage.getStore('workflows'))!;
+    const remove = workflows.deleteWorkflowRunById.bind(workflows);
+    const startDelete = chat.hold('delete starts');
+    const goOn = chat.hold('delete goes on');
+    vi.spyOn(workflows, 'deleteWorkflowRunById').mockImplementation(async args => {
+      startDelete();
+      await goOn.opened;
+      return remove(args);
+    });
+
+    const here = stopOn(a);
+    await startDelete.opened;
+    const elsewhere = stopOn(b, { expectedRunId: parked.runId });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    goOn();
+
+    expect(await Promise.all([here, elsewhere])).toEqual([true, true]);
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+  }, 30_000);
+
   it('reaches a reply that runs on another server', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];

@@ -70,18 +70,23 @@ export class StoredThreadHold implements ThreadHold {
     return status === 'suspended' || status === 'waiting' ? { runId, status } : undefined;
   }
 
-  async parkedRun(): Promise<string | undefined> {
+  async storedRun(): Promise<string | undefined> {
     const { store, thread } = this.options;
     const { threadId, resourceId } = thread;
-    const [stored, holder] = await Promise.all([store.getThreadById({ threadId }), this.#readHolder()]);
-    return stored?.resourceId === resourceId && holder?.status === 'suspended' ? holder.runId : undefined;
+    const [stored, runId] = await Promise.all([store.getThreadById({ threadId }), store.getSignalRun({ threadId })]);
+    return stored?.resourceId === resourceId && runId ? runId : undefined;
+  }
+
+  async parkedRun(): Promise<string | undefined> {
+    const [runId, holder] = await Promise.all([this.storedRun(), this.#readHolder()]);
+    return holder?.runId === runId && holder?.status === 'suspended' ? runId : undefined;
   }
 
   async runToStop(): Promise<string | undefined> {
-    const { runtime, thread, store } = this.options;
-    const { pubsub, threadId, resourceId } = thread;
-    const [stored, runId] = await Promise.all([store.getThreadById({ threadId }), store.getSignalRun({ threadId })]);
-    if (stored?.resourceId !== resourceId || !runId) return undefined;
+    const { runtime, thread } = this.options;
+    const { pubsub } = thread;
+    const runId = await this.storedRun();
+    if (!runId) return undefined;
 
     // An in-process bus reaches the run only when the run is on that bus too. A run on the lease can still be.
     const isReachable = reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub);

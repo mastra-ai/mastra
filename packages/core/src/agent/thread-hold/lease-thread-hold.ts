@@ -26,6 +26,10 @@ export class LeaseThreadHold implements ThreadHold {
     return runtime.getThreadLeaseOwnerRunId(thread.pubsub, thread);
   }
 
+  async storedRun() {
+    return undefined;
+  }
+
   async parkedRun() {
     return undefined;
   }

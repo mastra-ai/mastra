@@ -27,6 +27,10 @@ export class InMemoryThreadHold implements ThreadHold {
     return this.activeRun();
   }
 
+  async storedRun() {
+    return undefined;
+  }
+
   async parkedRun() {
     return undefined;
   }
