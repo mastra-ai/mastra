@@ -1,3 +1,4 @@
+import { assertNewWorkflowDefinition, toWorkflowDefinition } from '@internal/core/workflow-storage';
 import {
   TABLE_WORKFLOW_DEFINITIONS,
   WORKFLOW_DEFINITIONS_SCHEMA,
@@ -17,27 +18,17 @@ import { generateTableSQL } from '../operations';
 import { formatTableName, quoteIdentifier, transformFromSqlRow } from '../utils';
 
 function rowToDefinition(row: Record<string, unknown>): WorkflowDefinition {
-  const transformed = transformFromSqlRow<Record<string, unknown>>({
-    tableName: TABLE_WORKFLOW_DEFINITIONS,
-    sqlRow: row,
-  });
-  const def: WorkflowDefinition = {
-    id: String(transformed.id),
-    inputSchema: transformed.inputSchema,
-    outputSchema: transformed.outputSchema,
-    graph: transformed.graph as WorkflowDefinition['graph'],
-    status: String(transformed.status) as WorkflowDefinition['status'],
-    source: String(transformed.source) as WorkflowDefinition['source'],
-    createdAt: transformed.createdAt as Date,
-    updatedAt: transformed.updatedAt as Date,
-  };
-  if (transformed.description != null) def.description = String(transformed.description);
-  if (transformed.metadata != null) def.metadata = transformed.metadata as Record<string, unknown>;
-  if (transformed.stateSchema != null) def.stateSchema = transformed.stateSchema;
-  if (transformed.requestContextSchema != null) def.requestContextSchema = transformed.requestContextSchema;
-  if (transformed.schedule != null) def.schedule = transformed.schedule as WorkflowDefinition['schedule'];
-  if (transformed.authorId != null) def.authorId = String(transformed.authorId);
-  return def;
+  return toWorkflowDefinition(transformFromSqlRow({ tableName: TABLE_WORKFLOW_DEFINITIONS, sqlRow: row }));
+}
+
+/** A schema can be `true` or `false`, which MySQL's JSON columns only take as text. */
+function withBooleansAsJson(record: Record<string, any>): Record<string, any> {
+  return Object.fromEntries(
+    Object.entries(record).map(([column, value]) => [
+      column,
+      typeof value === 'boolean' ? JSON.stringify(value) : value,
+    ]),
+  );
 }
 
 export class WorkflowDefinitionsMySQL extends WorkflowDefinitionsStorage {
@@ -84,12 +75,7 @@ export class WorkflowDefinitionsMySQL extends WorkflowDefinitionsStorage {
     const existing = await this.get(input.id);
 
     if (!existing) {
-      if (!('inputSchema' in input) || input.inputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": inputSchema is required.`);
-      if (!('outputSchema' in input) || input.outputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": outputSchema is required.`);
-      if (!('graph' in input) || input.graph === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": graph is required.`);
+      assertNewWorkflowDefinition(input);
 
       const record: Record<string, any> = {
         id: input.id,
@@ -111,7 +97,10 @@ export class WorkflowDefinitionsMySQL extends WorkflowDefinitionsStorage {
         // insertOnly: a plain INSERT so a concurrent create is detected as a
         // duplicate-key error instead of ON DUPLICATE KEY UPDATE silently
         // clobbering the winning row (and its createdAt).
-        await this.operations.insertOnly({ tableName: TABLE_WORKFLOW_DEFINITIONS, record });
+        await this.operations.insertOnly({
+          tableName: TABLE_WORKFLOW_DEFINITIONS,
+          record: withBooleansAsJson(record),
+        });
       } catch (error) {
         // A concurrent upsert may have created the row after our existence
         // check; fall back to updating it so the upsert stays idempotent.
@@ -143,7 +132,11 @@ export class WorkflowDefinitionsMySQL extends WorkflowDefinitionsStorage {
     if ('status' in input && input.status !== undefined) data.status = input.status;
     if ('authorId' in input && input.authorId !== undefined) data.authorId = input.authorId;
 
-    await this.operations.update({ tableName: TABLE_WORKFLOW_DEFINITIONS, keys: { id: input.id }, data });
+    await this.operations.update({
+      tableName: TABLE_WORKFLOW_DEFINITIONS,
+      keys: { id: input.id },
+      data: withBooleansAsJson(data),
+    });
     const updated = await this.get(input.id);
     if (!updated) throw new Error(`Failed to update workflow definition "${input.id}".`);
     return updated;

@@ -38,7 +38,9 @@ The session-storage draft and the open section survive provider and GitHub redir
 
 Boards open as a list grouped by workflow status. Click a status heading, or focus it and press Enter or Space, to collapse or expand its issues. Counts and create actions remain available when a group is collapsed; creating an issue or following an issue link reveals its group.
 
-Saved views can use either the list or Kanban layout. Existing saved views keep their selected layout.
+The toolbar starts with the layout button, which switches between the list and the Kanban columns and sets the sort. Next to it, the view's name opens the list of saved views, and the filter button narrows the cards. Each filter, and a sort other than the default, shows as a chip: click it to change it, or its × to take it off.
+
+**Save** keeps what the board shows as a view, with its filters, sort and layout. Views are kept in the browser that saved them. When a saved view is open, the filter button counts its own filters and only the ones you add get a chip; **Save** then updates the view, saves a new one or undoes the changes. Rename, duplicate and delete views from the list of views.
 
 ## Board activity
 

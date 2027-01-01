@@ -1,6 +1,6 @@
 {
   "name": "@mastra/deployer",
-  "version": "1.92.0-alpha.10",
+  "version": "1.92.0-alpha.19",
   "description": "",
   "type": "module",
   "files": [
@@ -28,6 +28,16 @@
       "require": {
         "types": "./dist/server/index.d.ts",
         "default": "./dist/server/index.cjs"
+      }
+    },
+    "./server/shutdown": {
+      "import": {
+        "types": "./dist/server/shutdown.d.ts",
+        "default": "./dist/server/shutdown.js"
+      },
+      "require": {
+        "types": "./dist/server/shutdown.d.ts",
+        "default": "./dist/server/shutdown.cjs"
       }
     },
     "./services": {

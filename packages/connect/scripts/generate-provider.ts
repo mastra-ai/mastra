@@ -3239,7 +3239,7 @@ export function planHandwrittenTools(
   const keys = new Map(generated.map(tool => [tool.key, tool.slug]));
   const factories = new Map(generated.map(tool => [tool.factoryName, tool.slug]));
   const project = new Project({ skipAddingFilesFromTsConfig: true });
-  const handwrittenTools = handwrittenFiles.flatMap(file => {
+  const candidates = handwrittenFiles.flatMap(file => {
     const slug = /^tools\/([^/_][^/]*)\.ts$/.exec(file)?.[1];
     if (!slug) return [];
     const tool = { slug, key: `${localId.replace(/-/g, '_')}_${toSnake(slug)}`, factoryName: `${toCamel(slug)}Tool` };
@@ -3249,17 +3249,21 @@ export function planHandwrittenTools(
         `Hand-written ${localId}/${file} collides with tool '${clash}' (key ${tool.key}, factory ${tool.factoryName}); rename or remove it.`,
       );
     }
-    const source = project.addSourceFileAtPath(resolve(outputDir, file));
-    project.resolveSourceFileDependencies();
+    keys.set(tool.key, slug);
+    factories.set(tool.factoryName, slug);
+    return [{ file, tool, source: project.addSourceFileAtPath(resolve(outputDir, file)) }];
+  });
+  // Resolving dependencies loads every imported module, including zod's and
+  // @mastra/core's declarations, so do it once for all files rather than per file.
+  project.resolveSourceFileDependencies();
+  const handwrittenTools = candidates.map(({ file, tool, source }) => {
     const exported = source.getExportedDeclarations().get(tool.factoryName) ?? [];
     if (
       !exported.some(declaration => Node.isFunctionDeclaration(declaration) || Node.isVariableDeclaration(declaration))
     ) {
       throw new Error(`Hand-written ${localId}/${file} must export ${tool.factoryName}.`);
     }
-    keys.set(tool.key, slug);
-    factories.set(tool.factoryName, slug);
-    return [tool];
+    return tool;
   });
   return { handwrittenFiles, handwrittenTools };
 }
@@ -3429,7 +3433,9 @@ const PROVIDER_ALIAS_INTEGRATION_IDS: Readonly<Record<string, readonly string[]>
 };
 
 function emitIndexFile(integrationId: string, pin: TemplatePin): string {
-  const envVar = providerConnectionEnvVar(integrationId);
+  // The catalogue calls Twitter "x"; keep its existing generated tool names.
+  const providerKey = integrationId === 'twitter-v2' ? 'x' : integrationId;
+  const envVar = providerConnectionEnvVar(providerKey);
   const aliases = PROVIDER_ALIAS_INTEGRATION_IDS[integrationId];
   const aliasLine = aliases ? `\n  aliasIntegrationIds: [${aliases.map(alias => `'${alias}'`).join(', ')}],` : '';
   const factoryName = `create${toPascal(integrationId)}Tools`;
@@ -3441,7 +3447,7 @@ import type { ProviderRegistration } from '../../registry.js';
 import { ${factoryName} } from './tools.js';
 
 export const ${registrationName}: ProviderRegistration = {
-  integrationId: '${integrationId}',
+  integrationId: '${providerKey}',
   envVar: '${envVar}',${aliasLine}
   createTools: ${factoryName},
 };

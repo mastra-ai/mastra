@@ -269,6 +269,11 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     this.db = db;
   }
 
+  /** @internal See `InMemoryMemory.__inMemoryDb`. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
+  }
+
   supportsConcurrentUpdates(): boolean {
     return true;
   }
@@ -737,8 +742,11 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     statePatch?: StatePatchOp[];
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken?: string } | null> {
     this.assertFence(args.fence, args.runId, 'writeWorkflowRunCheckpoint');
+    const stored = this.db.workflowRunHeaders.get(this.getWorkflowKey(args.workflowName, args.runId));
+    if (stored && args.expectedRunToken !== undefined && stored.runToken !== args.expectedRunToken) return null;
     const record = this.writeRunEntries({ ...args, append: false });
     return record && { lastSeq: record.lastSeq, runToken: record.runToken };
   }

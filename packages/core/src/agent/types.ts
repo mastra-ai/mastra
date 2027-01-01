@@ -452,6 +452,8 @@ export interface AgentAbortThreadOptions extends AgentThreadIdentityOptions {
    * never kills another instance's run.
    */
   localOnly?: boolean;
+  /** Needed to find a run on another server when the agent's `memory` is a function that reads it. */
+  requestContext?: RequestContext;
 }
 
 export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOptions {
@@ -782,7 +784,7 @@ interface AgentConfigBase<
    */
   hooks?: ToolHooks;
   /**
-   * Callbacks for this agent's runs: step finish, finish, error, suspend and generated title.
+   * Callbacks for this agent's runs: step finish, finish, error, abort, suspend and generated title.
    * On durable engines they run in whichever process runs the step, so they keep firing when
    * the run moves to another process. Hooks set on Mastra run first, then these.
    */
@@ -1017,6 +1019,8 @@ interface AgentConfigBase<
    * every provider: for OpenAI models they list every optional field as required and nullable, and
    * for Gemini, Anthropic, DeepSeek and Llama models they remove keywords those providers do not
    * support. With `false`, those providers may reject a schema that uses such keywords.
+   * For all models, Mastra replaces generated Zod v4 UUID, date and datetime patterns with the
+   * format and a short hint when needed. This leaves argument validation unchanged.
    * Defaults to `true`. A single tool opts out with `strict: false`.
    */
   toolSchemaCompat?: boolean;

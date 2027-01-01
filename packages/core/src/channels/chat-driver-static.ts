@@ -2,7 +2,7 @@ import type { Adapter, Thread } from 'chat';
 
 import type { IMastraLogger } from '../logger/logger';
 import type { AgentChunkType } from '../stream/types';
-import type { PendingApprovalRecord } from './stream-helpers';
+import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import {
   ToolTracker,
   chunkToFallbackMessage,
@@ -14,6 +14,8 @@ import {
   privateEditTarget,
   privateRecipient,
   renderBuiltInToolEvent,
+  outcomeCardId,
+  retireToolCard,
   settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn } from './types';
@@ -35,6 +37,10 @@ export interface StaticDriverArgs {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
+  /** Lets the process rendering a tool call's outcome retire a running card another process posted. */
+  runningToolCards?: RunningToolCards;
   /** Optional adapter-supplied formatter for `error` chunks; defaults to a plain prefix. */
   formatError?: (error: Error) => unknown;
   /**
@@ -73,6 +79,8 @@ export async function runStaticDriver({
   onApprovalPosted,
   getPendingApproval,
   takePendingApproval,
+  beforeCardOutcome,
+  runningToolCards,
   formatError,
   textFormat,
   onAbort,
@@ -135,6 +143,8 @@ export async function runStaticDriver({
   // posting a second one. (The tracker captures the display data; this map
   // captures the platform-specific message handle.)
   const toolMessageIds = new Map<string, string | undefined>();
+  // Tool calls whose approval card this driver rendered, onto its running card when it had one.
+  const approvalsShown = new Set<string>();
 
   const flushText = async () => {
     // `cleanBufferedText` removes U+200B/U+FEFF everywhere and trims
@@ -167,7 +177,7 @@ export async function runStaticDriver({
     const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
     const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
     // The card's audience, not the message's own visibility, keeps the fallback private.
-    const privateOnly = !privateTo && fallbackPrivately;
+    const privateOnly = fallbackPrivately;
     const target = privateEditTarget(messageId, privateTo, privateIds);
     return editOrPostMessage({
       adapter,
@@ -181,10 +191,59 @@ export async function runStaticDriver({
     });
   };
 
+  const retireCard = (messageId: string | undefined) =>
+    retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
+
+  const shareRunningCard = async (runId: string, toolCallId: string, messageId: string | undefined) => {
+    if (messageId)
+      await runningToolCards?.remember(runId, toolCallId, { messageId, private: privateIds.has(messageId) });
+  };
+  // A tool call's cards: this process's own, and a public running card another process posted.
+  const takeToolCards = async (runId: string, toolCallId: string) => {
+    const own = toolMessageIds.get(toolCallId);
+    toolMessageIds.delete(toolCallId);
+    const shared = await runningToolCards?.take(runId, toolCallId);
+    const leftover = shared && !shared.private && shared.messageId !== own ? shared.messageId : undefined;
+    return { own, leftover };
+  };
+
+  // A tool's outcome goes to its answered card. This driver's own running card is retired only once
+  // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead, unless the answered card may be private: then everyone could see it.
+  // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  const settleAnsweredCard = async (
+    card: PendingApprovalRecord | undefined,
+    tool: { displayName: string; argsSummary: string },
+    completed: boolean,
+  ) => {
+    const settled = settledApprovalCard(card, { ...tool, completed });
+    if (!settled) return;
+    await beforeCardOutcome?.(settled.messageId);
+    await editOrPost(settled.messageId, settled.message, undefined, card);
+  };
+
+  const settleOutcome = async (
+    toolMessageId: string | undefined,
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    card?: PendingApprovalRecord,
+    /** Another process's leftover running card, retired once the outcome landed. */
+    alsoRetire?: string,
+  ) => {
+    if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
+    const landed = await editOrPost(messageId, content, privateTo, card);
+    if (landed && alsoRetire && alsoRetire !== messageId) await retireCard(alsoRetire);
+    if (!toolMessageId || toolMessageId === messageId) return;
+    if (landed) await retireCard(toolMessageId);
+    else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
+  };
+
   const resetRunState = () => {
     textBuffer = '';
     tracker.reset();
     toolMessageIds.clear();
+    approvalsShown.clear();
   };
 
   for await (const chunk of stream) {
@@ -280,6 +339,7 @@ export async function runStaticDriver({
       if (running != null) {
         const sent = await chatThread.post(running.message);
         toolMessageIds.set(enr.toolCallId, sent?.id);
+        await shareRunningCard(chunk.runId, enr.toolCallId, sent?.id);
       } else {
         toolMessageIds.set(enr.toolCallId, undefined);
       }
@@ -298,16 +358,17 @@ export async function runStaticDriver({
       // Pop any approval-card stash so it doesn't leak across runs.
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
         continue;
       }
 
       // `messageId` falls back to the approval card when the resumed run
       // arrives via the subscription stream without ever firing `tool-call`
       // for this consumer.
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
-      toolMessageIds.delete(enr.toolCallId);
+      const { own, leftover } = await takeToolCards(chunk.runId, enr.toolCallId);
+      const toolMessageId = own ?? leftover;
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
+      const alsoRetire = own ? leftover : undefined;
 
       const result = renderToolEvent({
         kind: 'result',
@@ -322,7 +383,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await editOrPost(messageId, result.message, result.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, result.message, result.privateTo, approvalStash, alsoRetire);
       }
       continue;
     }
@@ -337,13 +398,14 @@ export async function runStaticDriver({
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        await settleAnsweredCard(approvalStash, enr, false);
         continue;
       }
 
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
-      toolMessageIds.delete(enr.toolCallId);
+      const { own, leftover } = await takeToolCards(chunk.runId, enr.toolCallId);
+      const toolMessageId = own ?? leftover;
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
+      const alsoRetire = own ? leftover : undefined;
 
       const errored = renderToolEvent({
         kind: 'error',
@@ -357,8 +419,19 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await editOrPost(messageId, errored.message, errored.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, errored.message, errored.privateTo, approvalStash, alsoRetire);
       }
+      continue;
+    }
+
+    if (chunk.type === 'tool-output-denied') {
+      const { toolCallId } = chunk.payload;
+      // The click settled the card it answered; never retire that one. A shared entry can still name it
+      // when the process that turned its running card into the approval card couldn't clear the entry.
+      const answered = takePendingApproval(toolCallId)?.messageId;
+      const { own, leftover } = await takeToolCards(chunk.runId, toolCallId);
+      if (answered && leftover !== answered) await retireCard(leftover);
+      if (!approvalsShown.has(toolCallId) && own !== answered) await retireCard(own);
       continue;
     }
 
@@ -375,8 +448,13 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         args: enr.args,
         toolCallId: enr.toolCallId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
       });
-      const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
+      approvalsShown.add(enr.toolCallId);
+      const ownRunningCard = toolMessageIds.get(enr.toolCallId);
+      // This running card becomes the approval card, so it must not be retired as a leftover.
+      if (ownRunningCard) await runningToolCards?.take(chunk.runId, enr.toolCallId);
+      const existingMessageId = ownRunningCard ?? getPendingApproval(enr.toolCallId)?.messageId;
       const finalMessageId =
         approvalMessage != null
           ? await editOrPost(existingMessageId, approvalMessage.message, approvalMessage.privateTo)
@@ -390,6 +468,7 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         startedAt: Date.now(),
         runId: chunk.runId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!finalMessageId && privateIds.has(finalMessageId),

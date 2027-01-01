@@ -132,6 +132,29 @@ describe('WorkspaceAddSkillList', () => {
   });
 });
 
+describe('WorkspaceAddSkillPreview', () => {
+  it('reads a paragraph wrapped in the file as one line', () => {
+    render(
+      <TooltipProvider>
+        <WorkspaceAddSkillPreview content={'# Code review\n\nRead the whole diff before\nwriting a comment.\n'} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText(/Read the whole diff/).querySelector('br')).toBeNull();
+  });
+
+  it('keeps instructions between two rules as prose, never as the fields of the file', () => {
+    render(
+      <TooltipProvider>
+        <WorkspaceAddSkillPreview content={'---\n\nRead the diff first.\n\n---\n\nThen comment.'} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText('Read the diff first.').tagName).toBe('P');
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+  });
+});
+
 describe('WorkspaceAddSkillPreviewUnavailable', () => {
   it('links to the picked skill on skills.sh', () => {
     renderDialog({ preview: <WorkspaceAddSkillPreviewUnavailable /> });

@@ -100,7 +100,7 @@ Use domain classes from each storage package to route different domains to diffe
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 import { MastraCompositeStore } from '@mastra/core/storage'
-import { ObservabilityStorageClickhouse } from '@mastra/clickhouse'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
 import { MemoryStorageMongoDB, WorkflowsStorageMongoDB } from '@mastra/mongodb'
 
 export const mastra = new Mastra({
@@ -115,7 +115,7 @@ export const mastra = new Mastra({
         uri: process.env.MONGODB_URI,
         dbName: 'mastra_workflows',
       }),
-      observability: new ObservabilityStorageClickhouse({
+      observability: new ObservabilityStorageClickhouseVNext({
         url: process.env.CLICKHOUSE_URL,
         username: process.env.CLICKHOUSE_USERNAME,
         password: process.env.CLICKHOUSE_PASSWORD,
@@ -127,7 +127,7 @@ export const mastra = new Mastra({
 
 ### Pending signals and the memory domain
 
-Evented agents keep the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of an active run in the `memory` domain, so they live in whichever store provides that domain. When an agent's memory has its own storage, they live in the `memory` domain of that storage instead. The `memory` domains of `@mastra/pg` (`MemoryPG`), `@mastra/libsql` (`MemoryLibSQL`), and `InMemoryStore` keep pending signals. With another memory store, such as `MemoryStorageMongoDB` in the previous example, evented agents keep these signals in process memory, so they don't reach steps that run in another process. To run evented agents on several processes, route `memory` to a store that shares pending signals across processes, such as `MemoryPG`.
+To run evented agents on several processes, route the `memory` domain of the agent's storage to [storage](/reference/storage/compatibility) that supports it. Otherwise, [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) don't reach steps that run in another process.
 
 ### Disabling a domain
 

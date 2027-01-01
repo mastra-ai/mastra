@@ -5,7 +5,9 @@ import {
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
   KNOWLEDGE_STORAGE_CONTRACT_VERSION,
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
+  TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
@@ -14,14 +16,20 @@ import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import type { StoreOperationsMySQL } from '../operations';
 import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from './pages';
+import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, MySQLKnowledgeSchemaDefinitions } from './schema-definitions';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  static getSchemaDefinitionsExportDDL(): string[] {
+    return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
+  }
+
   static getExportDDL(): string[] {
-    return KNOWLEDGE_PAGE_DDL.map(statement => `${statement};`);
+    return [...KNOWLEDGE_PAGE_DDL, KNOWLEDGE_SCHEMA_DEFINITIONS_DDL].map(statement => `${statement};`);
   }
 
   readonly #pool: Pool;
   readonly #pages: MySQLKnowledgePages;
+  readonly #definitions: MySQLKnowledgeSchemaDefinitions;
 
   constructor({ pool }: { pool: Pool; operations: StoreOperationsMySQL }) {
     super();
@@ -32,6 +40,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
         return { rows: Array.isArray(result) ? (result as RowDataPacket[]) : [] };
       },
     });
+    this.#definitions = new MySQLKnowledgeSchemaDefinitions(rawExecutor(pool));
     this.#pages = new MySQLKnowledgePages({
       read: rawExecutor(pool),
       transaction: async operation => {
@@ -122,12 +131,16 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       const [locked] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK('mastra_knowledge_init', 60) AS ok");
       if (Number(locked[0]?.ok) !== 1) throw new Error('Timed out waiting for the Knowledge schema lock');
       // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
-      for (const table of legacyKnowledgeTablesToDrop(await this.#pagesSnapshot(connection))) {
+      const before = await this.#pagesSnapshot(connection);
+      for (const table of legacyKnowledgeTablesToDrop(before)) {
         await connection.query(`DROP TABLE IF EXISTS \`${table}\``);
       }
       const inspection = await this.#inspectPages(connection);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await connection.query(statement);
+      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      }
       await connection.query(
         `INSERT IGNORE INTO \`${TABLE_KNOWLEDGE_PAGES_STATE}\` (id, schemaVersion) VALUES ('knowledge', ?)`,
         [KNOWLEDGE_PAGES_SCHEMA_VERSION],
@@ -363,6 +376,18 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll();
+    await this.#pages.clearAll([TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS]);
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#definitions.get(input);
+  }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
   }
 }

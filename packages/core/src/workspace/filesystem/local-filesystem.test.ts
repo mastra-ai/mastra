@@ -1021,6 +1021,32 @@ describe('LocalFilesystem', () => {
         expect(content).toBe('external content');
       });
 
+      it('should not compare a path with every allowed root (#32504)', async () => {
+        const roots: string[] = [];
+        for (let i = 0; i < 50; i++) {
+          const root = path.join(outsideDir, `skill-${i}`);
+          await fs.mkdir(root);
+          await fs.writeFile(path.join(root, 'SKILL.md'), `skill ${i}`);
+          roots.push(i % 2 ? root : root + path.sep);
+        }
+        const fsWithAllowed = new LocalFilesystem({ basePath: tempDir, contained: true });
+        fsWithAllowed.setAllowedPaths(roots);
+        const compare = vi.spyOn(fsWithAllowed as any, '_isWithinRoot');
+
+        for (const i of [48, 49]) {
+          compare.mockClear();
+          expect(
+            await fsWithAllowed.readFile(path.join(outsideDir, `skill-${i}`, 'SKILL.md'), { encoding: 'utf-8' }),
+          ).toBe(`skill ${i}`);
+          expect(compare.mock.calls.length).toBeLessThan(10);
+        }
+
+        fsWithAllowed.setAllowedPaths(roots.slice(0, 49));
+        await expect(fsWithAllowed.readFile(path.join(outsideDir, 'skill-49', 'SKILL.md'))).rejects.toThrow(
+          PermissionError,
+        );
+      });
+
       it('should resolve only the roots that lexically hold a path when many allowedPaths are set (#30224)', async () => {
         const roots = await Promise.all(
           Array.from({ length: 50 }, async (_, i) => {

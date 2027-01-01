@@ -37,7 +37,7 @@ export const DESKTOP_HINTS: OffHints = {
   // The pill has room for one word; the menu says how to attach.
   detached: 'detached',
   error: 'error, see the menu',
-  attach: 'Attach it from the menu to observe it in batches.',
+  attach: 'Press Attach to observe it in batches.',
 };
 export const OFF_REASONS = { child: 'subagent', disabled: 'disabled', invalidOptions: 'fix plugin options' } as const;
 export const OFF_EXPLANATIONS = {
@@ -178,22 +178,35 @@ export const KEY_HINTS = {
 
 // Desktop
 export const UNKNOWN_ERROR = 'Unknown error';
-export const CLOSE = 'Close';
+export const SAVE = 'Save';
 export const RECENT_ACTIVITY = 'Recent activity';
 export const DESKTOP_ATTACH_STARTED = { title: 'Attaching memory', description: 'Progress shows in the memory pill.' };
 export const DESKTOP_CLEARED = 'Memory cleared';
 export const MORE_SUMMARY = 'Current task and suggested response';
+// For screen readers: the row has no property for its state.
+export const MORE_EXPANDED = `${MORE_SUMMARY}, expanded`;
+export const MORE_COLLAPSED = `${MORE_SUMMARY}, collapsed`;
+const DESKTOP_FAILURES = {
+  observer: 'Memory could not write observations.',
+  reflector: 'Memory could not shorten its observations.',
+  other: 'A memory update failed.',
+} as const;
+/** Under the session's title. */
+export const desktopFailure = (role: Role | undefined) =>
+  `${DESKTOP_FAILURES[role ?? 'other']} The session's memory menu has the details.`;
+export const OPEN_SESSION = 'Open session';
 export const MENU_ACTIONS = { view: 'View', attach: 'Attach', settings: 'Settings', clear: 'Clear' } as const;
 export const PAGE_NOT_INSTALLED =
   "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
+export const SETTINGS_UNREACHABLE =
+  'These settings cannot be changed while a session on another server is in front. Switch to a session on this computer, then open them again.';
 export const SETTINGS_PAGE_DESCRIPTION = `These thresholds apply to sessions on this computer's server. ${FROM_NEXT_MESSAGE}`;
-export const CHANGED_HERE_SENTENCE = 'Changed here.';
+export const CHANGED_HERE_LABEL = 'Changed here';
+export const DEFAULT_PLACEHOLDER = 'Default';
+export const TRY_AGAIN = 'Try again';
 export const projectDefault = (percent: number) =>
-  `Each project's default is ${percent}% of the session model's window, unless its plugin options set another value.`;
-export const SETTINGS_KEYWORDS = {
-  page: 'observational memory observer reflector threshold',
-  threshold: 'memory threshold tokens',
-} as const;
+  `Default: ${percent}% of the model's context window, or the project's plugin option.`;
+export const SETTINGS_KEYWORDS = 'observational memory observer reflector threshold tokens';
 
 // Server: activity entries, in the sidebar, the desktop menu and the line above the prompt
 export const OPERATION_NAMES = { observer: 'observation', reflector: 'reflection', other: 'memory update' } as const;
@@ -225,7 +238,7 @@ export const REVERT_ACTIVITY = 'Conversation reverted. Memory still holds observ
 // Server: errors and refusals, as a session's last error, a toast or an RPC error
 export const TOO_SMALL_MESSAGE = `Memory is off: the context window of this model, the Observer's or the Reflector's is too small. Switch to a model with a larger window, or set one under agents.${AGENT_IDS.observer}.model or agents.${AGENT_IDS.reflector}.model.`;
 export const stepFailed = (cause: string) =>
-  `Memory could not update before this request, so it used the saved observations. Cause: ${cause}. Details are in the server log.`;
+  `Memory could not update before this request, so it used the saved observations. Cause: ${cause} Details are in the server log.`;
 export const COMPACTION_FALLBACK =
   'Memory could not catch up before compaction, so OpenCode summarized the conversation itself.';
 export const pausedText = (time: string, role: Role, error: string) =>

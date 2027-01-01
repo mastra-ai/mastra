@@ -17,6 +17,7 @@ import type {
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type { SqliteClient as Client, SqliteInValue as InValue } from '../../db/client';
+import { ensureIndexes } from '../../db/setup';
 import { buildSelectColumns, prepareUpdateStatement } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
@@ -159,23 +160,20 @@ export class NotificationsLibSQL extends NotificationsStorage {
 
     await this.ensureUniqueKey();
 
-    await this.#client.batch(
-      [
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_notifications_thread_status_updated ON "${TABLE_NOTIFICATIONS}" ("threadId", "status", "updatedAt")`,
-          args: [],
-        },
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_notifications_coalescing ON "${TABLE_NOTIFICATIONS}" ("threadId", "source", "kind", "status", "agentId", "resourceId", "dedupeKey", "coalesceKey")`,
-          args: [],
-        },
-        {
-          sql: `CREATE INDEX IF NOT EXISTS idx_notifications_due ON "${TABLE_NOTIFICATIONS}" ("status", "deliverAt", "summaryAt")`,
-          args: [],
-        },
-      ],
-      'write',
-    );
+    await ensureIndexes(this.#client, [
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_notifications_thread_status_updated ON "${TABLE_NOTIFICATIONS}" ("threadId", "status", "updatedAt")`,
+        args: [],
+      },
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_notifications_coalescing ON "${TABLE_NOTIFICATIONS}" ("threadId", "source", "kind", "status", "agentId", "resourceId", "dedupeKey", "coalesceKey")`,
+        args: [],
+      },
+      {
+        sql: `CREATE INDEX IF NOT EXISTS idx_notifications_due ON "${TABLE_NOTIFICATIONS}" ("status", "deliverAt", "summaryAt")`,
+        args: [],
+      },
+    ]);
   }
 
   /**
@@ -387,6 +385,21 @@ export class NotificationsLibSQL extends NotificationsStorage {
     const updated = await this.getNotification({ threadId: input.threadId, id: input.id });
     if (!updated) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
     return updated;
+  }
+
+  // One conditional write, so only one of overlapping dispatches clears a due summary.
+  override async claimNotificationSummary(input: { threadId: string; id: string; now: Date }): Promise<boolean> {
+    const result = await this.#db.executeWriteOperationWithRetry(
+      () =>
+        withClientWriteLock(this.#client, () =>
+          this.#client.execute({
+            sql: `UPDATE "${TABLE_NOTIFICATIONS}" SET "summaryAt" = NULL, "updatedAt" = ? WHERE "threadId" = ? AND "id" = ? AND "status" = 'pending' AND "summaryAt" IS NOT NULL AND "summaryAt" <= ?`,
+            args: [new Date().toISOString(), input.threadId, input.id, input.now.toISOString()],
+          }),
+        ),
+      `claim notification summary in table ${TABLE_NOTIFICATIONS}`,
+    );
+    return result.rowsAffected > 0;
   }
 
   // Inlined instead of importing `UpdateNotificationsStatusInput` so this adapter's `.d.ts` stays valid

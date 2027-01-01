@@ -101,7 +101,20 @@ type SchemaApiRoute = ApiRouteBase & {
 
 export type ApiRoute = HonoApiRoute | SchemaApiRoute;
 
-export type Middleware = MiddlewareHandler | { path: string; handler: MiddlewareHandler };
+export type Middleware =
+  | MiddlewareHandler
+  | {
+      path: string;
+      handler: MiddlewareHandler;
+      /**
+       * Also run this middleware on matching routes declared public with
+       * `requiresAuth: false`, both custom and built-in. The built-in ones
+       * include the Studio sign-in routes, so a handler that rejects
+       * unauthenticated requests there blocks sign-in.
+       * @default false
+       */
+      runOnPublicRoutes?: boolean;
+    };
 
 export type CorsOptions = Parameters<typeof cors>[0];
 
@@ -428,14 +441,16 @@ export type ServerConfig = {
    */
   drain?: 'run' | 'step';
   /**
-   * Whether the generated server installs its own SIGINT/SIGTERM handlers
-   * (drain in-flight requests + `mastra.shutdown()` + `process.exit`). Set
-   * false to manage signals yourself (e.g. a handler registered in your
-   * Mastra config module that calls `mastra.shutdown()`). Note: user code
+   * Whether the generated server and `mastra worker` processes install their
+   * own SIGINT/SIGTERM handlers (drain in-flight requests on the server +
+   * `mastra.shutdown()` + `process.exit`). Set false to manage signals
+   * yourself: register a handler in your Mastra config module, which both
+   * load, that calls `mastra.shutdown()` and exits. Note: user code
    * has no access to the HTTP server handle in the generated entry, so HTTP
    * drain is unavailable with false — prefer `drainTimeout`, or a server
    * adapter for full custom lifecycle. With false and no user handler,
-   * Node's default signal behavior applies (immediate termination, no drain).
+   * nothing drains: the signal ends the process immediately, or is ignored
+   * when the process is a container's main process (PID 1).
    * @default true
    */
   handleShutdownSignals?: boolean;
@@ -449,7 +464,8 @@ export type ServerConfig = {
    * `@mastra/hono`, and adapters built on it such as `@mastra/next` and
    * `@mastra/tanstack-start`. Handlers are skipped for routes declared public
    * with `requiresAuth: false` (see `skipIfFrameworkPublic` in `@mastra/hono`),
-   * so they cannot block endpoints such as the Studio sign-in routes.
+   * so they cannot block endpoints such as the Studio sign-in routes. Set
+   * `runOnPublicRoutes: true` on a middleware entry to run it there too.
    * Non-Hono adapters (Express, Fastify, Koa) cannot run Hono handlers and log
    * a warning when this is set. Register middleware through the framework's
    * own API there instead.

@@ -416,12 +416,33 @@ async function resolveAuthorizedSession(
   return session;
 }
 
-interface SessionSandboxHandle {
+/** A workspace the readers serve files, changes and diffs from. They never ask whose it is: the host did. */
+export interface WorkspaceSource {
+  /** What a request calls the workspace; every answer carries it back. */
+  workspacePath: string;
   sandbox: ExecutableSandbox;
   filesystem: SandboxFilesystem;
   layout: SessionLayout;
-  /** The branch each layout repository is compared against, by slug. */
-  baseBranches: Map<string, string>;
+  /** The branch each layout repository is compared against, by slug; one left out is compared against its `origin/HEAD`. */
+  baseBranches: ReadonlyMap<string, string>;
+}
+
+/** A workspace to read, or why it can't be read without starting its sandbox. */
+export type WorkspaceAccess = WorkspaceSource | { workspacePath: string; reason: SessionSandboxUnavailableReason };
+
+/** The readers' view of a workspace in a running sandbox. */
+export function workspaceSource({
+  sandbox: target,
+  ...workspace
+}: Omit<WorkspaceSource, 'sandbox' | 'filesystem'> & { sandbox: WorkspaceSandbox }): WorkspaceSource {
+  const sandbox = requireExec(target);
+  return {
+    ...workspace,
+    sandbox,
+    // Session viewers read these files over HTTP, so a symlink must not lead
+    // them outside the checkout.
+    filesystem: new SandboxFilesystem({ sandbox, workdir: workspace.layout.root, verifySymlinks: true }),
+  };
 }
 
 /**
@@ -434,43 +455,27 @@ interface SessionSandboxHandle {
  * `onStart` hook. Returns why the files cannot
  * be read when neither works.
  */
-async function sessionSandbox(
+export async function openSessionWorkspace(
   session: SourceControlSession,
   deps?: SessionFsDeps,
-): Promise<SessionSandboxHandle | { reason: SessionSandboxUnavailableReason }> {
+): Promise<WorkspaceAccess> {
+  const workspacePath = session.sessionId;
   const entry = peekSessionSandbox(session.id);
   if (entry) {
     const layout = sessionLayout(entry);
     // Constructed here but not started yet: its own start owns the VM, so
     // nothing attaches a second instance beside it.
-    if (!layout) return { reason: 'not-started' };
-    return sandboxHandle(entry.sandbox, layout, repositoryBaseBranches(session, layout, entry.ownRepo));
+    if (!layout) return { workspacePath, reason: 'not-started' };
+    const baseBranches = repositoryBaseBranches(session, layout, entry.ownRepo);
+    return workspaceSource({ workspacePath, sandbox: entry.sandbox, layout, baseBranches });
   }
   const attached = await attachSessionSandbox(session, {
     sandbox: deps?.sandbox,
     sourceControl: async () => (await deps?.sessions.getSourceControlBySessionId(session.sessionId)) ?? null,
     ...(deps?.projects ? { projects: deps.projects } : {}),
   });
-  if ('reason' in attached) return attached;
-  const { sandbox, layout, baseBranches } = attached.attachment;
-  return sandboxHandle(sandbox, layout, baseBranches);
-}
-
-/** The file readers' view of a session sandbox. */
-function sandboxHandle(
-  target: WorkspaceSandbox,
-  layout: SessionLayout,
-  baseBranches: Map<string, string>,
-): SessionSandboxHandle {
-  const sandbox = requireExec(target);
-  return {
-    sandbox,
-    // Session viewers read these files over HTTP, so a symlink must not lead
-    // them outside the checkout.
-    filesystem: new SandboxFilesystem({ sandbox, workdir: layout.root, verifySymlinks: true }),
-    layout,
-    baseBranches,
-  };
+  if ('reason' in attached) return { workspacePath, reason: attached.reason };
+  return workspaceSource({ workspacePath, ...attached.attachment });
 }
 
 /**
@@ -510,7 +515,7 @@ export async function listSessionRenderedPath(
   renderedRoot: string,
   deps?: SessionFsDeps,
 ): Promise<WorkspaceRenderedListing> {
-  const resolved = await sessionSandbox(session, deps);
+  const resolved = await openSessionWorkspace(session, deps);
   const handle = 'reason' in resolved ? undefined : resolved;
   const safeRoot = assertApprovedRenderedRoot(renderedRoot, handle?.layout);
   const rootPath = posixPath.join(handle?.layout.root ?? '', safeRoot);
@@ -703,17 +708,12 @@ function treeRequestPath(path: string): string {
  * session read: a session whose VM cannot be reached without starting or
  * provisioning one comes back `available: false`.
  */
-export async function listSessionWorkspaceTree(
-  session: SourceControlSession,
-  path = '',
-  deps?: SessionFsDeps,
-): Promise<WorkspaceTreeListing> {
+export async function listWorkspaceTree(workspace: WorkspaceAccess, path = ''): Promise<WorkspaceTreeListing> {
   const requested = treeRequestPath(path);
-  const handle = await sessionSandbox(session, deps);
-  const listing = { workspacePath: session.sessionId, path: requested };
-  if ('reason' in handle) return { ...listing, available: false, reason: handle.reason, entries: [] };
+  const listing = { workspacePath: workspace.workspacePath, path: requested };
+  if ('reason' in workspace) return { ...listing, available: false, reason: workspace.reason, entries: [] };
 
-  const { layout, sandbox, filesystem } = handle;
+  const { layout, sandbox, filesystem } = workspace;
   const location = treeLocation(layout, requested);
   const dir = (location.repo ? location.repo.prefix + location.relative : location.relative).replace(/\/$/, '');
   const children = (await filesystem.readdir(dir || '.')).filter(entry => !HIDDEN_TREE_ENTRIES.has(entry.name));
@@ -744,21 +744,25 @@ export async function listSessionWorkspaceTree(
     return target !== undefined && !ignored.has(target);
   });
 
+  // At the top of a session with several repositories, the folders they are checked out in.
+  const checkouts = new Map(dir ? [] : layout.repos.map(repo => [repo.prefix, repo.slug]));
   const entries = visible
-    .map(
-      (entry): WorkspaceTreeEntry => ({
+    .map((entry): WorkspaceTreeEntry => {
+      const repository = entry.type === 'directory' ? checkouts.get(`${entry.name}/`) : undefined;
+      return {
         name: entry.name,
         path: childPath(entry.name),
         type: entry.type,
+        ...(repository !== undefined && { repository }),
         ...(entry.type === 'file' && entry.size !== undefined && { size: entry.size }),
         ...(entry.isSymlink && {
           symlinkTarget: entry.symlinkTarget ?? targets.get(entry.name)!,
           linkedPath: targets.get(entry.name)!,
         }),
-      }),
-    )
+      };
+    })
     .toSorted((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
-  return { ...listing, available: true, entries };
+  return { ...listing, available: true, rootPath: layout.root, entries };
 }
 
 const MAX_FILE_INDEX_BYTES = 4 * 1024 * 1024;
@@ -918,15 +922,12 @@ async function rootFiles(
  * read: a VM that cannot be reached without a start means `available: false`,
  * never a new sandbox.
  */
-export async function listSessionWorkspaceFiles(
-  session: SourceControlSession,
-  deps?: SessionFsDeps,
-): Promise<WorkspaceFileIndex> {
-  const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) {
-    return { workspacePath: session.sessionId, available: false, reason: handle.reason, paths: [], truncated: false };
+export async function listWorkspaceFiles(workspace: WorkspaceAccess): Promise<WorkspaceFileIndex> {
+  const { workspacePath } = workspace;
+  if ('reason' in workspace) {
+    return { workspacePath, available: false, reason: workspace.reason, paths: [], truncated: false };
   }
-  const { layout, sandbox } = handle;
+  const { layout, sandbox } = workspace;
   const physical =
     layout.repos.length > 1
       ? realPaths(
@@ -950,7 +951,7 @@ export async function listSessionWorkspaceFiles(
   const failed = settled.find((checkout): checkout is PromiseRejectedResult => checkout.status === 'rejected');
   if (failed && checkouts.length === 0) throw failed.reason;
   return {
-    workspacePath: session.sessionId,
+    workspacePath,
     available: true,
     paths: checkouts.flatMap(checkout => checkout.paths),
     truncated: failed !== undefined || checkouts.some(checkout => checkout.truncated),
@@ -962,16 +963,11 @@ export async function listSessionWorkspaceFiles(
  * root, or anything the tree would list (not git internals, not ignored by its
  * checkout).
  */
-export async function readSessionWorkspaceFile(
-  session: SourceControlSession,
-  path: string,
-  deps?: SessionFsDeps,
-): Promise<WorkspaceFile> {
+export async function readWorkspaceTreeFile(workspace: WorkspaceAccess, path: string): Promise<WorkspaceFile> {
   const safePath = assertRelativePath(path, 'path');
 
-  const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) throw new Error('Session workspace is not available');
-  const { layout, sandbox } = handle;
+  if ('reason' in workspace) throw new Error('Session workspace is not available');
+  const { layout, sandbox, filesystem } = workspace;
   const location = treeLocation(layout, safePath);
   // Judge the file by where it really is as well as by the path asked for: a
   // symlink to `.env` must not serve it. Rendered roots (plans, reports) are
@@ -989,7 +985,6 @@ export async function readSessionWorkspaceFile(
   if ((await ignoredTreePaths(sandbox, layout, checked)).size > 0) {
     throw new Error('Path is not available in this session');
   }
-  const { filesystem } = handle;
   const info = await filesystem.stat(safePath);
   if (info.type === 'directory') throw new Error('Path is a directory');
 
@@ -999,7 +994,7 @@ export async function readSessionWorkspaceFile(
     ? await readFilePrefix(sandbox, real.paths[0]!, MAX_TEXT_FILE_BYTES)
     : ((await filesystem.readFile(safePath)) as Buffer);
   const base = {
-    workspacePath: session.sessionId,
+    workspacePath: workspace.workspacePath,
     path: safePath,
     name: posixPath.basename(safePath),
     size: info.size,
@@ -1223,27 +1218,23 @@ function assembleWorkspaceChanges(workspacePath: string, inspected: InspectedRep
   };
 }
 
-/** The session's changes against its base branches, `available: false` when its VM cannot be read without a start. */
-export async function listSessionWorkspaceChanges(
-  session: SourceControlSession,
-  deps?: SessionFsDeps,
-): Promise<WorkspaceChanges> {
-  const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) return unavailableWorkspaceChanges(session.sessionId, handle.reason);
-  const { sandbox, layout, baseBranches } = handle;
+/** The workspace's changes against its base branches, `available: false` when its VM cannot be read without a start. */
+export async function listWorkspaceChanges(workspace: WorkspaceAccess): Promise<WorkspaceChanges> {
+  if ('reason' in workspace) return unavailableWorkspaceChanges(workspace.workspacePath, workspace.reason);
+  const { sandbox, layout, baseBranches } = workspace;
 
   const inspected = await Promise.all(
     layout.repos.map(async repo => {
       const comparisonBase = await resolveSessionComparisonBase(
         sandbox,
         repo.dir,
-        baseBranches.get(repo.slug) ?? session.baseBranch,
+        baseBranches.get(repo.slug) ?? 'HEAD',
         'branch',
       );
       return { repo, changes: await listRepositoryChanges(sandbox, repo.dir, comparisonBase) };
     }),
   );
-  return assembleWorkspaceChanges(session.sessionId, inspected);
+  return assembleWorkspaceChanges(workspace.workspacePath, inspected);
 }
 
 const GIT_C_ESCAPES: Record<string, string> = {
@@ -1316,22 +1307,20 @@ function unavailableWorkspacePatches(
   return { ...unavailableWorkspaceChanges(workspacePath, reason), scope, patches: {}, omittedPatches: {} };
 }
 
-/** The session's changes with their patches for `scope`, `available: false` when its VM cannot be read without a start. */
-export async function listSessionWorkspacePatches(
-  session: SourceControlSession,
+/** The workspace's changes with their patches for `scope`, `available: false` when its VM cannot be read without a start. */
+export async function listWorkspacePatches(
+  workspace: WorkspaceAccess,
   scope: WorkspaceChangesScope,
-  deps?: SessionFsDeps,
 ): Promise<WorkspaceChangePatches> {
-  const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) return unavailableWorkspacePatches(session.sessionId, scope, handle.reason);
-  const { sandbox, layout, baseBranches } = handle;
+  if ('reason' in workspace) return unavailableWorkspacePatches(workspace.workspacePath, scope, workspace.reason);
+  const { sandbox, layout, baseBranches } = workspace;
 
   const inspected = await Promise.all(
     layout.repos.map(async repo => {
       const comparisonBase = await resolveSessionComparisonBase(
         sandbox,
         repo.dir,
-        baseBranches.get(repo.slug) ?? session.baseBranch,
+        baseBranches.get(repo.slug) ?? 'HEAD',
         scope,
       );
       const [changes, patch] = await Promise.all([
@@ -1367,7 +1356,7 @@ export async function listSessionWorkspacePatches(
     return [layout.repos.length > 1 ? `${repo.slug}: ${diffError}` : diffError];
   });
   return {
-    ...assembleWorkspaceChanges(session.sessionId, inspected),
+    ...assembleWorkspaceChanges(workspace.workspacePath, inspected),
     scope,
     patches: Object.fromEntries(inspected.flatMap(({ repo, keyed }) => prefixedEntries(repo.prefix, keyed.patches))),
     omittedPatches: Object.fromEntries(
@@ -1422,6 +1411,119 @@ async function requireSignedIn(c: Context, sessionFs: SessionFsDeps | undefined)
   if (!auth?.enabled()) return null;
   await auth.ensureUser(c);
   return auth.tenant(c) ? null : c.json({ error: 'unauthorized' }, 401);
+}
+
+export interface WorkspaceRoutesOptions {
+  /**
+   * The workspace a request names, once its caller may read it; `null` when it names none. Throws a "not available"
+   * error to refuse the caller.
+   */
+  open(c: Context, workspacePath: string): Promise<WorkspaceAccess | null>;
+  /** Answers a file request that names no workspace. Without it, such a request is refused. */
+  serveLocalFile?(c: Context, workspacePath: string, path: string): Promise<Response>;
+}
+
+/** The status a failed workspace read answers with, from its message. */
+function workspaceErrorStatus(message: string): 400 | 403 | 404 | 500 {
+  // What a failed command printed can hold any of the words below.
+  if (message.startsWith('Unable to ')) return 500;
+  if (['outside', 'relative', 'escapes', 'not approved', 'not available'].some(refusal => message.includes(refusal))) {
+    return 403;
+  }
+  if (message.includes('directory')) return 400;
+  return message.includes('not found') ? 404 : 500;
+}
+
+/**
+ * The routes the session's file viewer reads. They are the same for every host: each one only says, in `open`, which
+ * sandbox a request may read.
+ */
+export function buildWorkspaceRoutes({ open, serveLocalFile }: WorkspaceRoutesOptions): ApiRoute[] {
+  /** Answers what `read` finds. A sandbox lost on the way answers as one that is gone, not as an error. */
+  const serve = async <T extends object>(
+    c: Context,
+    workspacePath: string,
+    read: (workspace: WorkspaceAccess) => Promise<T>,
+    unknownWorkspace?: () => T,
+  ): Promise<Response> => {
+    try {
+      const workspace = await open(c, workspacePath);
+      if (workspace) return c.json(await read(workspace));
+      if (unknownWorkspace) return c.json(unknownWorkspace());
+      return c.json({ error: 'Session workspace is not available' }, 403);
+    } catch (error) {
+      if (error instanceof SessionSandboxGoneError) return c.json(await read({ workspacePath, reason: 'gone' }));
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: message }, workspaceErrorStatus(message));
+    }
+  };
+
+  return [
+    registerApiRoute('/web/workspace/changes', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        // A path that names no Factory session (deleted, or a local path) has no
+        // sandbox to wake, so no reason invites the UI to offer one.
+        return serve(loose(c), workspacePath, listWorkspaceChanges, () => unavailableWorkspaceChanges(workspacePath));
+      },
+    }),
+    registerApiRoute('/web/workspace/changes/patches', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        const scope = c.req.query('scope') ?? 'branch';
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        if (!isWorkspaceChangesScope(scope)) return c.json({ error: 'scope must be branch or uncommitted' }, 400);
+        return serve(
+          loose(c),
+          workspacePath,
+          workspace => listWorkspacePatches(workspace, scope),
+          () => unavailableWorkspacePatches(workspacePath, scope),
+        );
+      },
+    }),
+    registerApiRoute('/web/workspace/tree', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        return serve(loose(c), workspacePath, workspace => listWorkspaceTree(workspace, c.req.query('path')));
+      },
+    }),
+    registerApiRoute('/web/workspace/files', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        return serve(loose(c), workspacePath, listWorkspaceFiles);
+      },
+    }),
+    registerApiRoute('/web/workspace/file', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        const path = c.req.query('path');
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        if (!path) return c.json({ error: 'Missing required query param: path' }, 400);
+        try {
+          const workspace = await open(loose(c), workspacePath);
+          if (workspace) return c.json(await readWorkspaceTreeFile(workspace, path));
+          if (serveLocalFile) return await serveLocalFile(loose(c), workspacePath, path);
+          return c.json({ error: 'Session workspace is not available' }, 403);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return c.json({ error: message }, workspaceErrorStatus(message));
+        }
+      },
+    }),
+  ];
 }
 
 /**
@@ -1497,135 +1599,14 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
         }
       },
     }),
-    registerApiRoute('/web/workspace/changes', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const workspacePath = c.req.query('workspacePath');
-        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
-        try {
-          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          // A path that names no Factory session (deleted, or a local path) has no
-          // sandbox to wake, so no reason invites the UI to offer one.
-          if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath));
-          return c.json(await listSessionWorkspaceChanges(session, sessionFs));
-        } catch (error) {
-          if (error instanceof SessionSandboxGoneError)
-            return c.json(unavailableWorkspaceChanges(workspacePath, 'gone'));
-          const message = error instanceof Error ? error.message : String(error);
-          return c.json({ error: message }, message.includes('not available') ? 403 : 500);
-        }
+    ...buildWorkspaceRoutes({
+      open: async (c, workspacePath) => {
+        const session = await resolveAuthorizedSession(c, sessionFs, workspacePath);
+        return session && openSessionWorkspace(session, sessionFs);
       },
-    }),
-    registerApiRoute('/web/workspace/changes/patches', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const workspacePath = c.req.query('workspacePath');
-        const scope = c.req.query('scope') ?? 'branch';
-        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
-        if (!isWorkspaceChangesScope(scope)) return c.json({ error: 'scope must be branch or uncommitted' }, 400);
-        try {
-          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope));
-          return c.json(await listSessionWorkspacePatches(session, scope, sessionFs));
-        } catch (error) {
-          if (error instanceof SessionSandboxGoneError) {
-            return c.json(unavailableWorkspacePatches(workspacePath, scope, 'gone'));
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          return c.json({ error: message }, message.includes('not available') ? 403 : 500);
-        }
-      },
-    }),
-    registerApiRoute('/web/workspace/tree', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const workspacePath = c.req.query('workspacePath');
-        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
-        try {
-          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json({ error: 'Session workspace is not available' }, 403);
-          return c.json(await listSessionWorkspaceTree(session, c.req.query('path') ?? '', sessionFs));
-        } catch (error) {
-          if (error instanceof SessionSandboxGoneError) {
-            const listing: WorkspaceTreeListing = {
-              workspacePath,
-              path: treeRequestPath(c.req.query('path') ?? ''),
-              available: false,
-              reason: 'gone',
-              entries: [],
-            };
-            return c.json(listing);
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          const status =
-            message.includes('relative') || message.includes('escapes') || message.includes('not available')
-              ? 403
-              : message.includes('not found')
-                ? 404
-                : 500;
-          return c.json({ error: message }, status);
-        }
-      },
-    }),
-    registerApiRoute('/web/workspace/files', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const workspacePath = c.req.query('workspacePath');
-        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
-        try {
-          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json({ error: 'Session workspace is not available' }, 403);
-          return c.json(await listSessionWorkspaceFiles(session, sessionFs));
-        } catch (error) {
-          if (error instanceof SessionSandboxGoneError) {
-            const index: WorkspaceFileIndex = {
-              workspacePath,
-              available: false,
-              reason: 'gone',
-              paths: [],
-              truncated: false,
-            };
-            return c.json(index);
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          return c.json({ error: message }, message.includes('not available') ? 403 : 500);
-        }
-      },
-    }),
-    registerApiRoute('/web/workspace/file', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const workspacePath = c.req.query('workspacePath');
-        const path = c.req.query('path');
-        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
-        if (!path) return c.json({ error: 'Missing required query param: path' }, 400);
-        try {
-          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (session && sessionFs) return c.json(await readSessionWorkspaceFile(session, path, sessionFs));
-          const unauthorized = await requireSignedIn(loose(c), sessionFs);
-          if (unauthorized) return unauthorized;
-          return c.json(await readWorkspaceFile(root, workspacePath, path));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          const status =
-            message.includes('outside') ||
-            message.includes('relative') ||
-            message.includes('escapes') ||
-            message.includes('not approved') ||
-            message.includes('not available')
-              ? 403
-              : message.includes('directory')
-                ? 400
-                : message.includes('not found')
-                  ? 404
-                  : 500;
-          return c.json({ error: message }, status);
-        }
+      serveLocalFile: async (c, workspacePath, path) => {
+        const unauthorized = await requireSignedIn(c, sessionFs);
+        return unauthorized ?? c.json(await readWorkspaceFile(root, workspacePath, path));
       },
     }),
     registerApiRoute('/web/codebase/resolve', {

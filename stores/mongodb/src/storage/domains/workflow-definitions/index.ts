@@ -1,3 +1,4 @@
+import { assertNewWorkflowDefinition, toWorkflowDefinition } from '@internal/core/workflow-storage';
 import { TABLE_WORKFLOW_DEFINITIONS, WorkflowDefinitionsStorage } from '@mastra/core/storage';
 import type {
   CreateWorkflowDefinitionInput,
@@ -10,26 +11,6 @@ import type {
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 import { resolveMongoDBConfig } from '../../db';
 import type { MongoDBDomainConfig, MongoDBIndexConfig } from '../../types';
-
-function docToDefinition(doc: Record<string, any>): WorkflowDefinition {
-  const def: WorkflowDefinition = {
-    id: String(doc.id),
-    inputSchema: doc.inputSchema,
-    outputSchema: doc.outputSchema,
-    graph: doc.graph,
-    status: doc.status,
-    source: doc.source,
-    createdAt: doc.createdAt instanceof Date ? doc.createdAt : new Date(doc.createdAt),
-    updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt : new Date(doc.updatedAt),
-  };
-  if (doc.description != null) def.description = doc.description;
-  if (doc.metadata != null) def.metadata = doc.metadata;
-  if (doc.stateSchema != null) def.stateSchema = doc.stateSchema;
-  if (doc.requestContextSchema != null) def.requestContextSchema = doc.requestContextSchema;
-  if (doc.schedule != null) def.schedule = doc.schedule;
-  if (doc.authorId != null) def.authorId = doc.authorId;
-  return def;
-}
 
 export class MongoDBWorkflowDefinitionsStore extends WorkflowDefinitionsStorage {
   #connector: MongoDBConnector;
@@ -98,12 +79,7 @@ export class MongoDBWorkflowDefinitionsStore extends WorkflowDefinitionsStorage 
     const existing = await collection.findOne<Record<string, any>>({ id: input.id });
 
     if (!existing) {
-      if (!('inputSchema' in input) || input.inputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": inputSchema is required.`);
-      if (!('outputSchema' in input) || input.outputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": outputSchema is required.`);
-      if (!('graph' in input) || input.graph === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": graph is required.`);
+      assertNewWorkflowDefinition(input);
 
       const doc: Record<string, any> = {
         id: input.id,
@@ -132,7 +108,7 @@ export class MongoDBWorkflowDefinitionsStore extends WorkflowDefinitionsStorage 
         if (!isDuplicateKey || !(await collection.findOne({ id: input.id }))) throw error;
         return this.applyUpdate(input, now);
       }
-      return docToDefinition(doc);
+      return toWorkflowDefinition(doc);
     }
 
     return this.applyUpdate(input, now);
@@ -160,13 +136,13 @@ export class MongoDBWorkflowDefinitionsStore extends WorkflowDefinitionsStorage 
     await collection.updateOne({ id: input.id }, { $set: update });
     const updated = await collection.findOne<Record<string, any>>({ id: input.id });
     if (!updated) throw new Error(`Failed to update workflow definition "${input.id}".`);
-    return docToDefinition(updated);
+    return toWorkflowDefinition(updated);
   }
 
   async get(id: string): Promise<WorkflowDefinition | null> {
     const collection = await this.getCollection(TABLE_WORKFLOW_DEFINITIONS);
     const doc = await collection.findOne<Record<string, any>>({ id });
-    return doc ? docToDefinition(doc) : null;
+    return doc ? toWorkflowDefinition(doc) : null;
   }
 
   async list(args?: ListWorkflowDefinitionsInput): Promise<ListWorkflowDefinitionsOutput> {
@@ -175,7 +151,7 @@ export class MongoDBWorkflowDefinitionsStore extends WorkflowDefinitionsStorage 
     if (args?.status) filter.status = args.status;
     if (args?.authorId !== undefined) filter.authorId = args.authorId;
     const docs = await collection.find<Record<string, any>>(filter).sort({ updatedAt: -1 }).toArray();
-    const definitions = docs.map(docToDefinition);
+    const definitions = docs.map(toWorkflowDefinition);
     return { definitions, total: definitions.length };
   }
 

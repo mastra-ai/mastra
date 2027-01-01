@@ -2,7 +2,7 @@ import { SidebarProvider } from '@mastra/playground-ui/components/Sidebar';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { RouterSessionHost } from '../../../chat/context/RouterSessionHost';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -62,7 +62,7 @@ function SessionFrame() {
       headerActions={<WorkspaceFilesToggle />}
       dockActions={actions => <WorkspacePanelDock>{actions}</WorkspacePanelDock>}
     >
-      {null}
+      <p>Transcript</p>
     </ChatPageLayout>
   );
 }
@@ -158,6 +158,11 @@ function renderPanel({ busy = false }: { busy?: boolean } = {}) {
   const { client } = renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/factory-1/workspaces/${WORKSPACE}/threads/thread-1`]}>
       <RouterSessionHost>
+        {['thread-1', 'thread-2'].map(thread => (
+          <Link key={thread} to={`/factories/factory-1/workspaces/${WORKSPACE}/threads/${thread}`}>
+            {thread}
+          </Link>
+        ))}
         <Routes>
           <Route
             path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
@@ -315,9 +320,30 @@ describe('WorkspaceFiles', () => {
       await waitForMutationsIdle(client);
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
-      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveTextContent('AppSidebar.tsx');
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveAccessibleDescription(
+        /3 additions and 2 deletions/,
+      );
       expect(screen.getByRole('region', { name: 'Workspace' })).toHaveTextContent(/\+3\s*−2/);
       expect(screen.queryByRole('button', { name: 'Back to overview' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('when the viewer leaves a thread whose workspace is expanded', () => {
+    it('shows the chat again on the way back', async () => {
+      stubContainerWidth(1200);
+      const user = userEvent.setup();
+      const { client } = renderPanel();
+      await waitForMutationsIdle(client);
+      await user.click(await screen.findByRole('button', { name: 'Show changes' }));
+      await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
+      await user.click(await screen.findByRole('button', { name: 'Expand' }));
+      const transcript = screen.getByText('Transcript');
+      expect(transcript.closest('[inert]')).not.toBeNull();
+
+      await user.click(screen.getByRole('link', { name: 'thread-2' }));
+      await user.click(screen.getByRole('link', { name: 'thread-1' }));
+
+      expect(screen.getByText('Transcript').closest('[inert]')).toBeNull();
     });
   });
 
@@ -352,7 +378,6 @@ describe('WorkspaceFiles', () => {
       await waitForMutationsIdle(client);
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
       await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
-      await user.click(screen.getByRole('tab', { name: 'Files' }));
 
       resizeChat(900);
       const card = screen.getByTestId('workspace-files-card');
@@ -363,7 +388,7 @@ describe('WorkspaceFiles', () => {
       expect(screen.getByTestId('workspace-files-card')).toBe(card);
       expect(card).not.toHaveAttribute('inert');
       expect(screen.getByRole('button', { name: 'Session panel' })).toHaveAttribute('aria-pressed', 'true');
-      expect(within(card).getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
+      expect(within(card).getByRole('button', { name: 'Show changes' })).toBeInTheDocument();
     });
 
     it('unfolds the card open once a narrow chat widens past the threshold', async () => {

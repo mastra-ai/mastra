@@ -1,3 +1,11 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
+import {
+  continuedResult,
+  isRetiredBy,
+  journalEntries,
+  retiredPreviousStep,
+  setOwn,
+} from '@internal/core/workflow-storage';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   materializeState,
@@ -87,6 +95,9 @@ import {
 import type { Queryable } from '../../db/run-fencing';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
+
+/** A saved run as JSON. `jsonb` reorders keys, so tool call arguments are saved with their key order. */
+const toRunJson = (value: unknown) => toPgJson(value, saveToolArgsOrder);
 
 function getSchemaName(schema?: string) {
   return schema ? `"${schema}"` : '"public"';
@@ -281,34 +292,6 @@ interface StateWrite {
   statePatch?: StatePatchOp[];
 }
 
-/**
- * The entries a storage v2 write adds: one per step, in order, then one per step patch, then the
- * state or state base (a checkpoint with neither starts the state over at `{}`), then the state
- * patch unless a full state was given.
- */
-function journalEntries(
-  steps: Record<string, StepResult<any, any, any, any>>,
-  { state, stateBase, statePatch }: StateWrite,
-  checkpoint: boolean,
-  stepPatches: Record<string, StatePatchOp[]> = {},
-) {
-  const entries: EntryInput[] = Object.entries(steps).map(([stepId, result]) => ({
-    kind: 'step',
-    step_id: stepId,
-    payload: result,
-  }));
-  for (const [stepId, ops] of Object.entries(stepPatches)) {
-    entries.push({ kind: 'step-patch', step_id: stepId, payload: ops });
-  }
-  if (state !== undefined) entries.push({ kind: 'state', step_id: null, payload: state });
-  else if (stateBase !== undefined) entries.push({ kind: 'state-base', step_id: null, payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', step_id: null, payload: {} });
-  if (state === undefined && statePatch !== undefined) {
-    entries.push({ kind: 'state-patch', step_id: null, payload: statePatch });
-  }
-  return entries;
-}
-
 /** A `state-draft` entry's payload. */
 type DraftPayload = { state: Record<string, any> } | { on: StateVersion; ops: StatePatchOp[] };
 
@@ -485,35 +468,10 @@ type GuardedRead = {
   continued: { status?: unknown; metadata?: Record<string, any> | null; object: boolean; patched: boolean } | null;
 };
 
-/**
- * Whether starting `stepId` retires the stored predecessor `previous` names: only while the stored
- * predecessor is still the successful occurrence `previous.eventId` started.
- */
-function isRetiredBy(
-  stored: { status?: unknown; metadata?: Record<string, any> | null } | null | undefined,
-  stepId: string,
-  previous: { stepId: string; eventId: string },
-): boolean {
-  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
-}
-
-/**
- * Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record
- * rather than setting its prototype.
- */
-function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
-}
-
-/** A stored step result marked continued, as the append statement marks a copied entry. */
-function markedContinued(stored: StepResult<any, any, any, any>): StepResult<any, any, any, any> {
-  return { ...stored, metadata: { ...stored.metadata, __continuationStarted: true } };
-}
-
 /** The entries of {@link EntryRow} rows; an undefined payload reads back as undefined, as in v1. */
 function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
   return rows.map((row): WorkflowRunEntry => {
-    const payload = row.absent ? undefined : row.payload;
+    const payload = row.absent ? undefined : restoreToolArgsOrder(row.payload);
     switch (row.kind) {
       case 'step':
         return {
@@ -1201,7 +1159,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       await q.none(
         `UPDATE ${this.#entriesTable()} SET kind = 'state', payload = $4::jsonb
          WHERE workflow_name = $1 AND run_id = $2 AND seq = $3`,
-        [child.workflow_name, child.run_id, child.seq, toPgJson(state)],
+        [child.workflow_name, child.run_id, child.seq, toRunJson(state)],
       );
     }
   }
@@ -1214,7 +1172,11 @@ export class WorkflowsPG extends WorkflowsStorage {
 
   /** Parses a row of `#runsQuery`. */
   async #parseRun(client: Queryable, row: Record<string, any>): Promise<WorkflowRun> {
-    if (row.version !== 2) return this.parseWorkflowRun(row);
+    if (row.version !== 2) {
+      const run = this.parseWorkflowRun(row);
+      return { ...run, snapshot: restoreToolArgsOrder(run.snapshot) };
+    }
+    // `toEntries` already restored the entries. A second pass would take the run's own data for a saved order.
     const snapshot = row.entries ? await this.#materializeRun(client, row.header, row.entries) : row.snapshot;
     return { ...this.parseWorkflowRun({ ...row, snapshot }), storageVersion: 2 };
   }
@@ -1613,7 +1575,7 @@ export class WorkflowsPG extends WorkflowsStorage {
           }
         }
         const { lastSeq, stateShared, runToken } = header;
-        const entryValues = [run.workflowName, run.runId, lastSeq, entries.length, toPgJson(entries)];
+        const entryValues = [run.workflowName, run.runId, lastSeq, entries.length, toRunJson(entries)];
         // A new statement under READ COMMITTED: with the header locked above, it sees every
         // append that committed before this checkpoint, so none of their entries survive it.
         // The state entries do when another run's state builds on this one's, which can name
@@ -1689,7 +1651,7 @@ export class WorkflowsPG extends WorkflowsStorage {
           () => [
             ...this.#headerParams(run, entries.length, write),
             startStateSeq ?? null,
-            toPgJson(entries),
+            toRunJson(entries),
             ...(expected ? [expected] : []),
           ],
         );
@@ -1880,7 +1842,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         patched = { ...merged, ...patch };
       }
     }
-    const entries = journalEntries(written, stateWrite, false, stepPatches);
+    const entries: EntryInput[] = journalEntries(written, stateWrite, false, stepPatches);
     // After the step entries, where `journalEntries` would have put it.
     if (copied) {
       entries.splice(Object.keys(written).length, 0, {
@@ -2013,32 +1975,17 @@ export class WorkflowsPG extends WorkflowsStorage {
     // Copying the `step` entry alone would drop the patches after it, so a result read in full is
     // written from here, as `main` wrote it.
     const markContinued = (id: string) => {
-      if (continuedFull) setOwn(written, id, markedContinued(continuedStored!));
+      if (continuedFull) setOwn(written, id, continuedResult(continuedStored, continuedStored!));
       else copied = id;
     };
     if (pruneByName) {
       markContinued(stepId);
     } else {
       const result = steps[stepId]!;
-      setOwn(
-        written,
-        stepId,
-        pruneOnly
-          ? {
-              ...result,
-              metadata: { ...snapshot.context[stepId]?.metadata, ...result.metadata, __continuationStarted: true },
-            }
-          : result,
-      );
+      setOwn(written, stepId, pruneOnly ? continuedResult(snapshot.context[stepId], result) : result);
     }
-    const previous = startGuard?.previousStep;
-    const previousResult = previous && snapshot.context[previous.stepId];
-    if (previous && isRetiredBy(previousResult, stepId, previous)) {
-      setOwn(written, previous.stepId, {
-        ...previous.result,
-        metadata: { ...previousResult!.metadata, ...previous.result.metadata, __continuationStarted: true },
-      });
-    }
+    const retired = retiredPreviousStep(snapshot.context, stepId, startGuard);
+    if (retired) setOwn(written, retired[0], retired[1]);
     if (
       startGuard &&
       continued?.eventId !== undefined &&
@@ -2189,7 +2136,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       ...stateColumnsParams(write),
       now,
       now,
-      toPgJson(entries),
+      toRunJson(entries),
       expected ?? null,
       ...(patchedHeader ? [toPgJson(patchedHeader), patchedHeader.status] : []),
     ];
@@ -2325,7 +2272,7 @@ export class WorkflowsPG extends WorkflowsStorage {
        )
        INSERT INTO ${this.#entriesTable()} (workflow_name, run_id, seq, kind, step_id, payload)
        SELECT $1, $2, h."lastSeq", 'state', NULL, $8::jsonb FROM h`,
-      [workflowName, runId, stateSeq, ...stateColumnsParams(stateColumnsWrite({ state }, false)), toPgJson(state)],
+      [workflowName, runId, stateSeq, ...stateColumnsParams(stateColumnsWrite({ state }, false)), toRunJson(state)],
     );
   }
 
@@ -2356,7 +2303,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         this.#runOwnersTable(),
         fence,
         'appendWorkflowRunStateDraft',
-        () => [workflowName, runId, toPgJson(payload)],
+        () => [workflowName, runId, toRunJson(payload)],
       );
       row = fence
         ? await runFencedStatement<{ seq: number }>(
@@ -2679,8 +2626,9 @@ export class WorkflowsPG extends WorkflowsStorage {
         }
 
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot: WorkflowRunState =
-          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
+        const snapshot: WorkflowRunState = restoreToolArgsOrder(
+          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
+        );
         assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
 
         if (completionGuard?.pruneOnly) {
@@ -2709,7 +2657,7 @@ export class WorkflowsPG extends WorkflowsStorage {
 
         // Upsert the snapshot within the same transaction
         const now = new Date();
-        const sanitizedSnapshot = toPgJson(snapshot);
+        const sanitizedSnapshot = toRunJson(snapshot);
         await t.none(
           `INSERT INTO ${tableName}
            (workflow_name, run_id, snapshot, "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
@@ -2811,7 +2759,9 @@ export class WorkflowsPG extends WorkflowsStorage {
 
         // Parse existing snapshot
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
+        const snapshot = restoreToolArgsOrder(
+          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
+        );
 
         if (!snapshot || !snapshot?.context) {
           throw new Error(`Snapshot not found for runId ${runId}`);
@@ -2828,7 +2778,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         const updatedSnapshot = { ...snapshot, ...state };
 
         // Update the snapshot within the same transaction
-        const sanitizedSnapshot = toPgJson(updatedSnapshot);
+        const sanitizedSnapshot = toRunJson(updatedSnapshot);
         const now = new Date();
         await t.none(
           `UPDATE ${tableName}
@@ -2884,7 +2834,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       const createdAtValue = createdAt ? createdAt : now;
       const updatedAtValue = updatedAt ? updatedAt : now;
       // Sanitize the snapshot JSON to remove problematic Unicode sequences
-      const sanitizedSnapshot = toPgJson(snapshot);
+      const sanitizedSnapshot = toRunJson(snapshot);
       // The guards sit on the upsert itself, so a concurrent write can't land between the check and
       // this write. An empty status list matches no status.
       const values: unknown[] = [
@@ -3011,7 +2961,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         keys: { workflow_name: workflowName, run_id: runId },
       });
 
-      return result ? result.snapshot : null;
+      return result ? restoreToolArgsOrder(result.snapshot) : null;
     } catch (error) {
       throw new MastraError(
         {

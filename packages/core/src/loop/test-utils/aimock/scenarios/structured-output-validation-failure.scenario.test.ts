@@ -500,7 +500,9 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
     expect(await output.finishReason).toBe('length');
     expect(chunks.filter(chunk => chunk.type === 'tool-call')).toHaveLength(1);
-    expect(chunks.filter(chunk => chunk.type === 'tool-result')).toHaveLength(1);
+    // The streamed input is cut off, so the call is reported as failed instead of run with `{}`.
+    expect(chunks.filter(chunk => chunk.type === 'tool-error')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-result')).toEqual([]);
     expect(await output.toolCalls).toHaveLength(1);
     const parts = await vi.waitFor(async () => {
       const parts = await savedAssistantParts(memory, threadId);
@@ -508,6 +510,18 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       return parts;
     });
     expect(parts.filter(part => part.type === 'tool-invocation')).toHaveLength(1);
+  });
+
+  it('does not run a tool whose streamed input is cut off, even when every field is optional (#32385)', async () => {
+    const { chunks, executed } = await runTruncatedStepWithToolInput({
+      optionalToolInput: true,
+      agentOutputProcessors: [
+        { id: 'drop-text', processOutputStream: async ({ part }) => (part.type === 'text-delta' ? null : part) },
+      ],
+    });
+
+    expect(executed()).toBe(0);
+    expect(chunks.filter(chunk => chunk.type === 'tool-error')).toHaveLength(1);
   });
 
   // COR-1547 (D1): a caller that cancels while the error processors handle the validation failure

@@ -1,5 +1,166 @@
 # @mastra/libsql
 
+## 1.36.0-alpha.13
+
+### Minor Changes
+
+- Added the table that will let Knowledge importers save pages first and fill in their text later. Nothing uses it yet. ([#34398](https://github.com/mastra-ai/mastra/pull/34398))
+
+  Knowledge setup creates the table on new and existing databases. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you don't use importers. Knowledge setup needs a role that can create tables. If yours can't, run that SQL as the owner and set `disableInit: true`.
+
+- Added storage support for filling an imported page's text after the page was saved, without overwriting text someone saved in the meantime. This prepares for a later importer feature; no importer uses it yet. ([#34425](https://github.com/mastra-ai/mastra/pull/34425))
+
+  Knowledge importer storage gained three optional, experimental methods: `declarePageFill`, `fillPage` and `listPageFills`. Knowledge setup adds the table on PostgreSQL and LibSQL.
+
+  Page saves and deletes use the table even without importers. With `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading.
+
+- You can now give a Knowledge property schema a new `revision` without blocking the pages saved with the earlier one. New pages use the new definition. Existing pages stay editable while their values fit a definition stored for their own revision. ([#34444](https://github.com/mastra-ai/mastra/pull/34444))
+
+  ```ts
+  import { Knowledge } from '@mastra/core/knowledge';
+  import { LibSQLStore } from '@mastra/libsql';
+
+  const knowledge = new Knowledge({
+    storage: new LibSQLStore({ id: 'tickets', url: 'file:./knowledge.db' }),
+    scopes: { 'team:$id': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: {
+      tickets: {
+        revision: 'v2', // was 'v1'
+        strict: true,
+        types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+      },
+    },
+  });
+  ```
+
+  Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
+
+  For configured schemas, Knowledge warns about risky changes under the same `revision` by comparing the current definition with the stored definition the page started with, if available. Importers must use a new revision for changes such as a new required property. Stores have a new experimental `listSchemaDefinitions({ name })` method.
+
+### Patch Changes
+
+- Fixed Knowledge importer runs failing when one item holds text the database can't save. That is half of a surrogate pair (for example, an emoji cut in two) on any store, or a NUL character on PostgreSQL and LibSQL. LibSQL could also save the item without the text after the NUL. Now only that item is refused as `invalid`, with its field, and the rest of the run is saved. Remove the character and send the item again to import it. ([#34470](https://github.com/mastra-ai/mastra/pull/34470))
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+
+## 1.36.0-alpha.12
+
+### Minor Changes
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+### Patch Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
+## 1.36.0-alpha.11
+
+### Patch Changes
+
+- Knowledge importers now keep the note that holds a person's text when their page is left out of a source and then included again. Before, the importer's own earlier text replaced it. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Checking who edited the returning pages takes one query per save on PostgreSQL and LibSQL, through the new optional storage method `getPagesWrittenOnlyBy`. Storage adapters without it read each page's history instead.
+
+- Fixed Knowledge imports that slowed down or timed out when pages have a type or properties. One such page made Core save its whole batch one item at a time. These pages are now saved in the same batched write as plain pages. The speedup needs both the updated `@mastra/core` and the updated store package; with only one of them, imports save as before. ([#34395](https://github.com/mastra-ai/mastra/pull/34395))
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+
+## 1.36.0-alpha.10
+
+### Minor Changes
+
+- Added the storage support that lets durable agents answer one message at a time per thread when several servers share a database. PostgreSQL, LibSQL and in-memory storage have it. ([#34120](https://github.com/mastra-ai/mastra/pull/34120))
+
+  If you maintain a custom memory store, implement the optional `tryAdmitSignalRun()` method to support it too. The store must already keep pending signals and support run fencing. Stores without the method keep working as before.
+
+  ```typescript
+  import { MemoryStorage } from '@mastra/core/storage';
+  import type { TryAdmitSignalRunArgs, TryAdmitSignalRunResult } from '@mastra/core/storage';
+
+  class MyMemoryStorage extends MemoryStorage {
+    // ...your existing methods
+
+    async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+      // Your own transaction: gives the thread to this run if it is free, and returns the run that has it.
+      const holder = await this.takeThread(args.threadId, args.fence.runId);
+      return holder === args.fence.runId ? { acquired: true } : { acquired: false, holder };
+    }
+  }
+  ```
+
+### Patch Changes
+
+- Refused Knowledge page, note and sequence writes now carry a stable error ID, so you can tell them apart without matching message text. Messages are unchanged, so agents still read why a write was refused. The serialized error and the tracked exception carry the ID instead of the message, which keeps page text out of exported logs. ([#34324](https://github.com/mastra-ai/mastra/pull/34324))
+
+  ```ts
+  import { MastraError } from '@mastra/core/error';
+
+  try {
+    await tools.knowledge_page.execute(input, context);
+  } catch (error) {
+    if (error instanceof MastraError && error.id === 'KNOWLEDGE_PAGE_HAS_CHILDREN') {
+      // Move or delete the child pages first.
+    }
+  }
+  ```
+
+- Updated dependencies [[`cb4b656`](https://github.com/mastra-ai/mastra/commit/cb4b656ca9a93379550a7e29349d3e0dc3775925), [`0a1b0fd`](https://github.com/mastra-ai/mastra/commit/0a1b0fda950962fe0df36359dc47a1902c076ec5), [`012caa7`](https://github.com/mastra-ai/mastra/commit/012caa75a5e4075e54ed052af80d72dcf034e580), [`33eba24`](https://github.com/mastra-ai/mastra/commit/33eba241db217baafa9ccfd37ed0f1714e02e9a7), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`19a3641`](https://github.com/mastra-ai/mastra/commit/19a364193dbede733d53f1056cad2f276037dc8e), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`ac0581f`](https://github.com/mastra-ai/mastra/commit/ac0581f098603e09fbfb38d4759f3aef641a3ba1), [`bd95721`](https://github.com/mastra-ai/mastra/commit/bd957215c230b165a12534c83d35d329288da840), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`1080c8a`](https://github.com/mastra-ai/mastra/commit/1080c8a4612a9df46a7858e1bd46af9058c4936b), [`2331d2c`](https://github.com/mastra-ai/mastra/commit/2331d2c600af799c36cd7bb7c11c8be7bdd375f7), [`cd390fa`](https://github.com/mastra-ai/mastra/commit/cd390fa602bcf511f626049fe29019120326ab1d), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`b284598`](https://github.com/mastra-ai/mastra/commit/b284598cd87286769302ecde2d35d343092e28af), [`2205595`](https://github.com/mastra-ai/mastra/commit/2205595923ebcaaf6e001a2cd1ca7015ba84abc4), [`ad33011`](https://github.com/mastra-ai/mastra/commit/ad33011e6d3aa7d665a4a00af5f91d1bd072299b), [`a1558f1`](https://github.com/mastra-ai/mastra/commit/a1558f1213dcf5b991256f797e68da01e2f78164), [`8748e5a`](https://github.com/mastra-ai/mastra/commit/8748e5a248095a405a497fd45bd6b8d013f1e236), [`3553c07`](https://github.com/mastra-ai/mastra/commit/3553c07ef9be946e58f6a73a7df5e322e63ccc41), [`b284598`](https://github.com/mastra-ai/mastra/commit/b284598cd87286769302ecde2d35d343092e28af), [`b284598`](https://github.com/mastra-ai/mastra/commit/b284598cd87286769302ecde2d35d343092e28af), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`e939509`](https://github.com/mastra-ai/mastra/commit/e939509a1a6171bcb7fc4412d29129c890e0d54c), [`6ec5828`](https://github.com/mastra-ai/mastra/commit/6ec5828a60c1318a88590d11d7763bc4b27d479d), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`f1ee5eb`](https://github.com/mastra-ai/mastra/commit/f1ee5eb525de9d538e5173492268ad99a336184c), [`a0c39d5`](https://github.com/mastra-ai/mastra/commit/a0c39d5a742ee90cb8994d80eada2eaa0e351471), [`9d98b33`](https://github.com/mastra-ai/mastra/commit/9d98b33afa77d32701e16b674c0941e321cda5a9), [`2cda1c2`](https://github.com/mastra-ai/mastra/commit/2cda1c28f269ab3442291acdca7d9fc35260202d), [`3e8efd4`](https://github.com/mastra-ai/mastra/commit/3e8efd444413f64f0c54be0e5c42b88ee8011fc1), [`8d1038a`](https://github.com/mastra-ai/mastra/commit/8d1038aab25f66449573d6b42d794be50c946d67), [`4f54fc2`](https://github.com/mastra-ai/mastra/commit/4f54fc21de25995dee5cf7b8989f8edde4099a97), [`b97a37e`](https://github.com/mastra-ai/mastra/commit/b97a37e2865d2344d22dc083a7c78ee1c5e64531), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0), [`0f48c77`](https://github.com/mastra-ai/mastra/commit/0f48c7758d3b5d6a8d3ddf7bfeab259b32f70a3b), [`a1f1410`](https://github.com/mastra-ai/mastra/commit/a1f1410133d957318fc9bbd046ca87d71d7ce1c0)]:
+  - @mastra/core@1.92.0-alpha.14
+
+## 1.36.0-alpha.9
+
+### Minor Changes
+
+- Added `workloadId` to Vault so background code, such as an importer or a scheduled job, can hold its own credentials. A workload can use only the grants made to it, never those of a user, an agent or the environment. ([#34337](https://github.com/mastra-ai/mastra/pull/34337))
+
+  ```ts
+  await vault.grants.create({
+    orgId: 'acme',
+    workloadId: 'importer:linear-docs',
+    label: 'Linear',
+    hosts: ['api.linear.app'],
+    credential: { type: 'static', secret: process.env.LINEAR_API_KEY },
+  });
+  ```
+
+### Patch Changes
+
+- Made `knowledge.reembed()` faster on databases with network latency. Pages, notes and timeline items embedded in one call are now stored together instead of one at a time, and index records are written in one statement per batch. ([#34336](https://github.com/mastra-ai/mastra/pull/34336))
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+
+## 1.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed a notification summary being posted twice when two dispatches run over the same due notifications at once, for example two instances whose schedulers fire the same tick, or one dispatch step that is delivered twice. Each dispatch now claims a notification's due summary before sending it, and only the dispatch that claims it summarizes it. The summary signal id is now derived from the notifications it summarizes, so a summary that is still sent twice is written as one message. ([#34290](https://github.com/mastra-ai/mastra/pull/34290))
+
+  Notifications storage gains `claimNotificationSummary({ threadId, id, now })`, a conditional write that clears `summaryAt` only while the summary is due. The PostgreSQL, LibSQL and MongoDB adapters implement it natively. Other adapters fall back to a read then a write, which is not atomic.
+
+- Updated dependencies [[`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`d64f1d2`](https://github.com/mastra-ai/mastra/commit/d64f1d28d12a10213f8578a41e7a2fea09fe9927), [`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`4debf72`](https://github.com/mastra-ai/mastra/commit/4debf7240e7609c0058d2ea9844ba1e6edc963c4), [`2a8ae46`](https://github.com/mastra-ai/mastra/commit/2a8ae468cb90095a47698df079cb8af92235e0c5), [`4bf8b94`](https://github.com/mastra-ai/mastra/commit/4bf8b94578a3a795156750b0c6093c8a24b7f10d), [`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`98da857`](https://github.com/mastra-ai/mastra/commit/98da85750dc0885bb331920303765336713f4b94), [`1cb89da`](https://github.com/mastra-ai/mastra/commit/1cb89da68f489f90dff4b3ece06db84eb33228f7), [`e2ea225`](https://github.com/mastra-ai/mastra/commit/e2ea225fda3beeeb1d8cdd0ed254f75140c60fea), [`c22b6d1`](https://github.com/mastra-ai/mastra/commit/c22b6d11ba46e8ddc88de8cd206c91a9a66bf106), [`e9b5e3d`](https://github.com/mastra-ai/mastra/commit/e9b5e3d06e1286e6cb72ca24d58051032d7a1279), [`5aa7eae`](https://github.com/mastra-ai/mastra/commit/5aa7eae7b5def772acdc3e8977723b88e6d6b982), [`c6a2d0b`](https://github.com/mastra-ai/mastra/commit/c6a2d0b041fc76035066a62dea4924c59912be36), [`0353292`](https://github.com/mastra-ai/mastra/commit/0353292b7c5449f0724c58a7f2664ba1621d5233), [`d9b03c8`](https://github.com/mastra-ai/mastra/commit/d9b03c8310093b7c27c8f7733d20b96d6b590def), [`0396e4c`](https://github.com/mastra-ai/mastra/commit/0396e4cdf30e10c0539627ac25bb38faacdda81e), [`d376d00`](https://github.com/mastra-ai/mastra/commit/d376d0030cf66d6d0d0794ee51f955f06941faeb), [`791969d`](https://github.com/mastra-ai/mastra/commit/791969de57241cb4d04910e8fbbad91bb67321ca)]:
+  - @mastra/core@1.92.0-alpha.12
+
 ## 1.36.0-alpha.7
 
 ### Minor Changes

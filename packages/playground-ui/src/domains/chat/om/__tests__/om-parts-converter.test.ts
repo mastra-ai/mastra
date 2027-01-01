@@ -8,7 +8,7 @@ import {
   markOmMarkersAsDisconnected,
   normalizeOmCycle,
   scanOmInitialState,
-  hasInProgressBufferingMarkers,
+  inProgressBufferingCycleIds,
 } from '../om-parts-converter';
 
 /**
@@ -302,7 +302,7 @@ describe('markOmMarkersAsDisconnected', () => {
 
     expect(partsOf(startMessage)[0].data?.disconnectedAt).toBeUndefined();
     expect(partsOf(startMessage)[0].data?._state).toBeUndefined();
-    expect(hasInProgressBufferingMarkers(messages)).toBe(false);
+    expect(inProgressBufferingCycleIds(messages)).toEqual([]);
   });
 });
 

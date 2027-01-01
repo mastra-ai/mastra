@@ -80,13 +80,8 @@ describe('WorkerBundler', () => {
       expect(entry).toContain("import { mastra } from '#mastra'");
       expect(entry).toContain("import { createServer } from 'node:http'");
       expect(entry).toContain("request.url !== '/health'");
-      expect(entry).toContain('response.statusCode = workersReady ? 200 : 503');
       expect(entry).toContain("process.env.PORT ?? '4111'");
       expect(entry).toContain('await mastra.startWorkers()');
-      expect(entry).toContain('workersReady = true');
-      expect(entry).toContain('await mastra.stopWorkers()');
-      expect(entry).toContain("process.on('SIGINT'");
-      expect(entry).toContain("process.on('SIGTERM'");
     });
 
     it('does not interpolate a worker name into the entry source', async () => {
@@ -114,7 +109,11 @@ describe('WorkerBundler', () => {
     const { getWorkerEntry } = await import('./WorkerBundler');
     const tempDir = await mkdtemp(join(tmpdir(), 'mastra-worker-health-'));
     const port = await getAvailablePort();
-    const workerEntry = getWorkerEntry().replace("from '#mastra'", "from './mastra.mjs'");
+    const workerEntry = getWorkerEntry()
+      .replace("from '#mastra'", "from './mastra.mjs'")
+      .replace("from '#server/shutdown'", "from './shutdown.mjs'");
+    // Shutdown is covered in worker-shutdown.test.ts; here the signal just ends the process.
+    await writeFile(join(tempDir, 'shutdown.mjs'), 'export const handleShutdownSignals = () => {};');
     await writeFile(
       join(tempDir, 'mastra.mjs'),
       `let workersReady = false;
@@ -132,7 +131,6 @@ describe('WorkerBundler', () => {
           await new Promise(resolve => process.stdin.once('data', resolve));
           workersReady = true;
         },
-        async stopWorkers() {},
       };`,
     );
     await writeFile(join(tempDir, 'worker.mjs'), workerEntry);

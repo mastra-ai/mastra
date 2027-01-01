@@ -461,6 +461,9 @@ export class DurableAgent<
   override __hasFixedMemory(): boolean {
     return this.#wrappedAgent.__hasFixedMemory();
   }
+  override __getFixedMemory() {
+    return this.#wrappedAgent.__getFixedMemory();
+  }
 
   override getKnowledge() {
     return this.#wrappedAgent.getKnowledge();
@@ -749,7 +752,7 @@ export class DurableAgent<
     // Preserve Mastra registration without re-triggering its side effects.
     // The inner fork inherits registration and resolves its shared bus lazily.
     if (this.#mastra) {
-      fork.__inheritMastraForFork(this.#mastra);
+      fork.__inheritMastraForFork(this.#mastra, this as unknown as Agent<any, any, any, any>);
       fork.#mastra = this.#mastra;
     }
     fork.source = this.source;

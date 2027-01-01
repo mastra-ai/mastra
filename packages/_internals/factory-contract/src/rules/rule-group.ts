@@ -61,7 +61,7 @@ export function currentRuleGroup<T extends RuleGroup | null | undefined>(group: 
     conditions: group.conditions.map(member =>
       'conditions' in member ? currentRuleGroup(member) : { ...member, field: currentField(member.field) },
     ),
-  } as T;
+  };
 }
 
 export type RuleValue = string | number | boolean | Array<string | number | boolean>;
@@ -136,7 +136,7 @@ export function ruleGroupSchema(fields: readonly [string, ...string[]]): z.ZodTy
         operator: z.enum(['AND', 'OR']),
         conditions: z.array(member).min(1).max(MAX_CONDITIONS_PER_GROUP),
       })
-      .strict() as z.ZodType<RuleGroup>;
+      .strict();
   };
   return groupAt(1);
 }

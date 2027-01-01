@@ -1,14 +1,13 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
-    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023"],
     "module": "Preserve",
     "moduleResolution": "Bundler",
     "noEmit": true,
-    "types": ["vite/client"]
+    "types": []
   },
+  "files": ["node_modules/@opencode/plugin/gui-experimental/opencode.d.ts"],
   "include": ["src/gui"],
   "exclude": []
 }

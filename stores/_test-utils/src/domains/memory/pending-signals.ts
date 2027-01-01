@@ -3,6 +3,7 @@ import { createSignal, mastraDBMessageToSignal } from '@mastra/core/agent';
 import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import type { MastraStorage, MemoryStorage } from '@mastra/core/storage';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { TestCapabilities } from '../../factory';
 import { createSampleMessageV2, createSampleThread } from './data';
 
 export interface PendingSignalsTestOptions {
@@ -13,6 +14,7 @@ export interface PendingSignalsTestOptions {
    * both instances; otherwise everything goes through `storage`.
    */
   peerStorage?: MastraStorage;
+  capabilities?: TestCapabilities;
 }
 
 const RACE_ITERATIONS = 25;
@@ -37,7 +39,7 @@ async function memoryOf(storage: MastraStorage): Promise<MemoryStorage> {
  * Conformance tests for pending agent signals in the memory domain. They run
  * only for stores whose memory domain sets `supportsPendingSignals`.
  */
-export function createPendingSignalsTest({ storage, peerStorage }: PendingSignalsTestOptions) {
+export function createPendingSignalsTest({ storage, peerStorage, capabilities = {} }: PendingSignalsTestOptions) {
   describe('Pending agent signals', () => {
     let memory: MemoryStorage;
     let peer: MemoryStorage;
@@ -46,7 +48,7 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
       memory = await memoryOf(storage);
       peer = peerStorage ? await memoryOf(peerStorage) : memory;
       // A peer means the caller intends to run these tests, so a missing flag must not skip them.
-      if (peerStorage && !memory.supportsPendingSignals) {
+      if (peerStorage && !memory.supportsPendingSignals && capabilities.pendingSignals !== false) {
         throw new Error(`${storage.constructor.name} was given a peer storage but does not set supportsPendingSignals`);
       }
     });

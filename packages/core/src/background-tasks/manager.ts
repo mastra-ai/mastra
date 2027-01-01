@@ -161,6 +161,9 @@ export class BackgroundTaskManager {
   // duration in case the event is lost.
   private inFlightPortableResumes = new Map<string, { agentId: string; suspendedAt: number | null; until: number }>();
   private drainingPending = false;
+  // Saves of task results into a stored thread, keyed by thread ID, so they take turns.
+  // Each entry removes itself when the last queued save releases it.
+  private threadResultSaves = new Map<string, Promise<void>>();
 
   // Task IDs this manager currently holds an execution lease for. Populated on
   // a successful claim and drained by the lease heartbeat, which renews each
@@ -446,6 +449,24 @@ export class BackgroundTaskManager {
    */
   deregisterTaskContext(taskId: string): void {
     this.taskContexts.delete(taskId);
+  }
+
+  /**
+   * @internal Waits for earlier saves of task results into `threadId` by this manager, so
+   * saves that rewrite whole stored messages don't undo each other. Call the returned
+   * function when the save is done.
+   */
+  async acquireThreadResultSave(threadId: string): Promise<() => void> {
+    const previous = this.threadResultSaves.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const done = new Promise<void>(resolve => (release = resolve));
+    const current = previous.then(() => done);
+    this.threadResultSaves.set(threadId, current);
+    await previous;
+    return () => {
+      release();
+      if (this.threadResultSaves.get(threadId) === current) this.threadResultSaves.delete(threadId);
+    };
   }
 
   /** @internal — called by the workflow step immediately before executor invocation. */

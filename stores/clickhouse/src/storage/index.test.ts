@@ -34,7 +34,14 @@ const createTestClient = () =>
 
 const storage = new ClickhouseStore(TEST_CONFIG);
 
-createTestSuite(storage);
+createTestSuite(storage, {
+  // Core's default moves a thread through `saveThread`, then its messages.
+  threadOwnerCheck: false,
+  atomicThreadMove: false,
+  // ClickHouse has no transactions: a row is read, changed and inserted again.
+  atomicThreadUpdates: false,
+  atomicResourceUpdates: false,
+});
 
 // Configuration validation tests
 createConfigValidationTests({

@@ -3,6 +3,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import type { WorkspaceRead } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 
 import type { WorkspaceChanges } from '@internal/factory-contract';
@@ -14,30 +15,26 @@ interface RecreateSandboxActionProps {
   target: RecreateSandboxTarget;
   /** The sandbox can reboot in place. Without it the dialog only recreates. */
   canRestart: boolean;
-  changes?: WorkspaceChanges;
-  changesLoading: boolean;
-  changesError?: Error;
+  changes: WorkspaceRead<WorkspaceChanges>;
 }
 
-function changesWarning({
-  changes,
-  changesLoading,
-  changesError,
-}: Pick<RecreateSandboxActionProps, 'changes' | 'changesLoading' | 'changesError'>) {
-  if (changesLoading) return 'Checking for uncommitted changes…';
+function changesWarning(changes: WorkspaceRead<WorkspaceChanges>) {
+  if (changes.status === 'pending') return 'Checking for uncommitted changes…';
   // A stuck sandbox often can't report its changes, so assume they exist.
-  if (changesError || !changes?.available) return "Uncommitted changes couldn't be checked and will be lost.";
-  const count = changes.changes.length;
+  if (changes.status !== 'ready' || !changes.value.available) {
+    return "Uncommitted changes couldn't be checked and will be lost.";
+  }
+  const count = changes.value.changes.length;
   if (count === 0) return undefined;
   return `${count} uncommitted ${count === 1 ? 'change' : 'changes'} will be lost.`;
 }
 
-export function RecreateSandboxAction({ target, canRestart, ...changesState }: RecreateSandboxActionProps) {
+export function RecreateSandboxAction({ target, canRestart, changes }: RecreateSandboxActionProps) {
   const [open, setOpen] = useState(false);
   const [recreateChecked, setRecreateChecked] = useState(false);
   const recreate = !canRestart || recreateChecked;
   const mutation = useRecreateSessionSandbox(target, { onSuccess: () => setOpen(false) });
-  const warning = changesWarning(changesState);
+  const warning = changesWarning(changes);
   const verb = canRestart ? 'Restart' : 'Recreate';
 
   const setDialogOpen = (next: boolean) => {

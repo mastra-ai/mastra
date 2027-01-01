@@ -158,12 +158,7 @@ export interface DeferredNamedTemplateSpec {
 }
 
 export function isDeferredNamedTemplateSpec(spec: TemplateSpec): spec is DeferredNamedTemplateSpec {
-  return (
-    typeof spec === 'object' &&
-    spec !== null &&
-    'resolveSpec' in spec &&
-    typeof (spec as DeferredNamedTemplateSpec).resolveSpec === 'function'
-  );
+  return typeof spec === 'object' && spec !== null && 'resolveSpec' in spec && typeof spec.resolveSpec === 'function';
 }
 
 /**

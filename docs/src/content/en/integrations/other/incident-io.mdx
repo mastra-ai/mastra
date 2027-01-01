@@ -1,6 +1,6 @@
 ---
 title: "incident.io | Other providers"
-description: "Give Mastra agents incident.io tools through Mastra Connect to create and update incidents, manage follow-ups and actions, and read alerts, schedules, and catalog entries."
+description: "Give Mastra agents incident.io tools through Mastra Connect to manage incidents, follow-ups, and actions, annotate alerts, and read escalations, status pages, schedules, and catalog entries."
 packages:
   - "@mastra/connect"
 setup_prompt:
@@ -11,7 +11,7 @@ setup_prompt:
 
 # incident.io
 
-Give agents tools to create and update incidents, manage follow-ups and actions, and read alerts, schedules, and catalog entries in incident.io through Mastra Connect. Each tool call goes through the Mastra platform, which adds the connection's credential. Your application never stores incident.io credentials.
+Give agents tools to manage incidents, follow-ups, and actions, annotate alerts, and read escalations, status pages, schedules, and catalog entries in incident.io through Mastra Connect. Each tool call goes through the Mastra platform, which adds the connection's credential. Your application never stores incident.io credentials.
 
 ## Connect
 
@@ -39,10 +39,10 @@ export const incidentIoAgent = new Agent({
   id: 'incident-io-agent',
   name: 'incident.io agent',
   instructions:
-    'You help people create and update incidents, manage follow-ups and actions, and read alerts, schedules, and catalog entries in incident.io.',
+    'You help people manage incidents, follow-ups, and actions, annotate alerts, and read escalations, status pages, schedules, and catalog entries in incident.io.',
   model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['incident-io'] }),
 })
 ```
 
-The agent gets 66 incident.io tools, with keys such as `incident_io_add_alert_tags`. See [incident.io tools](/reference/connect/providers#incidentio) for the full list, and the [`tools()` parameters](/reference/connect/tools#parameters) to restrict tools or require approval before a call runs.
+The agent gets 88 incident.io tools, with keys such as `incident_io_add_alert_tags`. See [incident.io tools](/reference/connect/providers#incidentio) for the full list, and the [`tools()` parameters](/reference/connect/tools#parameters) to restrict tools or require approval before a call runs.

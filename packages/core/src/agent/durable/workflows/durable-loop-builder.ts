@@ -25,6 +25,7 @@ import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { restoreRequestContext } from '../../request-context-snapshot';
+import { runHookUsage } from '../../run-hooks';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -73,6 +74,7 @@ import {
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,
   recordCompletedStepsUsage,
+  withRunUsage,
 } from '../utils/fire-run-hooks';
 import type { CapturedSuspendHooks } from '../utils/fire-run-hooks';
 import { createRunMessageList } from '../utils/run-message-list';
@@ -165,6 +167,8 @@ export interface DurableAgenticWorkflowOptions {
    * iteration workflow's runs are nested, so they follow the outer run.
    */
   autoStorageVersion?: boolean;
+  /** Sets `storageV2RequestedBy` on the outer loop workflow. */
+  storageV2RequestedBy?: string;
 }
 
 /**
@@ -201,6 +205,7 @@ const durableAgenticInputSchema = z.object({
   agentId: z.string(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   // Exact stored version id the run resolved to at start time; resume()/recover()
   // read it from the persisted workflow input to pin the run to that version
   // (#22128). Absent for purely code-defined agents.
@@ -609,6 +614,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           ...(await storeAccumulatedSteps(params, accumulatedSteps)),
           agentVersionId: initData.agentVersionId,
           ...(initData.signalsStored ? { signalsStored: true } : {}),
+          ...(initData.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
           modelList: initData.modelList,
         });
       }
@@ -683,6 +689,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               agentVersionId: state.agentVersionId,
               agentName: state.agentName,
               ...(state.signalsStored ? { signalsStored: true } : {}),
+              ...(state.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
               messageListState: state.messageListState,
               initialUntaggedSystemMessages: state.initialUntaggedSystemMessages,
               modelConfig: state.modelConfig,
@@ -806,6 +813,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               ...(await storeAccumulatedSteps(params, accumulatedSteps)),
               agentVersionId: initData.agentVersionId,
               ...(initData.signalsStored ? { signalsStored: true } : {}),
+              ...(initData.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
               modelList: initData.modelList,
             };
 
@@ -1136,8 +1144,10 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         if ((error as { id?: unknown })?.id !== DURABLE_STOP_WHEN_ERROR_ID) {
           await emitStepFinish(state.lastStepResult?.isContinued === true);
         } else {
-          // What onError reports when stopWhen throws: the step it was asked about completed.
+          // What onError reports when stopWhen throws: the step it was asked about completed, and no onStepFinish
+          // reported it.
           recordCompletedStepsUsage(rt.runId, rt.mastra, state.accumulatedUsage);
+          withRunUsage(error, { usage: runHookUsage(steps.at(-1)?.usage) });
         }
         throw error;
       });
@@ -1210,6 +1220,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // Runs stored as v2 (see autoStorageVersion) skip this.
           pruneSnapshot: this.pruneSnapshotHook(),
           autoStorageVersion: this.#options?.autoStorageVersion,
+          storageV2RequestedBy: this.#options?.storageV2RequestedBy,
           // Snapshots written up to the end reference this process's saved
           // rows, so release them only once the run has persisted its result.
           // A suspended run releases too: it may wait indefinitely, and on
@@ -1297,7 +1308,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               // A follow-up turn starts with its first signal as input. When memory didn't save that
               // signal's row before the start, the run's first request claims it with the rest, so
               // listing it here keeps it from being added twice and lets the run's close settle it.
-              ...(input.signalsStored ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList) } : {}),
+              ...(input.signalsStored
+                ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList, messageListState) }
+                : {}),
             });
             const iterationState: IterationState = {
               ...input,
@@ -1499,8 +1512,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // A background result that finishes from here on goes out unprocessed: no reader takes it.
             markRunEnded(state.runId, mastra as Mastra | undefined);
 
-            // A failed run is reported by onError, where it failed. The run hooks' agent and context are
-            // read before FINISH, after which the process that started the run can drop its registry entry.
+            // A failed run is reported by onError, where it failed; an aborted one by onAbort. The run hooks'
+            // agent and context are read before FINISH, after which the process that started the run can drop
+            // its registry entry.
             const finishEntry = getRunRegistryEntry(state.runId, mastra as Mastra | undefined);
             const finishHookEvent = {
               mastra: mastra as Mastra | undefined,

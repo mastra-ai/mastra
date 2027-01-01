@@ -650,9 +650,11 @@ describe('AGGREGATE_TRACES', () => {
     expect(responses['413'].content['application/json'].schema.properties.error.const).toBe('Request body too large');
     expect(responses['422'].content['application/json'].schema.properties.code.const).toBe('TRACE_QUERY_INVALID');
     expect(responses['422'].content['application/json'].schema.properties.issues.type).toBe('array');
-    expect(responses['501'].content['application/json'].schema.properties.code.const).toBe(
-      'TRACE_AGGREGATE_UNSUPPORTED',
-    );
+    expect(
+      responses['501'].content['application/json'].schema.anyOf.map(
+        (option: { properties: { code: { const: string } } }) => option.properties.code.const,
+      ),
+    ).toEqual(['TRACE_AGGREGATE_UNSUPPORTED', 'OBSERVABILITY_READER_UNSUPPORTED']);
     expect(responses['504'].content['application/json'].schema.properties.code.const).toBe(
       'TRACE_QUERY_EXECUTION_TIMEOUT',
     );

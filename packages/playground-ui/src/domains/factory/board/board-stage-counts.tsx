@@ -1,19 +1,12 @@
-import { BoardColumnTaskBadge } from './board-column';
 import type { BoardStageView } from './board-stages-frame';
+import { PhaseTaskCount } from './phase-heading';
 import { Skeleton } from '@/ds/components/Skeleton';
-import { Txt } from '@/ds/components/Txt';
 
 /** What a phase's header counts once its cards loaded: its cards, and their share of the board's `totalTaskCount`. */
 export function stageCounts(totalTaskCount: number) {
   return {
-    badge: (view: BoardStageView) =>
-      totalTaskCount > 0 && (
-        <BoardColumnTaskBadge count={view.taskCount} total={totalTaskCount} label={view.stage.label} />
-      ),
     count: (view: BoardStageView) => (
-      <Txt as="span" variant="meta" tone="muted" numeric>
-        {view.taskCount}
-      </Txt>
+      <PhaseTaskCount count={view.taskCount} total={totalTaskCount} label={view.stage.label} />
     ),
     countLabel: (view: BoardStageView) => String(view.taskCount),
   };
@@ -21,7 +14,6 @@ export function stageCounts(totalTaskCount: number) {
 
 /** What a phase's header shows in place of its counts while its cards load. */
 export const SKELETON_STAGE_COUNTS = {
-  badge: () => <Skeleton shape="pill" className="h-6 w-12 shrink-0" />,
-  count: () => <Skeleton className="h-4 w-5" />,
+  count: () => <Skeleton className="h-4 w-6 shrink-0" />,
   countLabel: () => undefined,
 };

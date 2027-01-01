@@ -2,7 +2,6 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
 import { FactorySession, factorySessionSpies } from '../../../../.storybook/fixtures/factory-session';
-import { ChangeRequestBadge } from '../card-panel/change-request-badge';
 import { CardDescription } from '../session/card-description';
 import { CardOverview, OverviewSkeleton } from '../session/card-overview';
 import { CardStageBar } from '../session/card-stage-bar';
@@ -10,7 +9,10 @@ import type { CardStagePhase } from '../session/card-stage-bar';
 import { EmptyThreadState } from '../session/empty-thread-state';
 import type { WorkspacePanelPage, WorkspaceViewerRenderer } from '../session/frame/workspace-panel-context';
 import { WorkspaceSection, WorkspaceSectionSkeleton } from '../session/frame/workspace-section/workspace-section';
+import { MovesGraph } from '../session/moves-graph';
+import type { MovesGraphPhase } from '../session/moves-graph-model';
 import { PanelFrame } from '../session/panel-frame';
+import { PhasesPanel } from '../session/phases-panel';
 import { overviewClass } from '../session/session-layout';
 import { PanelSubject, PanelSubjectSkeleton } from '../session/session-panel';
 import { SessionView } from '../session/thread/chat/components/SessionView';
@@ -34,18 +36,31 @@ const execute: CardStagePhase = {
 };
 const done: CardStagePhase = { id: 'done', name: 'Done', description: 'Marks it done', confirmMove: true };
 
-const workspaceSlots = {
-  repository: { slug: 'acme/ledger', provider: 'github' as const },
-  changeRequest: {
-    badge: (
-      <ChangeRequestBadge
-        sessionRepository="acme/ledger"
-        request={{ url: 'https://github.com/acme/ledger/pull/128', provider: 'github', number: 128, status: 'open' }}
-      />
-    ),
-    status: 'open' as const,
-  },
-};
+const HOUR = 3_600_000;
+const now = Date.parse('2026-12-04T14:00:00Z');
+const phases: MovesGraphPhase[] = [
+  { id: 'intake', name: 'Intake', icon: { name: 'circle-arrow' } },
+  { id: 'triage', name: 'Triage', working: true, icon: { name: 'burst', hue: 44 } },
+  { id: 'planning', name: 'Planning', working: true, icon: { name: 'progress-quarter', hue: 181 } },
+  { id: 'execute', name: 'Building', working: true, icon: { name: 'progress-half', hue: 256 } },
+];
+const history = (
+  [
+    ['intake', 27, 18],
+    ['triage', 18, 9],
+    ['planning', 9, 1],
+    ['execute', 1, undefined],
+  ] as const
+).map(([stage, from, to]) => ({
+  stage,
+  enteredAt: new Date(now - from * HOUR).toISOString(),
+  exitedAt: to === undefined ? null : new Date(now - to * HOUR).toISOString(),
+}));
+
+const longDescription = Array.from(
+  { length: 24 },
+  (_, index) => `${index + 1}. Accounting copies the ledger into a spreadsheet by hand every month.`,
+).join('\n');
 
 /** A session the person started: its title, its branch and nothing of a card. */
 const sessionPanel: WorkspacePanelPage = {
@@ -56,53 +71,53 @@ const sessionPanel: WorkspacePanelPage = {
       title="Ledger CSV export"
     />
   ),
-  overview: workspace => workspace?.(workspaceSlots),
+  overview: () => null,
+  panels: workspace => workspace?.({ repository: 'acme/ledger' }),
 };
 
 const cardPanel: WorkspacePanelPage = {
   subject: lead => <PanelSubject lead={lead} title="Export the ledger as CSV" />,
-  overview: workspace => (
-    <CardOverview
-      description={<CardDescription own="Accounting copies the ledger into a spreadsheet by hand every month." />}
-      workspace={workspace?.(workspaceSlots)}
-    />
+  overview: () => <CardOverview description={<CardDescription own={longDescription} />} />,
+  panels: workspace => (
+    <>
+      {workspace?.({ repository: 'acme/ledger' })}
+      <PhasesPanel history={history} phases={phases} now={now}>
+        <MovesGraph history={history} phases={phases} now={now} />
+      </PhasesPanel>
+    </>
   ),
 };
 
 const loadingPanel: WorkspacePanelPage = {
   subject: lead => <PanelSubjectSkeleton lead={lead} />,
-  overview: () => <OverviewSkeleton workspace={<WorkspaceSectionSkeleton />} />,
+  overview: () => <OverviewSkeleton />,
+  panels: () => <WorkspaceSectionSkeleton />,
 };
 
 /** The overview Factory's workspace viewer opens on. */
 const renderViewer: WorkspaceViewerRenderer = ({ panel }) =>
   panel.page ? (
-    <PanelFrame subject={panel.page.subject(undefined)}>
-      <div className={overviewClass}>
-        {panel.page.overview(({ repository, changeRequest } = {}) => (
-          <WorkspaceSection
-            workspace={{
-              branch: 'dana/ledger-export',
-              baseBranch: 'main',
-              repository: repository?.slug,
-              provider: repository?.provider,
-            }}
-            changeRequest={changeRequest}
-            changes={{
-              state: 'read',
-              stats: {
-                files: [
-                  { path: 'src/ledger/export.ts', status: 'added', additions: 84, deletions: 0 },
-                  { path: 'src/ledger/ledger-page.tsx', status: 'modified', additions: 22, deletions: 9 },
-                ],
-                additions: 106,
-                deletions: 9,
-              },
-            }}
-            onOpen={fn()}
-          />
-        ))}
-      </div>
+    <PanelFrame
+      subject={panel.page.subject(undefined)}
+      panels={panel.page.panels?.(({ repository } = {}) => (
+        <WorkspaceSection
+          workspace={{ branch: 'dana/ledger-export', baseBranch: 'main', repository }}
+          changes={{
+            state: 'read',
+            stats: {
+              files: [
+                { path: 'src/ledger/export.ts', status: 'added', additions: 84, deletions: 0 },
+                { path: 'src/ledger/ledger-page.tsx', status: 'modified', additions: 22, deletions: 9 },
+              ],
+              additions: 106,
+              deletions: 9,
+            },
+          }}
+          onOpen={fn()}
+        />
+      ))}
+    >
+      <div className={overviewClass}>{panel.page.overview()}</div>
     </PanelFrame>
   ) : null;
 
@@ -175,6 +190,22 @@ export const CardSession: Story = {
   play: async ({ canvasElement }) => {
     const panel = within(within(canvasElement).getByRole('complementary', { name: 'Session panel' }));
     await waitFor(() => expect(panel.getByText('Export the ledger as CSV')).toBeVisible());
+    await expect(panel.getByRole('region', { name: 'Phases' })).toBeVisible();
+  },
+};
+
+/** Whatever grows, the cards stay within the page: the first one scrolls, the ones under it keep their height. */
+export const LongCard: Story = {
+  args: CardSession.args,
+  play: async ({ canvasElement }) => {
+    const panel = within(within(canvasElement).getByRole('complementary', { name: 'Session panel' }));
+    await userEvent.click(await panel.findByRole('button', { name: 'Show more' }));
+    const phasesCard = panel.getByRole('region', { name: 'Phases' });
+    await waitFor(() =>
+      expect(phasesCard.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        canvasElement.getBoundingClientRect().bottom,
+      ),
+    );
   },
 };
 

@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
@@ -21,12 +20,7 @@ import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBo
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import {
-  KNOWLEDGE_LABEL_PROPERTY,
-  KNOWLEDGE_REF_PROPERTY,
-  remarkKeepLineBreaks,
-  remarkKnowledgeLinks,
-} from '../lib/remarkKnowledgeLinks';
+import { KNOWLEDGE_LABEL_PROPERTY, KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -42,6 +36,7 @@ import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { DataKeysAndValues } from '@/ds/components/DataKeysAndValues';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import type { MarkdownComponents, MarkdownElementProps } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { RelativeTimestamp } from '@/ds/components/RelativeTimestamp';
 import { ScrollArea } from '@/ds/components/ScrollArea';
@@ -57,6 +52,7 @@ const ACTIVITY_LABELS: Record<KnowledgeActivityAction, string> = {
   'page-moved': 'Page moved',
   'page-merged': 'Page merged',
   'page-deleted': 'Page deleted',
+  'page-restored': 'Page restored',
   'note-added': 'Note added',
   'note-restamped': 'Note restamped',
   'note-removed': 'Note removed',
@@ -114,7 +110,7 @@ const BodyLinks = createContext<{
  * A `[[ref]]` from a page body: the page's name as a link when a loaded page answers to the ref, the ref
  * itself in a quiet style when none does. Every other `<span>` the markdown makes passes through.
  */
-function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
+function BodySpan({ node, ...props }: ComponentProps<'span'> & MarkdownElementProps) {
   const links = useContext(BodyLinks);
   const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof rawRef !== 'string' || !links) return <span {...props} />;
@@ -152,7 +148,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
-const LINE_BREAK_REMARK_PLUGINS = [remarkKnowledgeLinks, remarkKeepLineBreaks];
 
 type LinkedPage = { page: KnowledgePagePayload; count: number };
 export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
@@ -183,28 +178,22 @@ export function PeekCount({ label, value }: { label: string; value: ReactNode })
     </div>
   );
 }
-const BODY_COMPONENTS: Components = { span: BodySpan };
+const BODY_COMPONENTS: MarkdownComponents = { span: BodySpan };
 
 /** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
 export function KnowledgeLinkedMarkdown({
   text,
   index,
   onPageClick,
-  keepLineBreaks = false,
 }: {
   text: string;
   index: KnowledgePageRefIndex;
   onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
-  /** Show single line breaks as written, as chat-like item text expects. */
-  keepLineBreaks?: boolean;
 }) {
   const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
   return (
     <BodyLinks.Provider value={links}>
-      <MarkdownRenderer
-        remarkPlugins={keepLineBreaks ? LINE_BREAK_REMARK_PLUGINS : BODY_REMARK_PLUGINS}
-        components={BODY_COMPONENTS}
-      >
+      <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
         {text}
       </MarkdownRenderer>
     </BodyLinks.Provider>

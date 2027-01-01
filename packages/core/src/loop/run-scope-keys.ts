@@ -103,7 +103,8 @@ export const DELEGATION_FAILURE_KEY =
   createRunScopeKey<import('../observability/types').SpanTermination>('loop:delegationFailure');
 
 /**
- * Usage of the step whose error ends the run, set before `onError` is called: that step's usage
- * reaches the run's total only after `onError` returns.
+ * Usage of the model call of a step that hasn't finished, set once the call reports it or fails, and cleared when
+ * the step finishes. A failure that ends the run before then reports it to `onError`: that step's usage reaches the
+ * run's total only after `onError` returns.
  */
 export const FAILED_STEP_USAGE_KEY = createRunScopeKey<LanguageModelUsage>('loop:failedStepUsage');

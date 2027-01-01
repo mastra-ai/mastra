@@ -26,6 +26,9 @@ import { LanceDB, resolveLanceConfig } from '../../db';
 import type { LanceDomainConfig } from '../../db';
 import { getTableSchema, processResultWithTypeConversion } from '../../db/utils';
 
+/**
+ * @deprecated Use another storage for memory instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class StoreMemoryLance extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   private client: Connection;
@@ -147,7 +150,7 @@ export class StoreMemoryLance extends MemoryStorage {
   }
 
   /**
-   * Saves a thread to the database. This function doesn't overwrite existing threads.
+   * Saves a thread to the database, replacing the stored thread with that id.
    * @param thread - The thread to save
    * @returns The saved thread
    */
@@ -155,7 +158,7 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       const record = { ...thread, metadata: JSON.stringify(thread.metadata) };
       const table = await this.client.openTable(TABLE_THREADS);
-      await table.add([record], { mode: 'append' });
+      await table.mergeInsert('id').whenMatchedUpdateAll().whenNotMatchedInsertAll().execute([record]);
 
       return thread;
     } catch (error: any) {
@@ -243,11 +246,11 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       // Delete the thread
       const table = await this.client.openTable(TABLE_THREADS);
-      await table.delete(`id = '${threadId}'`);
+      await table.delete(`id = '${this.escapeSql(threadId)}'`);
 
       // Delete all messages with the matching thread_id
       const messagesTable = await this.client.openTable(TABLE_MESSAGES);
-      await messagesTable.delete(`thread_id = '${threadId}'`);
+      await messagesTable.delete(`thread_id = '${this.escapeSql(threadId)}'`);
     } catch (error: any) {
       throw new MastraError(
         {
@@ -283,7 +286,7 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       const table = await this.client.openTable(TABLE_MESSAGES);
 
-      const quotedIds = messageIds.map(id => `'${id}'`).join(', ');
+      const quotedIds = messageIds.map(id => `'${this.escapeSql(id)}'`).join(', ');
       const allRecords = await table.query().where(`id IN (${quotedIds})`).toArray();
 
       const messages = processResultWithTypeConversion(

@@ -181,6 +181,16 @@ export default defineConfig({
       },
     },
     {
+      // No useless casts and no explicit `any`. Whole folders only, so a new package there is covered from the start.
+      // Lint runs before packages are built, where a needed cast to another workspace package's type can look useless.
+      files: ['{integrations,workspaces}/*/src/**/*.{ts,tsx}'],
+      excludeFiles: ['**/*.{test,spec,test-d,mock}.*', '**/__tests__/**', '**/__fixtures__/**', '**/_test-utils/**'],
+      rules: {
+        'typescript/no-explicit-any': 'error',
+        'typescript/no-unnecessary-type-assertion': 'error',
+      },
+    },
+    {
       files: [
         '**/tests/**',
         '**/#tests/**',

@@ -11,6 +11,7 @@ import {
 } from './links';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeSemanticIndex } from './semantic';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What a delete with children needs from its Knowledge. @internal */
 export interface KnowledgePageTreeHost {
@@ -49,9 +50,11 @@ function tooLarge(page: KnowledgePage): string {
 /** Every page of the subtree, root first, refused past the cap or at a count other than `expectedPages`. */
 async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTreeDelete): Promise<KnowledgePage[]> {
   const pages = await knowledgeSubtree(storage, input.page, MAX_KNOWLEDGE_DELETE_PAGES);
-  if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES) throw new Error(tooLarge(input.page));
+  if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES)
+    throw new KnowledgeToolInputError('KNOWLEDGE_BULK_DELETE_TOO_LARGE', tooLarge(input.page));
   if (pages.length !== input.expectedPages) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_BULK_DELETE_COUNT_MISMATCH',
       `"${input.page.name}" has ${pages.length} pages with it now, not ${input.expectedPages}; read it again and pass expectedPages: ${pages.length}.`,
     );
   }
@@ -66,7 +69,8 @@ async function refuseChildScopes(storage: KnowledgeStorage, pages: KnowledgePage
     const parent = chunk.find(page => counts[page.id]);
     if (!parent) continue;
     const [scope] = (await storage.listChildScopes({ parentId: parent.id, read: 'all', limit: 1 })).pages;
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_SCOPE_PAGE_FIXED',
       `"${parent.name}" has a scope under it ("${scope?.name ?? '?'}"); a scope page can't be deleted, so move that scope out first.`,
     );
   }
@@ -117,7 +121,11 @@ export async function deleteKnowledgePageTree(
   const pages = await countedSubtree(storage, input);
   for (const page of pages) {
     const template = await host.runtime.templatePageRef(page);
-    if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
+    if (template)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_DECLARED_PAGE_FIXED',
+        `"${template}" is declared in config; change the scope's pages to remove it.`,
+      );
   }
   await refuseChildScopes(storage, pages);
   const versions = new Map(
@@ -153,7 +161,8 @@ export async function deleteKnowledgePageTree(
     if (!deleted.length) throw error;
     await afterDelete(host, storage, deleted);
     const left = input.expectedPages - deleted.length;
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_BULK_DELETE_INCOMPLETE',
       `Deleted ${deleted.length} of ${input.expectedPages} pages under "${input.page.name}", then stopped: ${(error as Error).message}. The rest of the tree is whole; to delete it, call again with expectedPages: ${left}.`,
     );
   }

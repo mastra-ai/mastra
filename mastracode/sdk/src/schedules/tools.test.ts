@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ThreadScheduler } from './scheduler.js';
+import { ThreadScheduler } from './store.js';
 import { createScheduleTools, SCHEDULE_TOOL_IDS } from './tools.js';
 
 const THREAD = { agent: { threadId: 'thread-1', resourceId: 'res-1' } };
@@ -10,6 +13,8 @@ const FIVE_MIN = { kind: 'every' as const, interval: { ms: 300_000, label: '5m' 
 const every = (interval: string) => ({ kind: 'every', interval });
 
 const schedulers: ThreadScheduler[] = [];
+const consentDir = mkdtempSync(join(tmpdir(), 'schedule-tools-'));
+afterAll(() => rmSync(consentDir, { recursive: true, force: true }));
 
 function setup(files: Record<string, object> = {}) {
   let release: (() => void) | undefined;
@@ -20,16 +25,31 @@ function setup(files: Record<string, object> = {}) {
       }),
   );
   const deliver = vi.fn(async () => {});
-  const scheduler = new ThreadScheduler({ assemblePrompt, deliver });
-  schedulers.push(scheduler);
+  // Two open sessions, each with its own thread selected.
+  const open = ({ agent }: typeof THREAD) => {
+    const scheduler = new ThreadScheduler({
+      assemblePrompt,
+      deliver,
+      schedules: undefined,
+      consentDir,
+      projectPath: '/project',
+      isSelected: () => true,
+    });
+    scheduler.activate(agent.threadId, agent.resourceId);
+    schedulers.push(scheduler);
+    return scheduler;
+  };
+  const scheduler = open(THREAD);
+  const otherScheduler = open(OTHER_THREAD);
   const tools = createScheduleTools({
-    scheduler,
+    schedulerFor: ({ threadId }) =>
+      ({ [THREAD.agent.threadId]: scheduler, [OTHER_THREAD.agent.threadId]: otherScheduler })[threadId],
     fileOptions: () => ({
       cwd: '/project',
       fileExists: absPath => absPath in files,
     }),
   });
-  return { scheduler, tools, assemblePrompt, deliver, release: () => release!() };
+  return { scheduler, otherScheduler, tools, assemblePrompt, deliver, release: () => release!() };
 }
 
 async function exec(tool: { execute?: (...args: any[]) => any }, input: unknown, context: unknown = THREAD) {
@@ -84,7 +104,7 @@ describe('schedule tools', () => {
     const { tools, scheduler } = setup();
     const result = await exec(tools.schedule_create, { trigger: every('5m'), prompt: 'check CI' });
     expect(result.isError).toBeUndefined();
-    const [schedule] = scheduler.list();
+    const [schedule] = await scheduler.list();
     expect(schedule).toMatchObject({
       threadId: 'thread-1',
       resourceId: 'res-1',
@@ -99,7 +119,7 @@ describe('schedule tools', () => {
     const { tools, scheduler } = setup({ '/project/check.sh': {}, '/project/notes.md': {} });
     await exec(tools.schedule_create, { trigger: every('1h'), script: './check.sh', extraPrompt: 'summarize' });
     await exec(tools.schedule_create, { trigger: every('1h'), promptFile: 'notes.md' });
-    const [script, notes] = scheduler.list();
+    const [script, notes] = await scheduler.list();
     expect(script).toMatchObject({ file: { path: '/project/check.sh', mode: 'script' }, extraPrompt: 'summarize' });
     expect(notes).toMatchObject({ file: { path: '/project/notes.md', mode: 'prompt' } });
   });
@@ -108,7 +128,7 @@ describe('schedule tools', () => {
     const { tools, scheduler } = setup();
     const result = await exec(tools.schedule_create, { trigger: every('5m'), script: './missing.sh' });
     expect(result).toEqual({ content: 'File not found: ./missing.sh', isError: true });
-    expect(scheduler.list()).toHaveLength(0);
+    expect(await scheduler.list()).toHaveLength(0);
   });
 
   it("refuses a script that can't run instead of failing on every fire", async () => {
@@ -116,20 +136,27 @@ describe('schedule tools', () => {
     const result = await exec(tools.schedule_create, { trigger: every('5m'), script: 'notes.md' });
     expect(result.isError).toBe(true);
     expect(result.content).toMatch(/^Can't run notes\.md: .*is not executable and has no known interpreter/);
-    expect(scheduler.list()).toHaveLength(0);
+    expect(await scheduler.list()).toHaveLength(0);
   });
 
   it('requires a memory-backed thread', async () => {
     const { tools, scheduler } = setup();
     const result = await exec(tools.schedule_create, { trigger: every('5m'), prompt: 'x' }, {});
     expect(result.isError).toBe(true);
-    expect(scheduler.list()).toHaveLength(0);
+    expect(await scheduler.list()).toHaveLength(0);
+  });
+
+  it('needs an open session with the thread selected', async () => {
+    const { tools } = setup();
+    const closed = { agent: { threadId: 'thread-3', resourceId: 'res-1' } };
+    const result = await exec(tools.schedule_create, { trigger: every('5m'), prompt: 'x' }, closed);
+    expect(result).toEqual({ content: 'Schedules require an open session with this thread selected.', isError: true });
   });
 
   it("lists and manages only the calling thread's schedules", async () => {
-    const { tools, scheduler } = setup();
-    const mine = scheduler.create({ trigger: FIVE_MIN, prompt: 'mine' }, THREAD.agent);
-    const theirs = scheduler.create({ trigger: FIVE_MIN, prompt: 'theirs' }, OTHER_THREAD.agent);
+    const { tools, scheduler, otherScheduler } = setup();
+    const mine = await scheduler.create({ trigger: FIVE_MIN, prompt: 'mine' }, THREAD.agent);
+    const theirs = await otherScheduler.create({ trigger: FIVE_MIN, prompt: 'theirs' }, OTHER_THREAD.agent);
 
     const list = await exec(tools.schedule_list, {});
     expect(list.content).toContain('"mine"');
@@ -138,23 +165,24 @@ describe('schedule tools', () => {
 
     const denied = await exec(tools.schedule_update, { id: theirs.id, action: 'delete' });
     expect(denied.isError).toBe(true);
-    expect(scheduler.list()).toHaveLength(2);
+    expect(await otherScheduler.list()).toHaveLength(1);
+    expect(await scheduler.list()).toHaveLength(1);
 
     await exec(tools.schedule_update, { id: mine.id.slice(0, 8), action: 'pause' });
-    expect(scheduler.list({ threadId: 'thread-1' })[0]!.status).toBe('paused');
+    expect((await scheduler.list({ threadId: 'thread-1' }))[0]!.status).toBe('paused');
     const viaUpdate = await exec(tools.schedule_update, { id: mine.id.slice(0, 8), action: 'resume' });
     expect(viaUpdate).toMatchObject({ error: true });
-    expect(scheduler.list({ threadId: 'thread-1' })[0]!.status).toBe('paused');
+    expect((await scheduler.list({ threadId: 'thread-1' }))[0]!.status).toBe('paused');
     await exec(tools.schedule_resume, { id: mine.id.slice(0, 8) });
-    expect(scheduler.list({ threadId: 'thread-1' })[0]!.status).toBe('active');
+    expect((await scheduler.list({ threadId: 'thread-1' }))[0]!.status).toBe('active');
     const deleted = await exec(tools.schedule_update, { id: mine.id.slice(0, 8), action: 'delete' });
     expect(deleted.content).toBe(`Deleted schedule ${mine.id.slice(0, 8)}.`);
-    expect(scheduler.list({ threadId: 'thread-1' })).toHaveLength(0);
+    expect(await scheduler.list({ threadId: 'thread-1' })).toHaveLength(0);
   });
 
   it('runs a schedule once, and skips while it is still firing', async () => {
     const { tools, scheduler, assemblePrompt, release } = setup();
-    const schedule = scheduler.create({ trigger: FIVE_MIN, prompt: 'x' }, THREAD.agent);
+    const schedule = await scheduler.create({ trigger: FIVE_MIN, prompt: 'x' }, THREAD.agent);
 
     const first = exec(tools.schedule_run, { id: schedule.id });
     await vi.waitFor(() => expect(assemblePrompt).toHaveBeenCalledTimes(1));
@@ -168,7 +196,7 @@ describe('schedule tools', () => {
   it('reports a run that never reached the agent as an error', async () => {
     const { tools, scheduler, deliver, release } = setup();
     deliver.mockRejectedValueOnce(new Error('thread blocked'));
-    const schedule = scheduler.create({ trigger: FIVE_MIN, prompt: 'x' }, THREAD.agent);
+    const schedule = await scheduler.create({ trigger: FIVE_MIN, prompt: 'x' }, THREAD.agent);
     const result = exec(tools.schedule_run, { id: schedule.id });
     await vi.waitFor(() => release());
     await expect(result).resolves.toEqual({

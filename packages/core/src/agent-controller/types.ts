@@ -273,7 +273,7 @@ export interface AgentControllerSessionCreatedOptions {
    * for a rebuilt session. Restore listeners are awaited in registration order
    * regardless of `blocking`, and failures are logged, never thrown. With a
    * pubsub that delivers across processes and a workflows store that supports
-   * run fencing (the Postgres store does), each server rebuilds the session
+   * run fencing (`supportsRunFencing()`), each server rebuilds the session
    * once per run segment: once when it first runs a step of the run, and again
    * after the run suspends and resumes or another server takes it over. With
    * other setups it can be rebuilt on every step. The step waits for restore
@@ -1024,6 +1024,8 @@ export type AgentControllerEvent =
       error: Error;
       /** Provider finish reason when a response ended without normal completion. */
       finishReason?: string;
+      /** The processor that stopped the run, when `finishReason` is `'tripwire'`. */
+      processorId?: string;
       errorType?: string;
       retryable?: boolean;
       retryDelay?: number;

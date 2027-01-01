@@ -99,7 +99,10 @@ export interface SubscribeOptions {
   uncappedEventTypes?: readonly string[];
   /**
    * Where a newly created subscription should begin reading.
-   * Defaults to 'earliest'. Existing consumer groups keep their checkpoint.
+   * Defaults to 'earliest'. `CachingPubSub.subscribe()` instead defaults
+   * subscriptions with no `group` to 'latest'; grouped subscriptions and an
+   * explicit `startFrom` are passed through unchanged. Existing consumer
+   * groups keep their checkpoint.
    */
   startFrom?: 'earliest' | 'latest';
   /**

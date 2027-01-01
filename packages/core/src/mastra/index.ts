@@ -675,7 +675,7 @@ export interface Config<
 
   /**
    * Callbacks for the runs of every agent registered on this instance, sub-agents included:
-   * step finish, finish, error, suspend and generated title. They run before an Agent's own
+   * step finish, finish, error, abort, suspend and generated title. They run before an Agent's own
    * `runHooks`, and each event carries `agentId`. On durable engines they run in whichever
    * process runs the step, so they keep firing when the run moves to another process.
    */
@@ -928,6 +928,8 @@ const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
 // A thread run still executing at shutdown is aborted and gets at least this long to wind down before its thread is
 // handed back, even when the drain budget is already spent. A tool call already executing may still finish after.
 const SHUTDOWN_THREAD_RUN_ABORT_GRACE_MIN_MS = 500;
+// Slack can take 30 seconds to confirm that a socket closed, longer than a deploy waits for the process.
+const SHUTDOWN_CHANNEL_DISCONNECT_TIMEOUT_MS = 2_000;
 // Spreads re-checks of durable-agent runs other instances still drove at boot,
 // so replicas that skipped the same run don't all try it at the same instant.
 const DURABLE_RECOVERY_RECHECK_JITTER_MS = 5_000;
@@ -1143,7 +1145,8 @@ export class Mastra<
   #fallbackWrappers = new WeakMap<IMastraLogger, DualLogger>();
   #loggerExplicit = false;
   #workflows: TWorkflows;
-  #harnesses: Record<string, Harness<any>> = {};
+  // No prototype, so inherited names such as `toString` don't resolve and `__proto__` is an ordinary key.
+  #harnesses: Record<string, Harness<any>> = Object.create(null);
   #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
@@ -1154,6 +1157,7 @@ export class Mastra<
   #serverMiddleware: Array<{
     handler: (c: any, next: () => Promise<void>) => Promise<Response | void>;
     path: string;
+    runOnPublicRoutes?: boolean;
   }> = [];
 
   #storage?: MastraCompositeStore;
@@ -1169,7 +1173,7 @@ export class Mastra<
   };
   #durableRecoveryRechecks = new Map<string, ReturnType<typeof setTimeout>>();
   #durableRecoveryRechecksInFlight = new Set<Promise<unknown>>();
-  #shuttingDown = false;
+  readonly #shutdownController = new AbortController();
   /** The default-engine recovery pass in flight; see `#recoverStoppedRuns`. */
   #recoveryPass?: Promise<RecoveryPass>;
   /** Stops the recovery loop `startWorkers()` started; unset while none runs. */
@@ -3118,7 +3122,7 @@ export class Mastra<
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
     if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
-    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
+    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.getAgentController(id);
   }
 
   /**
@@ -5368,6 +5372,15 @@ export class Mastra<
    */
   get __shuttingDown(): boolean {
     return this.#shuttingDown;
+  }
+
+  get #shuttingDown(): boolean {
+    return this.#shutdownController.signal.aborted;
+  }
+
+  /** Aborts when `shutdown()` starts, for work that has to stop then, such as receiving chat messages. @internal */
+  get __shutdownSignal(): AbortSignal {
+    return this.#shutdownController.signal;
   }
 
   /**
@@ -7765,6 +7778,7 @@ export class Mastra<
       return {
         handler: m.handler,
         path: m.path || '/api/*',
+        runOnPublicRoutes: m.runOnPublicRoutes,
       };
     });
   }
@@ -9202,6 +9216,9 @@ export class Mastra<
    * fails the release, the lease is kept until it expires. Handing runs back can take up to about 1.5 seconds past
    * `drainTimeout`.
    *
+   * Channel gateways (Discord, iMessage) stop receiving messages as soon as shutdown starts. Slack sockets
+   * and Telegram polling close after the runs are handed back, which can take up to 2 more seconds.
+   *
    * On a pubsub that redelivers unacknowledged events (`PubSub.redeliversUnacked`)
    * the instance first stops taking workflow events, so it starts no further
    * steps of evented runs and another process continues them. The steps it is
@@ -9228,7 +9245,8 @@ export class Mastra<
     // instance drains. One already under way may still be claiming its run, so
     // the drain below waits for it like a run: what it claims is then drained
     // or abandoned, not left claimed until the claim expires.
-    this.#shuttingDown = true;
+    // Channel gateways stop receiving messages too. The runs drained below can still post their replies.
+    this.#shutdownController.abort();
     this.#durableRecoveryRechecks.forEach(timer => clearTimeout(timer));
     this.#durableRecoveryRechecks.clear();
     // A pass in flight is drained below; stopWorkers() releases the recovery leader row after it.
@@ -9289,6 +9307,14 @@ export class Mastra<
     // processes and release its thread lease, so the thread is free right away instead of after the lease
     // lapses. Pubsub must still be open.
     await this.#shutdownThreadRuns(deadline);
+
+    // The runs have drained or were handed back. Pubsub and storage must still be open: a chat message being handled uses both.
+    await this.#awaitBounded(
+      Promise.all(Object.values(this.getChannels()).map(agentChannels => agentChannels.__disconnect())),
+      SHUTDOWN_CHANNEL_DISCONNECT_TIMEOUT_MS,
+      'channel connections',
+    );
+
     // The shared BackgroundTaskWorker deliberately delegates manager ownership
     // to Mastra. Stop the manager while workers, pubsub, and storage are still
     // available so it can abort active tasks, preserve retry recovery, and

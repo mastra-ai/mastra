@@ -143,13 +143,29 @@ A direct message or an app mention starts a session. After the first mention, th
 
 To keep the agent out of part of a thread:
 
-- Start a message with `aside` and the agent ignores it. See [Sessions](/using/sessions).
+- Start a message with `aside` and the agent ignores it. You can [choose other words](#choose-the-words-the-agent-skips).
 - Mention the app with only the word `mute` to stop it listening to the thread. The app reacts to confirm. From then on, it responds only to messages that mention it.
 - Mention the app with only the word `unmute` to resume.
 
 The thread stays that way until someone sends `unmute`, even across server restarts. Only people allowed to continue the session can send either command.
 
 The agent works in the background in the thread. Slack shows a typing status while it runs, and tool calls aren't shown. To see each step, open the session in Factory.
+
+### Choose the words the agent skips
+
+Set `ignorePrefixes` on the `SlackIntegration` you pass to `integrations` in [`MastraFactory`](/reference/mastra-factory-api). The list replaces the default `aside`:
+
+```typescript title="src/mastra/index.ts"
+import { SlackIntegration } from '@mastra/factory/integrations/slack/integration'
+
+const slack = new SlackIntegration({
+  signingSecret: process.env.SLACK_APP_SIGNING_SECRET,
+  botToken: process.env.SLACK_APP_BOT_TOKEN,
+  ignorePrefixes: ['aside', 'off topic'],
+})
+```
+
+The agent skips a message that starts with one of the entries as whole words, ignoring case. With the example above, `Off topic: lunch?` is skipped, but `offtopic` and `asides can wait` reach the agent. A message that mentions the app first always reaches it. Pass `[]` to turn this off.
 
 ### Share files and previews
 

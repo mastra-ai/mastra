@@ -2,7 +2,7 @@ import type { KeymapCommand } from '@opencode/plugin/tui/context';
 import { RGBA } from '@opentui/core';
 import { jsx } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
-import { ASSUMED_WINDOW, isRatio } from '../rpc.js';
+import { ASSUMED_WINDOW, isRatio } from '../constants.js';
 import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import {

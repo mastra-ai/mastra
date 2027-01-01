@@ -232,11 +232,13 @@ export {
   type RebuiltRunTools,
 } from './utils/resolve-runtime';
 export {
+  fireDurableAbortHooks,
   fireDurableErrorHooks,
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,
   recordCompletedStepsUsage,
 } from './utils/fire-run-hooks';
+export { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
 
 // Workflow creation
 export {

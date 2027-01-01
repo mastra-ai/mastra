@@ -18,10 +18,12 @@ import { MySQLStore } from '@mastra/mysql';
 
 export const mastra = new Mastra({
   storage: new MySQLStore({
-    connectionString: 'mysql://user:password@localhost:3306/mastra',
+    connectionString: 'mysql://user:password@localhost:3306/mastra?allowPublicKeyRetrieval=true',
   }),
 });
 ```
+
+`allowPublicKeyRetrieval` is for a local database. For a remote one, remove it and set `ssl`.
 
 ## Documentation
 

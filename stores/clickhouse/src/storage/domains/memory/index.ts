@@ -85,6 +85,9 @@ function appendClickhouseMessageMetadataFilter(
 // Each window binds 4 parameters, and ClickHouse accepts 1,000 per request by default.
 const INCLUDE_WINDOWS_PER_QUERY = 100;
 
+/**
+ * @deprecated Use another storage for memory instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class MemoryStorageClickhouse extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   protected client: ClickHouseClient;

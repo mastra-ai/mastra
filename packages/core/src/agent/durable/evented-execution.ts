@@ -402,6 +402,30 @@ function failurePartOf(runId: string, failure: unknown, generation: number | und
   };
 }
 
+/** `AgentThreadStreamRuntime.announceThreadAvailable`, from the worker that saved the suspension. */
+async function announceThreadAvailableFromWorker(
+  mastra: Mastra,
+  event: Event,
+  claim: DurableExecutionClaim,
+): Promise<void> {
+  const input = event.data?.stepResults?.input;
+  if (!input?.holdsThreadInStorage) return;
+
+  const { agentId } = claim;
+  const streamId = claim.threadStream?.streamId;
+  const { threadId, resourceId } = input.state ?? {};
+  if (!agentId || !streamId || !threadId) return;
+
+  const { runId } = event;
+  const announce = async () => {
+    const pubsub = mastra.getAgentById(agentId).getPubSub() ?? mastra.pubsub;
+    await agentThreadStreamRuntime.publishProducedRunSuspended(pubsub, { threadId, resourceId }, { runId, streamId });
+  };
+  await boundedThreadWrite(announce, error => {
+    mastra.getLogger()?.warn('Failed to announce that a parked durable run gave up its claim', { runId, error });
+  });
+}
+
 /** Called only after the root terminal handler has persisted and published its outcome. */
 export async function settleEventedDurableExecution(mastra: Mastra, event: Event): Promise<void> {
   if (!isRootTerminal(event)) return;
@@ -432,15 +456,16 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     // order the failure handler resolves it: a failure published for a delivery that ran out carries it only in
     // `stepResults.__state`. On storage v2 such a failure carries neither the run's input nor its state, so the
     // processor passes the event as its dispatch filled it in from the stored run, before the handler deleted it.
-    // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
-    // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
     const data = event.data ?? {};
+    // The fence stops a late close from freeing a thread that a newer run holds.
+    const closeFence = claim.memoryFenced ? fence : undefined;
     const closing = closeStoredSignalRun({
       mastra,
       runId: event.runId,
       input: data.stepResults?.input,
       requestContext: context,
       state: data.stepResults?.__state ?? data.state,
+      fence: closeFence,
     });
     if (closing) await closing;
   }
@@ -483,6 +508,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   // After the run's last run-stream event (finalize's FINISH went out inside its step, a failure's ERROR above) and
   // before the lease release, so a follower never sees the thread free while the run still looks live.
   await publishProducedRunEnd(mastra, event);
+  if (event.type === 'workflow.suspend') await announceThreadAvailableFromWorker(mastra, event, claim);
   if (claim.threadId && event.type !== 'workflow.suspend') {
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,

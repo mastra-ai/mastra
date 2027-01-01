@@ -1,5 +1,4 @@
 import { Plugin } from '@opencode/plugin';
-import { z } from 'zod';
 import { describeOptionsError, parseOptions } from './config.js';
 import type { Options } from './config.js';
 import { register as registerAgents } from './server/agents.js';
@@ -107,7 +106,7 @@ function readOptions(input: unknown): Options | string {
   try {
     return parseOptions(input);
   } catch (error) {
-    const reason = error instanceof z.ZodError ? describeOptionsError(error) : messageOf(error);
+    const reason = describeOptionsError(error) ?? messageOf(error);
     warn(`Invalid plugin options; memory is off. ${reason}`);
     return reason;
   }

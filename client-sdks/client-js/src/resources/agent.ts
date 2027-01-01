@@ -942,7 +942,8 @@ export class Agent extends BaseResource {
                 modelOutput = undefined;
               }
             } catch (error) {
-              result = { error: String(error) };
+              // Read the message: some errors print only their ID, which tells the model too little.
+              result = { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
               modelOutput = undefined;
             }
 

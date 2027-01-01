@@ -16,6 +16,7 @@ export type {
   RunErrorEvent,
   RunSuspendEvent,
   RunTitleGeneratedEvent,
+  RunAbortEvent,
 } from './run-hooks';
 export * from './signals';
 export * from '../signals/signal-provider';

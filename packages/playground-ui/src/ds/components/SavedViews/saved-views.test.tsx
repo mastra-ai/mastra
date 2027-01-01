@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
@@ -109,6 +109,24 @@ describe('SavedViews', () => {
     expect(applied()).toBe('page');
     fireEvent.click(tab('Errors'));
     expect(JSON.parse(applied() ?? '')).toMatchObject({ filters: [ERRORS], settings: { layout: 'board' } });
+  });
+
+  it('keeps every view added in a row, before the page renders again', () => {
+    const { result } = renderHook(() =>
+      useSavedViews({
+        storageKey: STORAGE_KEY,
+        settingsSchema,
+        activeViewId: undefined,
+        onActiveViewChange: () => {},
+      }),
+    );
+    let ids: (string | undefined)[] = [];
+    act(() => {
+      const { add } = result.current;
+      ids = ['First', 'Second'].map(name => add({ name, filters: [ERRORS], settings: { layout: 'board' } }));
+    });
+    expect(stored().map(view => view.id)).toEqual(ids);
+    expect(result.current.views.map(view => view.name)).toEqual(['First', 'Second']);
   });
 
   it('keeps a draft when browser storage fails and saves it after a retry', async () => {

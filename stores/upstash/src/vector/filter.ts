@@ -44,7 +44,7 @@ export class UpstashFilterTranslator extends BaseFilterTranslator<UpstashVectorF
       if (node.length === 0) {
         return '(HAS FIELD empty AND HAS NOT FIELD empty)';
       }
-      return `${path} IN (${this.formatArray(node)})`;
+      return this.formatIn(path, node);
     }
 
     const entries = Object.entries(node as Record<string, any>);
@@ -88,9 +88,12 @@ export class UpstashFilterTranslator extends BaseFilterTranslator<UpstashVectorF
         if (!Array.isArray(value) || value.length === 0) {
           return '(HAS FIELD empty AND HAS NOT FIELD empty)'; // Always false
         }
-        return `${path} IN (${this.formatArray(value)})`;
+        return this.formatIn(path, value);
       case '$nin':
-        return `${path} NOT IN (${this.formatArray(value)})`;
+        if (!Array.isArray(value) || value.length === 0) {
+          return '(HAS FIELD empty OR HAS NOT FIELD empty)'; // Always true
+        }
+        return this.formatNotIn(path, value);
       case '$contains':
         return `${path} CONTAINS ${this.formatValue(value)}`;
       case '$regex':
@@ -145,7 +148,7 @@ export class UpstashFilterTranslator extends BaseFilterTranslator<UpstashVectorF
       // The positive form of an empty array never matches, so its negation always does
       return fieldValue.length === 0
         ? '(HAS FIELD empty OR HAS NOT FIELD empty)'
-        : `${fieldName} NOT IN (${this.formatArray(fieldValue)})`;
+        : this.formatNotIn(fieldName, fieldValue);
     }
     if (typeof fieldValue === 'object' && fieldValue !== null && Object.keys(fieldValue).length > 0) {
       const negated = Object.entries(fieldValue).map(([key, val]) =>
@@ -168,8 +171,14 @@ export class UpstashFilterTranslator extends BaseFilterTranslator<UpstashVectorF
     // Special cases
     if (op === '$contains') return `${path} NOT CONTAINS ${this.formatValue(val)}`;
     if (op === '$regex') return `${path} NOT GLOB ${this.formatValue(val)}`;
-    if (op === '$in') return `${path} NOT IN (${this.formatArray(val as any[])})`;
-    if (op === '$nin') return `${path} IN (${this.formatArray(val as any[])})`;
+    if (op === '$in') {
+      if (!Array.isArray(val) || val.length === 0) return '(HAS FIELD empty OR HAS NOT FIELD empty)';
+      return this.formatNotIn(path, val);
+    }
+    if (op === '$nin') {
+      if (!Array.isArray(val) || val.length === 0) return '(HAS FIELD empty AND HAS NOT FIELD empty)';
+      return this.formatIn(path, val);
+    }
     if (op === '$exists') return val ? `HAS NOT FIELD ${path}` : `HAS FIELD ${path}`;
     if (op === '$all') {
       // Positive $all is an AND of CONTAINS (always true when empty), so its negation is an OR of NOT CONTAINS
@@ -240,6 +249,22 @@ export class UpstashFilterTranslator extends BaseFilterTranslator<UpstashVectorF
         return this.formatValue(value);
       })
       .join(', ');
+  }
+
+  // Upstash's IN and NOT IN only compare plain values, so an array field needs CONTAINS. CONTAINS fails
+  // on a plain string, so it only runs on fields that hold a non-empty array (HAS FIELD path[0]).
+  private formatIn(path: string, values: any[]): string {
+    const contains = values.map(value => `${path} CONTAINS ${this.formatValue(value)}`);
+    const anyContains = contains.length > 1 ? `(${contains.join(' OR ')})` : contains[0];
+    return `(${path} IN (${this.formatArray(values)}) OR (HAS FIELD ${path}[0] AND ${anyContains}))`;
+  }
+
+  private formatNotIn(path: string, values: any[]): string {
+    const notContains = values.map(value => `${path} NOT CONTAINS ${this.formatValue(value)}`).join(' AND ');
+    return (
+      `((HAS FIELD ${path}[0] AND ${notContains}) OR ` +
+      `(HAS NOT FIELD ${path}[0] AND ${path} NOT IN (${this.formatArray(values)})))`
+    );
   }
 
   private formatComparison(path: string, op: string, value: any): string {

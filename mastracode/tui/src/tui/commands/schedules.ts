@@ -67,7 +67,11 @@ export function formatNextFire(nextFireAt: number, now = Date.now()): string {
 }
 
 function scheduleLabel(schedule: ThreadSchedule): string {
-  const timing = schedule.status === 'paused' ? 'paused' : `next at ${formatNextFire(schedule.nextFireAt)}`;
+  const timing = schedule.blockedLocally
+    ? 'disabled on this device; recreate locally'
+    : schedule.status === 'paused'
+      ? 'paused'
+      : `next at ${formatNextFire(schedule.nextFireAt)}`;
   return `${shortScheduleId(schedule.id)}  every ${schedule.trigger.interval.label} · ${timing}`;
 }
 
@@ -89,7 +93,7 @@ export async function handleSchedulesCommand(ctx: SlashCommandContext, args: str
 
   // A pending /new thread has no schedules yet; don't show the old thread's.
   const { threadId } = ctx.state.pendingNewThread ? {} : await resolveThread(ctx);
-  const schedules = threadId ? scheduler.list({ threadId }) : [];
+  const schedules = threadId ? await scheduler.list({ threadId }) : [];
   const rows = new Map(schedules.map(schedule => [scheduleLabel(schedule), schedule]));
 
   const picked = await askModalQuestion(ctx.state.ui, {
@@ -127,9 +131,12 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
   if (!trigger) return;
 
   const summary = `every ${trigger.interval.label} — ${describeScheduleSource(source)}`;
+  const lifetime = scheduler.persistent
+    ? 'It survives restarts and fires only while this thread is selected.'
+    : 'It ends when Mastra Code exits.';
   const confirm = await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
-    question: `Create schedule ${summary}?\nIt fires on clock boundaries and lasts until this Mastra Code session exits.`,
+    question: `Create schedule ${summary}?\n${lifetime}`,
     options: [{ label: 'Create' }, { label: 'Cancel' }],
     allowCustomResponse: false,
   });
@@ -147,7 +154,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
     ctx.showError('Schedules need an active thread. Send a message first, then try again.');
     return;
   }
-  const schedule = scheduler.create(
+  const schedule = await scheduler.create(
     { ...source, trigger },
     { threadId: target.threadId, resourceId: target.resourceId },
   );
@@ -260,11 +267,17 @@ async function manageScheduleFlow(
 
   switch (action) {
     case 'Pause':
-      scheduler.pause(schedule.id);
+      if (!(await scheduler.pause(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Paused schedule ${id}.`);
       return;
     case 'Resume':
-      scheduler.resume(schedule.id);
+      if (!(await scheduler.resume(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Resumed schedule ${id}.`);
       return;
     case 'Run now':
@@ -289,7 +302,10 @@ async function manageScheduleFlow(
         allowCustomResponse: false,
       });
       if (confirm !== 'Delete') return;
-      scheduler.delete(schedule.id);
+      if (!(await scheduler.delete(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Deleted schedule ${id}.`);
       break;
     }

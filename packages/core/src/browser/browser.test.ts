@@ -24,6 +24,8 @@ import {
   resolveLaunchViewport,
   resolveViewportSize,
 } from './browser';
+import { ThreadManager } from './thread-manager';
+import type { BrowserScope, BrowserState, ThreadSession } from './thread-manager';
 
 describe('cleanupProfileLockFiles', () => {
   let profileDir: string;
@@ -792,5 +794,92 @@ describe('MastraBrowser.setCookies', () => {
     await expect(browser.setCookies([{ name: 'a', value: 'b', url: 'https://example.com' }])).rejects.toThrow(
       'no-cookies does not support setting cookies',
     );
+  });
+});
+
+describe('getLastBrowserState', () => {
+  const stateFor = (url: string): BrowserState => ({ tabs: [{ url }], activeTabIndex: 0 });
+
+  class TestThreadManager extends ThreadManager<object> {
+    protected async createSession(threadId: string): Promise<ThreadSession> {
+      return { threadId, createdAt: 0 };
+    }
+    protected getManagerForSession(): object {
+      return {};
+    }
+    protected async doDestroySession(): Promise<void> {}
+  }
+
+  class StatefulBrowser extends MastraBrowser {
+    override readonly id = 'stateful';
+    override readonly name = 'StatefulBrowser';
+    override readonly provider = 'test';
+
+    constructor(scope: BrowserScope) {
+      super({ headless: true, scope });
+      this.threadManager = new TestThreadManager({ scope });
+    }
+
+    protected override async doLaunch(): Promise<void> {}
+    protected override async doClose(): Promise<void> {}
+    protected override async checkBrowserAlive(): Promise<boolean> {
+      return true;
+    }
+    protected override async getActivePage(): Promise<null> {
+      return null;
+    }
+    protected override getBrowserStateForThread(): BrowserState | null {
+      return null;
+    }
+    override getTools() {
+      return {};
+    }
+    override async getBrowserState(): Promise<BrowserState> {
+      return stateFor(`https://${this.getCurrentThread()}.example/`);
+    }
+  }
+
+  it("does not return another thread's state in thread scope (#34368)", async () => {
+    const browser = new StatefulBrowser('thread');
+    browser.setCurrentThread('thread-a');
+    await browser.launch();
+    await browser.close();
+
+    expect(browser.getLastBrowserState('thread-a')).toEqual(stateFor('https://thread-a.example/'));
+    expect(browser.getLastBrowserState('thread-b')).toBeUndefined();
+  });
+
+  it('saves the state under the closing thread when another thread becomes current meanwhile', async () => {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    class SlowBrowser extends StatefulBrowser {
+      override async getBrowserState(): Promise<BrowserState> {
+        const state = await super.getBrowserState();
+        reading.resolve();
+        await release.promise;
+        return state;
+      }
+    }
+    const browser = new SlowBrowser('thread');
+    browser.setCurrentThread('thread-a');
+    await browser.launch();
+
+    const closing = browser.close();
+    await reading.promise;
+    browser.setCurrentThread('thread-b');
+    release.resolve();
+    await closing;
+
+    expect(browser.getLastBrowserState('thread-a')).toEqual(stateFor('https://thread-a.example/'));
+    expect(browser.getLastBrowserState('thread-b')).toBeUndefined();
+  });
+
+  it('returns the shared state for any thread in shared scope', async () => {
+    const browser = new StatefulBrowser('shared');
+    browser.setCurrentThread('thread-a');
+    await browser.launch();
+    await browser.close();
+
+    expect(browser.getLastBrowserState('thread-b')).toEqual(stateFor('https://thread-a.example/'));
   });
 });

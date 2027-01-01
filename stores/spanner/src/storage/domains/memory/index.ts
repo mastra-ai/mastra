@@ -38,7 +38,7 @@ import type {
 } from '@mastra/core/storage';
 import { SpannerDB, resolveSpannerConfig } from '../../db';
 import type { SpannerDomainConfig } from '../../db';
-import { assertRunFence, DB_NOW_MS, inTransaction, withRunFence } from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, inTransaction } from '../../db/run-fencing';
 import { quoteIdent } from '../../db/utils';
 import { buildDateRangeFilter, transformFromSpannerRow } from '../utils';
 
@@ -58,7 +58,7 @@ function buildSpannerMessageMetadataFilter(metadataFilter: StorageMetadataFilter
     const typeExpr = `JSON_TYPE(${queryExpr})`;
 
     if (value === null) {
-      clauses.push(`${queryExpr} = 'null'`);
+      clauses.push(`${typeExpr} = 'null'`);
       return;
     }
 
@@ -440,22 +440,34 @@ export class MemorySpanner extends MemoryStorage {
 
   /** Upserts a thread row by id (`INSERT OR UPDATE` semantics). */
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
+    const activeFence = resolveRunFence(this, fence);
+    let stored: StorageThreadType | undefined;
     try {
-      await withRunFence(this.db, TABLE_MEMORY_RUN_FENCES, resolveRunFence(this, fence), 'saveThread', tx =>
-        this.db.upsert({
+      // Read in the transaction that writes, so no other save or move can land in between.
+      stored = await inTransaction(this.db, async tx => {
+        await this.#assertFence(tx, activeFence, 'saveThread');
+        const [rows] = await tx.run({
+          sql: `SELECT * FROM ${quoteIdent(TABLE_THREADS, 'table name')} WHERE id = @id`,
+          params: { id: thread.id },
+          json: true,
+        });
+        const row = (rows as Array<Record<string, any>>)[0];
+        const existing = row && this.formatThreadRow(row);
+        if (existing && existing.resourceId !== thread.resourceId) return existing;
+        await this.db.upsert({
           tableName: TABLE_THREADS,
           record: {
             id: thread.id,
             resourceId: thread.resourceId,
             title: thread.title,
             metadata: thread.metadata ?? {},
-            createdAt: thread.createdAt,
+            createdAt: existing?.createdAt ?? thread.createdAt,
             updatedAt: thread.updatedAt,
           },
           transaction: tx,
-        }),
-      );
-      return thread;
+        });
+        return existing;
+      });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -468,6 +480,16 @@ export class MemorySpanner extends MemoryStorage {
         error,
       );
     }
+    if (stored && stored.resourceId !== thread.resourceId) {
+      throw new MastraError({
+        id: createStorageErrorId('SPANNER', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+        details: { threadId: thread.id, resourceId: thread.resourceId },
+      });
+    }
+    return { ...thread, createdAt: stored?.createdAt ?? thread.createdAt };
   }
 
   /** Updates a thread's title and merges the metadata payload. */
@@ -533,7 +555,7 @@ export class MemorySpanner extends MemoryStorage {
       );
       return {
         ...(existingThread as unknown as StorageThreadType),
-        title,
+        ...(title === undefined ? {} : { title }),
         metadata: merged,
         updatedAt: now,
       };

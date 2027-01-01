@@ -22,6 +22,7 @@ import {
   createWorkflowRunResponseSchema,
   listWorkflowRunsQuerySchema,
   listWorkflowsResponseSchema,
+  MAX_WORKFLOW_RUNS_PER_PAGE,
   workflowRunCountsResponseSchema,
   restartBodySchema,
   timeTravelBodySchema,
@@ -407,23 +408,14 @@ export const LIST_WORKFLOW_RUNS_ROUTE = createRoute({
 
       // Support both page/perPage and limit/offset for backwards compatibility
       // If page/perPage provided, use directly; otherwise convert from limit/offset
-      let finalPage = page;
-      let finalPerPage = perPage;
+      // Storage only pages when it gets both values, so both always have a default
+      const finalPerPage = perPage ?? limit ?? MAX_WORKFLOW_RUNS_PER_PAGE;
+      const finalPage = page ?? (offset !== undefined && finalPerPage > 0 ? Math.floor(offset / finalPerPage) : 0);
 
-      if (finalPerPage === undefined && limit !== undefined) {
-        finalPerPage = limit;
-      }
-      if (finalPage === undefined && offset !== undefined && finalPerPage !== undefined && finalPerPage > 0) {
-        finalPage = Math.floor(offset / finalPerPage);
-      }
-
-      if (
-        finalPerPage !== undefined &&
-        (typeof finalPerPage !== 'number' || !Number.isInteger(finalPerPage) || finalPerPage <= 0)
-      ) {
+      if (!Number.isInteger(finalPerPage) || finalPerPage <= 0) {
         throw new HTTPException(400, { message: 'perPage must be a positive integer' });
       }
-      if (finalPage !== undefined && (!Number.isInteger(finalPage) || finalPage < 0)) {
+      if (!Number.isInteger(finalPage) || finalPage < 0) {
         throw new HTTPException(400, { message: 'page must be a non-negative integer' });
       }
       const { workflow } = await listWorkflowsFromSystem({ mastra, workflowId });

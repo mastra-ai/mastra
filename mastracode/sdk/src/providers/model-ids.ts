@@ -71,9 +71,10 @@ export function getCredentialProviderId(providerId: string): string {
 export type CodexServiceTier = 'fast' | 'ultrafast';
 
 /**
- * OpenAI models with a Fast tier on Codex sign-in, per OpenAI's Codex speed docs
- * and rate card. On any other model the service runs the request at standard
- * speed, so `:fast` is dropped there instead of being sent.
+ * OpenAI's Codex Fast pricing table lists the eight GPT-6 models below.
+ * The Codex client's bundled model list also advertises Fast for GPT-5.6 Luna.
+ * Exclude three other Fast entries in that list: GPT-5.5 retired from ChatGPT
+ * sign-in, and Codex removed GPT-5.6 Sol and Terra from most users' pickers.
  */
 const CODEX_FAST_MODELS = new Set([
   'gpt-6.3-astra',
@@ -84,8 +85,6 @@ const CODEX_FAST_MODELS = new Set([
   'gpt-6-astra',
   'gpt-6-sol',
   'gpt-6-luna',
-  'gpt-5.6',
-  'gpt-5.6-sol',
   'gpt-5.6-luna',
 ]);
 

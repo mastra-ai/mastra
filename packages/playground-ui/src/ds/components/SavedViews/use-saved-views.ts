@@ -47,6 +47,15 @@ export type SavedViewsController<TSettings> = {
   remove: (viewId: string) => void;
 };
 
+/** The controller of views kept in this browser. */
+export type LocalSavedViewsController<TSettings> = SavedViewsController<TSettings> & {
+  /**
+   * Saves a new view without opening it, so a page can open it with its own navigation. Returns the view's id, or
+   * undefined when it couldn't be stored, with the reason in `error`.
+   */
+  add: (view: Omit<SavedView<TSettings>, 'id'>) => string | undefined;
+};
+
 function createSavedViewId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   return `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -69,7 +78,7 @@ export function useSavedViews<TSettings>({
   settingsSchema,
   activeViewId,
   onActiveViewChange,
-}: UseSavedViewsOptions<TSettings>): SavedViewsController<TSettings> {
+}: UseSavedViewsOptions<TSettings>): LocalSavedViewsController<TSettings> {
   const raw = useSyncExternalStore(
     savedViewsSubscriber(storageKey),
     () => readSavedViewsRaw(storageKey),
@@ -112,6 +121,13 @@ export function useSavedViews<TSettings>({
       onActiveViewChange(viewId);
     },
     create: (settings, filters = []) => setDraft({ name: NEW_SAVED_VIEW_NAME, filters, settings }),
+    add: ({ name, ...content }) => {
+      const id = createSavedViewId();
+      const added = { ...content, id, name: validViewName(name) ?? NEW_SAVED_VIEW_NAME };
+      // Read again rather than taken from the last render, so views added in a row are all kept.
+      const stored = parseSavedViews(readSavedViewsRaw(storageKey), settingsSchema);
+      return write([...stored, added]) ? id : undefined;
+    },
     edit: viewId => {
       if (draft?.viewId === viewId) return;
       const view = views.find(candidate => candidate.id === viewId);

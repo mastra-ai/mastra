@@ -3,6 +3,7 @@ import type {
   TABLE_MEMORY_RUN_FENCES,
   TABLE_NAMES,
   TABLE_WORKFLOW_RUN_OWNERS,
+  TABLE_WORKFLOW_RUNS,
   PruneOptions,
   PruneResult,
   TableRetentionPolicy,
@@ -24,8 +25,12 @@ export const DEFAULT_PRUNE_BATCH_SIZE = 1000;
  */
 export type AnchorEncoding = 'date' | 'iso' | 'epoch-ms';
 
-/** Collections `prune()` can target: the core tables plus the run fencing collections. */
-export type PrunableTable = TABLE_NAMES | typeof TABLE_WORKFLOW_RUN_OWNERS | typeof TABLE_MEMORY_RUN_FENCES;
+/** Collections `prune()` can target: the core tables plus the storage v2 run and run fencing collections. */
+export type PrunableTable =
+  | TABLE_NAMES
+  | typeof TABLE_WORKFLOW_RUNS
+  | typeof TABLE_WORKFLOW_RUN_OWNERS
+  | typeof TABLE_MEMORY_RUN_FENCES;
 
 /** One collection to prune, resolved from a policy + the domain's descriptor. */
 export interface PruneTarget {
@@ -198,12 +203,15 @@ export async function runPrune({
   targets,
   options,
   logger,
+  deleteBatch,
 }: {
   connector: MongoDBConnector;
   domain: string;
   targets: PruneTarget[];
   options?: PruneOptions;
   logger?: RetentionLogger;
+  /** Deletes one batch for targets that need more than a plain delete; return `undefined` to use the default. */
+  deleteBatch?: (target: PruneTarget, cutoff: Date | string | number, limit: number) => Promise<number> | undefined;
 }): Promise<PruneResult[]> {
   const results: PruneResult[] = [];
   const now = Date.now();
@@ -221,6 +229,7 @@ export async function runPrune({
 
     const { deleted, done } = await runBatchedDelete({
       deleteBatch: limit =>
+        deleteBatch?.(target, cutoff, limit) ??
         pruneCollectionBatch({ connector, table: target.table, column: target.column, cutoff, limit }),
       batchSize,
       options,

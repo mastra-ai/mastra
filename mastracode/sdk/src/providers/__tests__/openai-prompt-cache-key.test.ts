@@ -144,6 +144,12 @@ describe.each(Object.entries(routes))('OpenAI prompt cache key sent by the %s', 
     expect(aliased.body).toEqual(standard.body);
   });
 
+  it.runIf(route.sessionHeaders)('sends a saved gpt-5.6:fast selection at standard speed', async () => {
+    const aliased = await send('thread-fast', 'gpt-5.6:fast');
+    expect(aliased.body.model).toBe('gpt-5.6');
+    expect(aliased.body).not.toHaveProperty('service_tier');
+  });
+
   it('requests Fast from the model suffix on a model that supports it', async () => {
     const standard = await send('thread-fast', 'gpt-6.2-sol');
     const aliased = await send('thread-fast', 'gpt-6.2-sol:fast');

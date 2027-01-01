@@ -1,6 +1,8 @@
 import type { RunFence } from '@mastra/core/storage';
 import { matchesRunFence, RunFenceConflictError } from '@mastra/core/storage';
 import type { SqlCondition, SqlQueryOptions } from '../sql-builder';
+import { write } from '../transactions/plan';
+import type { Statement } from '../transactions/plan';
 import type { D1DB } from './index';
 
 /** A write's fence, and the table holding the run's current claim to check it against. */
@@ -49,23 +51,32 @@ export async function assertRunFence(db: D1DB, { claimsTable, fence, operation }
  * Runs one statement of a fenced write. With a check, `statement` must carry
  * `runFenceGuard(check)`. A guarded statement that changes no row either
  * found no target or was refused by its guard; re-reading the claim tells
- * which, and a refusal throws `RunFenceConflictError`.
- *
- * A write made of several statements stops at the first refused one, so a
- * takeover that lands between them leaves the earlier statements applied.
- * None of the refused writer's statements land after the takeover.
+ * which, and a refusal throws `RunFenceConflictError`. Returns whether a row was written.
  */
 export async function executeFenced(
   db: D1DB,
   check: RunFenceCheck | undefined,
   { sql, params }: SqlQueryOptions,
-): Promise<void> {
-  if (!check) {
-    await db.executeQuery({ sql, params });
-    return;
-  }
+): Promise<boolean> {
   const rows = await db.executeQuery({ sql: `${sql} RETURNING 1 AS written`, params });
-  if (Array.isArray(rows) && rows.length === 0) {
-    await assertRunFence(db, check);
+  const written = !Array.isArray(rows) || rows.length > 0;
+  if (!written && check) await assertRunFence(db, check);
+  return written;
+}
+
+/**
+ * Runs the statements of one write in order, all or nothing with the Workers
+ * binding. Each statement must carry `runFenceGuard(check)`, for clients
+ * without it: there the write stops at the first refused statement, so a
+ * takeover that lands between two of them leaves the earlier ones applied.
+ */
+export async function executeAllFenced(
+  db: D1DB,
+  check: RunFenceCheck | undefined,
+  statements: Statement[],
+): Promise<void> {
+  if (db.atomic) return db.transact(check, () => write(statements));
+  for (const statement of statements) {
+    await executeFenced(db, check, statement);
   }
 }

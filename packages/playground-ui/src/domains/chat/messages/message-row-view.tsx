@@ -46,6 +46,7 @@ import { Arriving } from '@/ds/components/Arrival';
 import { Message, MessageActions } from '@/ds/components/Message';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { cn } from '@/lib/utils';
 
 export interface MessageRowViewProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
   message: MastraDBMessage;
@@ -400,14 +401,18 @@ export const MessageRowView = memo(function MessageRowView({
   const showActionBar =
     hasVisibleAssistantText(dbMessage, metadata) && Boolean(modelMetadata || onReadAloud || onStopSpeaking);
 
+  const hasFooter = showActionBar || Boolean(footer);
+
   return (
     <Message
       {...rootProps}
       from="assistant"
-      className={className}
+      // The thread's gap places the reply, so its first and last text sit flush with it.
+      flush
+      className={cn(hasFooter && 'mb-3', className)}
       data-message-id={message.id}
       footer={
-        (showActionBar || footer) && (
+        hasFooter && (
           <MessageActions visibility={readOnly ? 'hover' : 'always'}>
             {showActionBar && (
               <AssistantMessageActions

@@ -2,6 +2,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { StoreOperations, TABLE_CONFIGS, TABLE_SPANS, TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { StorageColumn, TABLE_NAMES, CreateIndexOptions } from '@mastra/core/storage';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { retryDeadlock } from '../../db/run-fencing';
 import { indexKey, loadSchemaSnapshot } from '../../db/schema-snapshot';
 import type { SchemaSnapshot } from '../../db/schema-snapshot';
 import {
@@ -315,9 +316,13 @@ export class StoreOperationsMySQL extends StoreOperations {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`Retention batch limit must be a positive safe integer; received ${limit}`);
     }
-    const [result] = await this.pool.execute(
-      `DELETE FROM ${formatTableName(tableName, this.database)} WHERE ${quoteIdentifier(column, 'column name')} < ? ORDER BY ${quoteIdentifier(column, 'column name')} LIMIT ${limit}`,
-      [cutoff],
+    // The delete locks the index entry before the row, and an update of the same row locks them the
+    // other way round.
+    const [result] = await retryDeadlock(() =>
+      this.pool.execute(
+        `DELETE FROM ${formatTableName(tableName, this.database)} WHERE ${quoteIdentifier(column, 'column name')} < ? ORDER BY ${quoteIdentifier(column, 'column name')} LIMIT ${limit}`,
+        [cutoff],
+      ),
     );
     return Number((result as { affectedRows?: number }).affectedRows ?? 0);
   }
@@ -357,32 +362,63 @@ export class StoreOperationsMySQL extends StoreOperations {
     }
   }
 
+  private async hasIndex(table: string, name: string): Promise<boolean> {
+    // Consult the init-scoped snapshot instead of probing the server.
+    if (this.schemaSnapshot) return this.schemaSnapshot.indexes.has(indexKey(table, name));
+
+    const [existing] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT 1 FROM information_schema.STATISTICS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
+       LIMIT 1`,
+      [(await this.getDatabase()) ?? '', table, name],
+    );
+    return existing.length > 0;
+  }
+
+  /** Adds a generated column and an index that uses it, unless the index exists. */
+  async createIndexOnGeneratedColumn({
+    name,
+    table,
+    columnSql,
+    indexSql,
+  }: {
+    name: string;
+    table: string;
+    columnSql: string;
+    indexSql: string;
+  }): Promise<void> {
+    try {
+      if (await this.hasIndex(table, name)) return;
+      const connection = await this.pool.getConnection();
+      try {
+        // Reads and writes queue behind a statement that waits for the table, and by
+        // default it waits for a year. Give up instead: the next startup tries again.
+        await connection.query('SET SESSION lock_wait_timeout = 1');
+        try {
+          await connection.query(columnSql);
+        } catch (error) {
+          // Left by an index build that did not finish, or just added by another process.
+          if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+        }
+        await connection.query(indexSql);
+      } finally {
+        // Closed rather than released, so the short timeout does not stay in the pool.
+        connection.destroy();
+      }
+      this.schemaSnapshot?.indexes.add(indexKey(table, name));
+    } catch (error) {
+      // Log but don't throw - indexes are performance optimizations
+      console.warn(`Failed to create index ${name}:`, error);
+    }
+  }
+
   async createIndex(options: CreateIndexOptions): Promise<void> {
     const { name, table, columns, unique = false } = options;
     const tableName = formatTableName(table as TABLE_NAMES, this.database);
     const indexName = quoteIdentifier(name, 'index name');
 
     try {
-      // Consult the init-scoped snapshot instead of probing the server.
-      const snapshot = this.schemaSnapshot;
-      if (snapshot) {
-        if (snapshot.indexes.has(indexKey(table, name))) {
-          return; // Index already exists
-        }
-      } else {
-        // Check if index already exists
-        const db = (await this.getDatabase()) ?? '';
-        const [existing] = await this.pool.execute<RowDataPacket[]>(
-          `SELECT 1 FROM information_schema.STATISTICS 
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
-         LIMIT 1`,
-          [db, table, name],
-        );
-
-        if (existing.length > 0) {
-          return; // Index already exists
-        }
-      }
+      if (await this.hasIndex(table, name)) return;
 
       // Look up column data types so we can add prefix lengths for TEXT/BLOB
       // columns, which MySQL cannot index without an explicit key length.
