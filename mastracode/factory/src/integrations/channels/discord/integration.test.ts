@@ -474,6 +474,25 @@ describe('talking to the agent on Discord', () => {
     ]);
   });
 
+  it('shortens the buttons of a card posted with files, and of one it edits in', async () => {
+    const { adapter } = await boot();
+    const card = formatToolApproval('deploy', LONG_COMMAND, LONG_CALL_ID, true);
+    const files = [{ filename: 'plan.txt', data: Buffer.from('the plan') }];
+
+    await adapter.postMessage(threadId('5000'), { card, files } as never);
+    expect(discord.posts.at(-1)!.body).toContain(`tool_approve:${LONG_CALL_ID}`);
+    expect(discord.posts.at(-1)!.body).toContain('plan.txt');
+
+    await adapter.editMessage(threadId('5000'), '8999', { card, fallbackText: 'Approve?' } as never);
+    expect(discord.posts.at(-1)!.body).toContain(`tool_approve:${LONG_CALL_ID}`);
+  });
+
+  it("posts no card when a sub-agent's name can't keep its start", async () => {
+    const { adapter } = await boot();
+    const card = formatToolApproval('agent-reviewer', '', `call_${'x'.repeat(61)}`, true);
+    await expect(adapter.postMessage(threadId('5000'), card as never)).rejects.toThrow('custom_id must be');
+  });
+
   it('keeps a DM session to its owner, in Discord and through the API', async () => {
     const factory = await boot();
     await factory.connect('ada', ADA);
