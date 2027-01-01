@@ -117,6 +117,63 @@ describe('importer item paths', () => {
     expect(knowledgeImportItemProblem({ sourceId: 'x', title: 'X', path: ['a'], parent: null }, 1)).toBeNull();
   });
 
+  it('uses the full source ID for blank sibling titles until a real title arrives', async () => {
+    const { run, page } = setup();
+    const person = (title: string) => item({ sourceId: 'slack:person:U1', parent: 'people', title });
+    expect(
+      await run([
+        { op: 'upsert', item: item({ sourceId: 'people' }) },
+        { op: 'upsert', item: person(' \t ') },
+        { op: 'declare', item: { sourceId: 'slack:person:U2', parent: 'people', title: '' } },
+      ]),
+    ).toMatchObject({ outcome: 'succeeded' });
+    const path = 'notion/people/slack~3Aperson~3AU1';
+    const first = await page(path);
+    expect(first?.name).toBe('slack:person:U1');
+    expect((await page('notion/people/slack~3Aperson~3AU2'))?.name).toBe('slack:person:U2');
+    await run([{ op: 'upsert', item: person('  Alice  ') }]);
+    expect(await page(path)).toMatchObject({ id: first!.id, name: '  Alice  ' });
+    await run([{ op: 'upsert', item: { ...person('\u00a0'), body: 'new text' } }]);
+    expect(await page(path)).toMatchObject({ id: first!.id, name: '  Alice  ', body: 'new text' });
+  });
+
+  it('keeps existing names on blank project renames and path adoption', async () => {
+    const { knowledge, run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'apollo', title: 'Apollo' }) }]);
+    await knowledge.upsertPage({ scope: 'docs:acme', path: 'notion/manual', name: 'Original' });
+    expect(
+      await run([
+        { op: 'upsert', item: item({ sourceId: 'apollo', title: '', body: 'Updated' }) },
+        { op: 'upsert', item: item({ sourceId: 'remote', path: ['manual'], title: ' ' }) },
+      ]),
+    ).toMatchObject({ outcome: 'succeeded' });
+    expect(await page('notion/apollo')).toMatchObject({ name: 'Apollo', body: 'Updated' });
+    expect((await page('notion/manual'))?.name).toBe('Original');
+  });
+
+  it('keeps a URL source ID intact when the title is blank', async () => {
+    const { run, page } = setup();
+    const sourceId = 'http://localhost:3000/docs';
+    await run([{ op: 'upsert', item: item({ sourceId, title: '' }) }]);
+    expect((await page('notion/http~3A~2F~2Flocalhost~3A3000~2Fdocs'))?.name).toBe(sourceId);
+  });
+
+  it('uses the issue number when a blank item ends its path with that number', async () => {
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'linear:issue:a', path: ['issues', 'ENG-42'], title: ' ' }) }]);
+    expect((await page('notion/issues/ENG-42'))?.name).toBe('ENG-42');
+  });
+
+  it('uses the raw path leaf or key before encoding, not the source id', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'a', path: ['projects', 'ENG/2'], title: '' }) },
+      { op: 'upsert', item: item({ sourceId: 'b', key: 'project:ENG-3', title: ' ' }) },
+    ]);
+    expect((await page('notion/projects/ENG~2F2'))?.name).toBe('ENG/2');
+    expect((await page('notion/project~3AENG-3'))?.name).toBe('project:ENG-3');
+  });
+
   it('refuses path items invalid on a store without page re-key, warns once per run, and lands the rest', async () => {
     const { knowledge, run, page } = setup();
     await withoutRekey(knowledge);

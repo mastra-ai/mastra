@@ -238,6 +238,8 @@ Writes still go through `ctx.items` only.
 
 In a page link, the first `|` ends the page reference and starts a label. For example, `[[org:acme#policies/refund|refund policy]]` links the refund policy page with the label "refund policy".
 
+An empty or whitespace-only title keeps the existing page name. For a new page, Knowledge uses the last unescaped segment of `path`, then `key`, then the full `sourceId`. It keeps colons intact, including those in URLs. A later nonblank title replaces this name without changing the page key.
+
 An item's title can contain `|`, such as `Q3 | Q4 plan`. Its key can't. The key comes from the item's `key`, its `sourceId`, or the last segment of its `path`. When an import would create a page, folder or anchor whose key contains `|`, or change a key to one, the item is refused as `invalid`. A page that already has `|` in its key keeps it. In the `Links:` lines it writes to such a page, Knowledge escapes each `|` as `\|`.
 
 To link a page whose name or key contains `|`, escape each `|` as `\|`:
