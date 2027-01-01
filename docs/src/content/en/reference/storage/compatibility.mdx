@@ -43,10 +43,10 @@ Some features need extra setup, which is on the storage's page. To use more than
 
 [^trace-queries]: You can't [search or group traces with queries](/reference/observability/tracing/advanced-queries).
 
-[^one-process]: Evented workflows and agents run in one process only. To run agents on several servers, use a [storage that shares threads](/docs/signals/running-across-processes#threads-in-shared-storage).
+[^one-process]: Evented workflows and agents run in one process only. Other agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers.
 
 [^one-signal]: Spanner stores only metrics, with `disableMetrics: false`. OracleDB stores only logs.
 
-[^no-evented]: Evented workflows and agents aren't supported. To run agents on several servers, use a [storage that shares threads](/docs/signals/running-across-processes#threads-in-shared-storage).
+[^no-evented]: Evented workflows and agents aren't supported. Other agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers.
 
 [^local-file]: Only one process can use the database.

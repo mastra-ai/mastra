@@ -552,11 +552,11 @@ Vercel and AWS Lambda require `waitUntil`, since they freeze the function as soo
 
 ### Coordinate instances with a shared pub/sub
 
-Channels route messages through the agent's [signal pipeline](/docs/signals/overview), and one run answers in a conversation at a time. On several instances, use a [storage that shares threads](/docs/signals/running-across-processes#threads-in-shared-storage), such as PostgreSQL.
+Channels route messages through the agent's [signal pipeline](/docs/signals/overview), and one run answers in a conversation at a time. On several instances, use a [storage that shares threads](/docs/signals/running-across-processes#threads-in-shared-storage), such as PostgreSQL. With other storage, they coordinate through a lease in the shared pub/sub.
 
 The default in-memory pub/sub can't cross instance boundaries, so on serverless a follow-up message can be routed to a different instance than the one running the agent.
 
-Without a shared pub/sub, that instance can't follow or stop the active run.
+Without a shared pub/sub, that instance can't follow or stop the active run, and may start its own.
 
 Duplicate deliveries need it too. Slack sends both `app_mention` and `message.channels` for one mention, and a load balancer can route them to different instances. A pub/sub that every instance shares and that supports leases, such as Redis Streams, lets instances agree that only one of them handles each message. The default in-memory pub/sub leases only inside one process. Each instance then deduplicates on its own, and Mastra logs no warning. With a pub/sub that can't lease at all, Mastra logs a warning at startup.
 
