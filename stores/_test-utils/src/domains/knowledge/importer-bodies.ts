@@ -70,8 +70,9 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
     };
   const declare =
     (...items: { sourceId: string; parent?: string; path?: string[]; title?: string }[]): Import =>
-    async (_, bodies) => {
-      for (const item of items) await bodies.declare({ title: item.sourceId.toUpperCase(), ...item });
+    async ctx => {
+      for (const item of items)
+        await ctx.items.declare({ bodyLater: true, title: item.sourceId.toUpperCase(), ...item });
     };
 
   describe('saving the page tree before its text', () => {
@@ -83,8 +84,9 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
         },
       });
       const first = setup(undefined, schema('r1', 'number'));
-      await first.run(async (_, bodies) => {
-        await bodies.declare({
+      await first.run(async ctx => {
+        await ctx.items.declare({
+          bodyLater: true,
           sourceId: 'issue',
           title: 'Issue',
           schema: 'ticket',
@@ -161,7 +163,9 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
 
     it('keeps the properties of a page it fills', async () => {
       const { run, page } = setup();
-      await run(async (_, bodies) => bodies.declare({ sourceId: 'a', title: 'A', properties: { status: 'open' } }));
+      await run(async ctx =>
+        ctx.items.declare({ bodyLater: true, sourceId: 'a', title: 'A', properties: { status: 'open' } }),
+      );
       expect((await run(fillAll())).counts.bodies).toEqual({ filled: 1, skippedEdited: 0, stale: 0 });
       expect(await page('notion/a')).toMatchObject({ body: 'Text of a.', properties: { status: 'open' } });
     });

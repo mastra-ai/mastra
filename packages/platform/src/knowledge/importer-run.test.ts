@@ -192,7 +192,7 @@ class TreeImporter extends KnowledgeImporter({ id: 'tickets', label: 'Tickets' }
       await ctx.items.upsert({ sourceId: 't1', title: 'Ticket 1', body: 'No tree first.' });
       return;
     }
-    for (const id of ['t1', 't2', 't3']) await bodies.declare({ sourceId: id, title: id });
+    for (const id of ['t1', 't2', 't3']) await ctx.items.declare({ sourceId: id, title: id, bodyLater: true });
     let cursor: string | undefined;
     do {
       const waiting = await bodies.list({ limit: 2, cursor });

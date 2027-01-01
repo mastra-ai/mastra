@@ -10,7 +10,7 @@ export interface KnowledgeImportLink {
   rel?: string;
 }
 
-/** Puts an item in the tree before its body is fetched (search skips it until the body lands). */
+/** Page fields shared by declarations and upserts. The runner sends a separate op for a deferred body. */
 export interface KnowledgeImportDeclaration {
   schema?: string;
   type?: string;
@@ -141,7 +141,7 @@ export type KnowledgeImporterSequenceOp =
   /** Only on a positive signal from the source (deleted); never because an item was missing. */
   | { op: 'removeSequenceItem'; sequence: string; externalId: string };
 
-/** The first text of a page declared with `ctx.items.bodies.declare`. @experimental */
+/** The first text of a page declared with `ctx.items.declare({ ...item, bodyLater: true })`. @experimental */
 export interface KnowledgeImportBodyFill {
   /** From `ctx.items.bodies.list`. It names the page, and only this binding can use it. */
   ticket: string;
@@ -153,7 +153,7 @@ export interface KnowledgeImportBodyFill {
 }
 
 /**
- * A buffered `ctx.items.bodies` call. Only hosts whose run start advertises `capabilities.bodies`
+ * A buffered declaration for later text or a fill. Only hosts whose run start advertises `capabilities.bodies`
  * take these; any other refuses the whole flush.
  * @experimental
  */

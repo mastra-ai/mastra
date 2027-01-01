@@ -26,7 +26,6 @@ import type {
   KnowledgeImporterStartRunOptions,
 } from './host';
 import type {
-  KnowledgeImportDeclaration,
   KnowledgeImportItem,
   KnowledgeImportSequenceItem,
   KnowledgeImportRefusal,
@@ -429,7 +428,6 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   const bodies = (listBodies: NonNullable<KnowledgeImporterHost['listBodies']>): KnowledgeImporterBodies => {
     // A fill names its page only by ticket; `fingerprints` reads this run's own fills by sourceId.
     return {
-      declare: item => push({ op: 'declareBody', item }),
       list: async ({ limit, cursor } = {}) => {
         await flush();
         const { items, nextCursor } = await withRetries(
@@ -550,6 +548,8 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       },
     };
   };
+  const supportedBodies =
+    started.capabilities?.bodies && host.listBodies ? bodies(host.listBodies.bind(host)) : undefined;
   const ctx: KnowledgeImporterContext<any, string> = {
     signal: controller.signal,
     binding: { id: binding.id, target: binding.target },
@@ -580,9 +580,14 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       },
     },
     items: {
-      ...(started.capabilities?.bodies && host.listBodies ? { bodies: bodies(host.listBodies.bind(host)) } : {}),
+      ...(supportedBodies && { bodies: supportedBodies }),
       upsert: (item: KnowledgeImportItem) => push({ op: 'upsert', item }),
-      declare: (item: KnowledgeImportDeclaration) => push({ op: 'declare', item }),
+      declare: async ({ bodyLater, ...item }) => {
+        if (bodyLater && !supportedBodies) {
+          throw new KnowledgeImporterHostConflictError('unsupported', 'This host does not support page fills.');
+        }
+        return push({ op: bodyLater ? 'declareBody' : 'declare', item });
+      },
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
       sequenceItem: (sequence: string, sequenceItem: KnowledgeImportSequenceItem) =>
         sequenceOp({ op: 'sequenceItem', sequence, sequenceItem }),

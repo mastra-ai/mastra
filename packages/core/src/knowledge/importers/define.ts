@@ -33,12 +33,6 @@ export interface KnowledgeImporterCredentialSlot {
  */
 export interface KnowledgeImporterBodies {
   /**
-   * As `items.declare`, for a page whose text is still to come. Declaring it again changes nothing
-   * about its text: a page that waits keeps waiting, and one that has its text is not listed again.
-   * Refused as `occupied` when a page this importer didn't make is already there.
-   */
-  declare(item: KnowledgeImportDeclaration): Promise<void>;
-  /**
    * This binding's pages that still wait, by sourceId, from any run. Sends buffered writes first.
    * Pass `nextCursor` back to read on; start without one to try skipped pages again.
    */
@@ -60,7 +54,12 @@ export interface KnowledgeImporterBodies {
  */
 export interface KnowledgeImporterItems {
   upsert(item: KnowledgeImportItem): Promise<void>;
-  declare(item: KnowledgeImportDeclaration): Promise<void>;
+  /**
+   * Creates an empty page or keeps an existing page's text. Set `bodyLater: true` to list a new
+   * page for its first fill. On a sequence page this applies to the page, not its sequence items.
+   * This option refuses another owner's page as `occupied` and requires a host that supports fills.
+   */
+  declare(item: KnowledgeImportDeclaration & { bodyLater?: boolean }): Promise<void>;
   /** Only on a positive signal from the source (archived, trashed), never because an item was missing. */
   remove(sourceId: string): Promise<void>;
   /**
