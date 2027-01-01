@@ -46,7 +46,7 @@ import { ActiveThreadRuns } from './active-thread-runs';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import { EXECUTION_CONFLICT_ERROR_ID } from './durable/execution-fence';
+import { EXECUTION_CONFLICT_ERROR_ID, ExecutionFence } from './durable/execution-fence';
 import { RemoteRunWait } from './durable/thread-hold/remote-run-wait';
 import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
 import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
@@ -6763,6 +6763,7 @@ export class AgentThreadStreamRuntime {
   async readRunClaimInTime(
     run: Pick<EndedThreadRun, 'agent' | 'runId'>,
   ): Promise<'live' | 'released' | 'unknown' | 'unfenced'> {
+    if (ExecutionFence.isSurvivingHere(run.runId)) return 'live';
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     const read = (async function readRunClaim() {
       const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');

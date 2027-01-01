@@ -33,6 +33,7 @@ export const isolatedTestFiles = [
   'src/agent/__tests__/execution-engine-load-order.test.ts', // reset-modules
   'src/agent/__tests__/mcp-instructions.test.ts', // vi.mock
   'src/agent/__tests__/model-retry-after.test.ts', // vi.mock
+  'src/agent/__tests__/plain-agent-outage.test.ts', // env
   'src/agent/__tests__/plain-agent-thread-lease.test.ts', // reset-modules
   'src/agent/__tests__/scorers.test.ts', // vi.mock
   'src/agent/__tests__/structured-output.test.ts', // env

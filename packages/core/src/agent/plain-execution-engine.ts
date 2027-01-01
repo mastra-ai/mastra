@@ -237,6 +237,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       mode: 'acquire',
       logger,
       keepTrying,
+      survivesOutage: true,
     });
   }
 

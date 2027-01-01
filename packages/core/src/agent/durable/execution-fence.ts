@@ -706,6 +706,8 @@ export class ExecutionFence implements RunFenceScope {
    * fencing existed. A lost execution stays armed: its late writes are rejected.
    */
   #armed = true;
+  /** See {@link ExecutionFence.claim}. */
+  readonly #survivesOutage: boolean;
   #lossListeners: Array<(error: DurableExecutionFenceError) => void> = [];
   #lossError?: DurableExecutionFenceError;
   /** Another execution was seen claiming the run after this one lost it. */
@@ -747,8 +749,10 @@ export class ExecutionFence implements RunFenceScope {
     generation?: number;
     leaseExpiresAt: number;
     logger?: IMastraLogger;
+    survivesOutage?: boolean;
   }) {
     this.#backend = args.backend;
+    this.#survivesOutage = args.survivesOutage ?? false;
     this.#workflowsStore = args.workflowsStore;
     this.agentId = args.agentId;
     this.runId = args.runId;
@@ -785,6 +789,11 @@ export class ExecutionFence implements RunFenceScope {
     logger?: IMastraLogger;
     /** Asked before each new try of `acquire`. `false` ends the grace period at once. */
     keepTrying?: () => Promise<boolean>;
+    /**
+     * For a run that nobody can recover: it is only lost once storage says that another execution took it over, however
+     * long storage can't be reached.
+     */
+    survivesOutage?: boolean;
   }): Promise<ExecutionFence> {
     const { agentId, runId, mode } = args;
     const workflowsStore = (await supportsRunFencing(args.workflowsStore)) ? args.workflowsStore : undefined;
@@ -846,6 +855,7 @@ export class ExecutionFence implements RunFenceScope {
       generation: attempt.generation,
       leaseExpiresAt: attemptStartedAt + EXECUTION_LEASE_TTL_MS,
       logger: args.logger,
+      survivesOutage: args.survivesOutage,
     });
     fencesByExecutionId.set(executionId, fence);
     activeFenceByRunId.set(runId, fence);
@@ -1095,6 +1105,12 @@ export class ExecutionFence implements RunFenceScope {
     return activeFenceByRunId.get(runId);
   }
 
+  /** Whether this process works on `runId`, and goes on although its claim may have expired in an outage. */
+  static isSurvivingHere(runId: string): boolean {
+    const fence = activeFenceByRunId.get(runId);
+    return fence !== undefined && fence.#survivesOutage && !fence.#lossError;
+  }
+
   /** The runs this process executes at this moment. */
   static localRunIds(): ReadonlySet<string> {
     return new Set(activeFenceByRunId.keys());
@@ -1228,6 +1244,7 @@ export class ExecutionFence implements RunFenceScope {
     try {
       await this.#backend.verify(this.claim, this.#details());
     } catch (error) {
+      if (this.#isOutage(error)) throw error;
       this.#markLost(error as DurableExecutionFenceError);
       if ((error as DurableExecutionFenceError).id === EXECUTION_SUPERSEDED_ERROR_ID) await this.#noteTakeover();
       throw error;
@@ -1444,7 +1461,9 @@ export class ExecutionFence implements RunFenceScope {
     try {
       await this.verify();
       return 'owned';
-    } catch {
+    } catch (error) {
+      // Storage still refuses the last writes if someone else took the run.
+      if (this.#isOutage(error)) return 'owned';
       // Fall through: find out whether someone else took the run.
     }
     // The new owner may already have finished and released the run; a
@@ -1456,6 +1475,10 @@ export class ExecutionFence implements RunFenceScope {
     } catch {
       return 'superseded';
     }
+  }
+
+  #isOutage(error: unknown): boolean {
+    return this.#survivesOutage && (error as DurableExecutionFenceError).id === EXECUTION_UNVERIFIED_ERROR_ID;
   }
 
   #details(): ExecutionDetails {
@@ -1546,7 +1569,11 @@ export class ExecutionFence implements RunFenceScope {
         // makes it return false, so one in flight gets a longer allowance.
         unconfirmedTicks++;
         const limit = this.#renewalInFlight ? STORAGE_PENDING_RENEWAL_TICKS : STORAGE_FAILED_RENEWAL_TICKS;
-        if (unconfirmedTicks >= limit) {
+        if (unconfirmedTicks >= limit && this.#survivesOutage) {
+          // A renewal that never answers must not keep the next ones from being sent.
+          unconfirmedTicks = 0;
+          this.#renewalInFlight = false;
+        } else if (unconfirmedTicks >= limit) {
           this.#markLost(new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, this.#details(), lastFailure));
           return;
         }
@@ -1583,7 +1610,7 @@ export class ExecutionFence implements RunFenceScope {
           if (this.#settlement && (await releaseAnswer(this.#ownRelease.awaitAnswer()))) return;
           // An unsettled storage claim is judged by the heartbeat's tick count. A settling fence's heartbeat no
           // longer ticks, so its renewal error is judged against the lease deadline.
-          if (storage && !this.#settlement) lastFailure = cause;
+          if (storage && (!this.#settlement || this.#survivesOutage)) lastFailure = cause;
           else if (Date.now() >= this.#leaseExpiresAt) {
             this.#markLost(new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, this.#details(), cause));
             return;

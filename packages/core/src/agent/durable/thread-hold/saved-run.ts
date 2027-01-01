@@ -4,6 +4,7 @@ import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../../workflows/constants';
 import type { WorkflowRunState } from '../../../workflows/types';
 import { getSnapshotConsumedSignalIds } from '../../suspended-run-snapshot';
 import { DurableStepIds } from '../constants';
+import { ExecutionFence } from '../execution-fence';
 import { readConsumedSignalIds, savedWorkflowState } from '../stored-signal-drain';
 import type { DurableAgenticWorkflowInput } from '../types';
 
@@ -17,7 +18,7 @@ export async function loadThreadHolder(workflowsStore: WorkflowsStorage, runId: 
   // Not read together with the snapshot, which could then be older than the claim's release.
   const claim = await workflowsStore.getRunOwnership({ runId });
   const generation = claim?.generation ?? 0;
-  if (claim?.live) return { runId, generation, status: 'live' };
+  if (claim?.live || ExecutionFence.isSurvivingHere(runId)) return { runId, generation, status: 'live' };
 
   // Most stopped holders wait for an approval, which the status alone tells.
   const savedStatus = await workflowsStore.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });

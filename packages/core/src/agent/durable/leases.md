@@ -85,7 +85,7 @@ Runs of plain, durable and evented agents hold their thread through its row in m
 - After a crash, the next run waits for the claim to expire. It then recovers the crashed run or takes over the thread.
 - A takeover raises the old run's memory fence, so the store rejects its late writes.
 
-A plain run takes the same ownership claim, for its thread only. It saves no checkpoints while it runs, so a crashed one is never recovered: the next run takes the thread over. It gives the thread back once its reply is saved, before the caller's `onFinish`. A parked one keeps the row and gives up the claim.
+A plain run takes the same ownership claim, for its thread only. It saves no checkpoints while it runs, so a crashed one is never recovered: the next run takes the thread over. It gives the thread back once its reply is saved, before the caller's `onFinish`. A parked one keeps the row and gives up the claim. When storage can't be reached it goes on, since stopping would only lose the reply: it stops once storage says that another run took it over. Until its next renewal its claim may have expired, so its own server treats it as live (`ExecutionFence.isSurvivingHere`).
 
 Where storage can't hold threads, runs take the thread lease. Inngest agents always do.
 

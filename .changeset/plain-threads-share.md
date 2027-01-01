@@ -36,6 +36,5 @@ When you upgrade with one of these, stop the old servers before the new ones tak
 
 - `sendMessage()` waits behind an open approval, also after a restart. Before, a restarted server answered it right away.
 - After a crash, the next message in that thread can wait up to 15 seconds, also with a single server.
-- When a server can't reach the database for 15 to 30 seconds, its running replies end with an error.
 
 See [running across processes](https://mastra.ai/docs/signals/running-across-processes#threads-in-shared-storage).
