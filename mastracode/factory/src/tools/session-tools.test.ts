@@ -358,9 +358,13 @@ describe('factory_switch_session_model', () => {
       sessionId: started.sessionId,
       models: settingsIds,
     });
+    await env.switchModel({ sessionId: started.sessionId, modelId: 'openai/gpt-5.6' });
     await expect(
-      env.switchModel({ sessionId: started.sessionId, modelId: 'openai/gpt-5.6:fast' }),
-    ).resolves.toMatchObject({ modelId: 'openai/gpt-5.6:fast', live: true });
+      env.switchModel({ sessionId: started.sessionId, modelId: 'openai/gpt-6.1-sol:fast' }),
+    ).resolves.toMatchObject({ modelId: 'openai/gpt-6.1-sol:fast', live: true });
+    await expect(env.switchModel({ sessionId: started.sessionId, modelId: 'openai/gpt-5.6:fast' })).rejects.toThrow(
+      'Unknown model openai/gpt-5.6:fast',
+    );
   });
 
   it('switches a loaded session and a stopped one, and rejects unavailable models or other users', async () => {
