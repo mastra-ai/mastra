@@ -39,9 +39,6 @@ import { assembleAgentFromFsEntry } from '../fs-routing';
 import { verifyRunLease } from '../run-lease-fence';
 import { isRetakeLeaseOwner } from '../thread-stream-runtime';
 import { agentThreadStreamTopic } from '../thread-stream-topic';
-import { useThreadLease } from './on-thread-lease';
-
-useThreadLease();
 
 // 'sends no retry when the lease is lost while a failed request waits to be retried'
 // takes the lease during the retry backoff, so it needs the real backoff rather

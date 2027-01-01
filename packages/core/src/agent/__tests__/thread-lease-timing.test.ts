@@ -9,15 +9,12 @@ import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
-import { useThreadLease } from './on-thread-lease';
 import {
   ControlledLeasePubSub,
   createFakeThreadRun,
   createTextStreamModel,
   waitForCondition,
 } from './signals-test-utils';
-
-useThreadLease();
 
 const thread = { resourceId: 'timing-resource', threadId: 'timing-thread' };
 

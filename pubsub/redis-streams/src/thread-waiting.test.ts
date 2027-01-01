@@ -114,11 +114,11 @@ describe.concurrent.each(WITH_PLAIN)('%s: turns on several servers', engine => {
   );
 
   // Mastra without `storage` keeps run claims in each server's own memory. A turn must not take the thread from a run
-  // whose claim it can't see, so durable agents stay on the lease. That lets turns overlap on the default engine, as
-  // before threads were held in storage. Plain agents know only the turns of their own server then.
+  // whose claim it can't see, so these agents stay on the lease. That lets turns overlap on the default engine, as on
+  // main.
   it('with only memory in Postgres, a turn on another server does not cost the running turn its answer', async ctx => {
     const d = await startDeployment(ctx, engine, { WORKFLOWS_IN_MEMORY: '1' });
-    d.takesThreadLease = engine !== 'plain';
+    d.takesThreadLease = true;
     const [a, b] = await d.servers('a', 'b');
     d.hold('first');
     a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
@@ -133,7 +133,7 @@ describe.concurrent.each(WITH_PLAIN)('%s: turns on several servers', engine => {
     expect(first).toMatchObject({ reply: 'noted' });
     expect(await d.storedCount('noted', 'assistant')).toBe(1);
     expect(d.events('admitted-past')).toEqual([]);
-    expect(d.events('thread-lease').length > 0).toBe(d.takesThreadLease);
+    expect(d.events('thread-lease').length).toBeGreaterThan(0);
   }, 180_000);
 });
 

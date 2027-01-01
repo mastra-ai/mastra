@@ -30,9 +30,6 @@ import { createDurableAgent, createEventedAgent } from '../durable';
 import { assembleAgentFromFsEntry } from '../fs-routing';
 import { verifyRunLease } from '../run-lease-fence';
 import { AgentThreadLeaseLostError, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { useThreadLease } from './on-thread-lease';
-
-useThreadLease();
 
 const RESOURCE = 'parked-lease-user';
 

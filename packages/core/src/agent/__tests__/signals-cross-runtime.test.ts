@@ -8,7 +8,6 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { itOnLease } from './on-thread-lease';
 import {
   createTextStreamModel,
   nextTick,
@@ -293,7 +292,7 @@ describe('Agent signals: cross-runtime routing', () => {
     }
   });
 
-  itOnLease('routes active-run signals across runtime instances through PubSub', async () => {
+  it('routes active-run signals across runtime instances through PubSub', async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -387,7 +386,7 @@ describe('Agent signals: cross-runtime routing', () => {
     senderSubscription.unsubscribe();
   });
 
-  itOnLease('wakes a new run instead of delivering to a stale remote active run id', async () => {
+  it('wakes a new run instead of delivering to a stale remote active run id', async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -510,7 +509,7 @@ describe('Agent signals: cross-runtime routing', () => {
     expect(totalStreamCalls).toBe(1);
   });
 
-  itOnLease.runIf(process.platform !== 'win32')(
+  it.runIf(process.platform !== 'win32')(
     'queues a signal on the real UnixSocketPubSub execution-lease owner',
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), 'mastra-agent-execution-lease-'));
@@ -591,7 +590,7 @@ describe('Agent signals: cross-runtime routing', () => {
     },
   );
 
-  itOnLease.runIf(process.platform !== 'win32')(
+  it.runIf(process.platform !== 'win32')(
     'broadcasts subscribed thread stream parts across UnixSocketPubSub runtime instances',
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), 'mastra-agent-signals-'));

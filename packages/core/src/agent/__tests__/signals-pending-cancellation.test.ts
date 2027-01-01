@@ -7,7 +7,6 @@ import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../run-ownership';
 import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { agentThreadStreamTopicForKey } from '../thread-stream-topic';
-import { itOnLease } from './on-thread-lease';
 import {
   createTextStreamModel,
   createBlockingFirstTextStreamModel,
@@ -120,7 +119,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease.each([false, true])(
+    it.each([false, true])(
       'keeps cancellation ahead of delayed enqueue retries with initial delivery=%s',
       async delivered => {
         const scope = { resourceId: 'retry-cancel', threadId: 'retry-cancel' };
@@ -191,73 +190,68 @@ describe('Agent signals: pending cancellation', () => {
       },
     );
 
-    itOnLease.each([false, true])(
-      'preserves in-flight remote input during handoff with observer=%s',
-      async observed => {
-        const scope = { resourceId: 'transfer-ingress', threadId: 'transfer-ingress' };
-        const pubsub = new ControlledLeasePubSub();
-        const { model, releaseFirst, getStreamCount } = createBlockingFirstTextStreamModel('first', 'next');
-        const agent = new Agent({ id: 'transfer-ingress', name: 'Transfer', model, pubsub, instructions: 'Test' });
-        const subscription = observed ? await agent.subscribeToThread(scope) : undefined;
-        let entered!: () => void;
-        const entering = new Promise<void>(resolve => {
-          entered = resolve;
-        });
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => {
-          release = resolve;
-        });
-        let deliver!: () => void;
-        const delivery = new Promise<void>(resolve => {
-          deliver = resolve;
-        });
-        let sending!: () => void;
-        const sent = new Promise<void>(resolve => {
-          sending = resolve;
-        });
-        const publish = pubsub.publish.bind(pubsub);
-        vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event) => {
-          if (event.data?.type === 'signal-enqueued' && event.data.signal.contents === 'late forwarded input') {
-            sending();
-            await delivery;
-          }
-          await publish(topic, event);
-        });
-        const remote = new AgentThreadStreamRuntime();
-        try {
-          const first = await agent.stream('initial', {
-            memory: { resource: scope.resourceId, thread: scope.threadId },
-          });
-          await vi.waitFor(() => expect(getStreamCount()).toBe(1));
-          await agent.sendSignal({ type: 'user-message', contents: 'followup' }, scope).accepted;
-          const forwarded = remote.sendSignal(
-            agent,
-            { type: 'user-message', contents: 'late forwarded input' },
-            scope,
-            pubsub,
-          );
-          await sent;
-          pubsub.transferLeaseWait = gate;
-          pubsub.onTransferLease = entered;
-          agent.abortThreadStream(scope);
-          releaseFirst();
-          await first.text;
-          await entering;
-          deliver();
-          await forwarded.accepted;
-          await pubsub.flush();
-          await nextTick();
-          release();
-          await vi.waitFor(() => expect(agentThreadStreamRuntime.getActiveThreadRunId(scope, pubsub)).toBeUndefined());
-          expect(JSON.stringify(model.doStreamCalls.slice(1))).toContain('late forwarded input');
-        } finally {
-          deliver();
-          release();
-          releaseFirst();
-          subscription?.unsubscribe();
+    it.each([false, true])('preserves in-flight remote input during handoff with observer=%s', async observed => {
+      const scope = { resourceId: 'transfer-ingress', threadId: 'transfer-ingress' };
+      const pubsub = new ControlledLeasePubSub();
+      const { model, releaseFirst, getStreamCount } = createBlockingFirstTextStreamModel('first', 'next');
+      const agent = new Agent({ id: 'transfer-ingress', name: 'Transfer', model, pubsub, instructions: 'Test' });
+      const subscription = observed ? await agent.subscribeToThread(scope) : undefined;
+      let entered!: () => void;
+      const entering = new Promise<void>(resolve => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let deliver!: () => void;
+      const delivery = new Promise<void>(resolve => {
+        deliver = resolve;
+      });
+      let sending!: () => void;
+      const sent = new Promise<void>(resolve => {
+        sending = resolve;
+      });
+      const publish = pubsub.publish.bind(pubsub);
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event) => {
+        if (event.data?.type === 'signal-enqueued' && event.data.signal.contents === 'late forwarded input') {
+          sending();
+          await delivery;
         }
-      },
-    );
+        await publish(topic, event);
+      });
+      const remote = new AgentThreadStreamRuntime();
+      try {
+        const first = await agent.stream('initial', { memory: { resource: scope.resourceId, thread: scope.threadId } });
+        await vi.waitFor(() => expect(getStreamCount()).toBe(1));
+        await agent.sendSignal({ type: 'user-message', contents: 'followup' }, scope).accepted;
+        const forwarded = remote.sendSignal(
+          agent,
+          { type: 'user-message', contents: 'late forwarded input' },
+          scope,
+          pubsub,
+        );
+        await sent;
+        pubsub.transferLeaseWait = gate;
+        pubsub.onTransferLease = entered;
+        agent.abortThreadStream(scope);
+        releaseFirst();
+        await first.text;
+        await entering;
+        deliver();
+        await forwarded.accepted;
+        await pubsub.flush();
+        await nextTick();
+        release();
+        await vi.waitFor(() => expect(agentThreadStreamRuntime.getActiveThreadRunId(scope, pubsub)).toBeUndefined());
+        expect(JSON.stringify(model.doStreamCalls.slice(1))).toContain('late forwarded input');
+      } finally {
+        deliver();
+        release();
+        releaseFirst();
+        subscription?.unsubscribe();
+      }
+    });
 
     it('releases follower control after observed work finishes and the last observer disconnects', async () => {
       const scope = { resourceId: 'observed-copy', threadId: 'observed-copy' };
@@ -563,7 +557,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease.each(
+    it.each(
       (['connected', 'absent', 'disconnected'] as const).flatMap(observer =>
         [false, true].map(localCopy => ({ observer, localCopy })),
       ),
@@ -880,7 +874,7 @@ describe('Agent signals: pending cancellation', () => {
       },
     );
 
-    itOnLease('ignores remote clear after ownership changes during lease verification', async () => {
+    it('ignores remote clear after ownership changes during lease verification', async () => {
       const scope = { resourceId: 'stale-clear-user', threadId: 'stale-clear-thread' };
       const key = `${scope.resourceId}\u0000${scope.threadId}`;
       const pubsub = new ControlledLeasePubSub();
@@ -1150,7 +1144,7 @@ describe('Agent signals: pending cancellation', () => {
         }
       },
     );
-    itOnLease.each(['local', 'remote'] as const)(
+    it.each(['local', 'remote'] as const)(
       'clears pending and cross-agent idle work on %s abort only when requested',
       async origin => {
         for (const clearPendingSignals of [false, true]) {
@@ -1291,7 +1285,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('does not report a signal as cancelled after forwarding to another owner starts', async () => {
+    it('does not report a signal as cancelled after forwarding to another owner starts', async () => {
       const scope = { resourceId: 'forward-user', threadId: 'forward-thread' };
       const key = `${scope.resourceId}\u0000${scope.threadId}`;
       const pubsub = new ControlledLeasePubSub();
@@ -1352,7 +1346,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease.each(
+    it.each(
       (['pending', 'idle'] as const).flatMap(queue =>
         (['success', 'lost', 'transfer-rejection'] as const).flatMap(outcome =>
           (['local', 'remote'] as const).map(source => [queue, outcome, source] as const),
@@ -1667,7 +1661,7 @@ describe('Agent signals: pending cancellation', () => {
     },
   );
 
-  itOnLease.each(
+  it.each(
     (['none', 'thread', 'upstream', 'remote'] as const).flatMap(cancellation =>
       (['owner', 'follower'] as const).map(queueLocation => [cancellation, queueLocation] as const),
     ),
@@ -1745,7 +1739,7 @@ describe('Agent signals: pending cancellation', () => {
     const isIdleBForward = (data: any) =>
       data?.type === 'signal-enqueued' && JSON.stringify(data.signal).includes('idle B');
 
-    itOnLease('drains the message again when the run it was forwarded to ends without admitting it', async () => {
+    it('drains the message again when the run it was forwarded to ends without admitting it', async () => {
       const scope = { resourceId: 'ended-owner-user', threadId: 'ended-owner-after-forward' };
       let forwarded!: () => void;
       const forwardSent = new Promise<void>(resolve => {
@@ -1921,7 +1915,7 @@ describe('Agent signals: pending cancellation', () => {
       };
     }
 
-    itOnLease('runs a message forwarded to a run that is then stopped exactly once', async () => {
+    it('runs a message forwarded to a run that is then stopped exactly once', async () => {
       const { pubsub, model, subscription, getStreamCount, deliver, releaseFollowUp, cleanup } =
         await forwardToFollowUpRun('stopped-owner');
       try {
@@ -1939,7 +1933,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('keeps a forward held when its run ends here only because another execution took it over', async () => {
+    it('keeps a forward held when its run ends here only because another execution took it over', async () => {
       const { scope, pubsub, model, forwardedTo, getStreamCount, deliver, releaseFollowUp, cleanup } =
         await forwardToFollowUpRun('superseded-owner');
       try {
@@ -1967,7 +1961,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('keeps a forward held when an older registration of its still-live run is discarded', async () => {
+    it('keeps a forward held when an older registration of its still-live run is discarded', async () => {
       const { scope, pubsub, model, forwardedTo, getStreamCount, deliver, releaseFollowUp, cleanup } =
         await forwardToFollowUpRun('stale-discard');
       try {
@@ -1995,7 +1989,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('does not run a forwarded message cancelled from its queue before the owner admitted it', async () => {
+    it('does not run a forwarded message cancelled from its queue before the owner admitted it', async () => {
       const { scope, agent, model, follower, pubsub, getStreamCount, deliver, releaseFollowUp, cleanup } =
         await forwardToFollowUpRun('cancelled-forward', { queueOwnerId: 'group' });
       const counts: number[] = [];
@@ -2031,110 +2025,100 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease(
-      'drains the message again when the run it was forwarded to loses its lease without an event',
-      async () => {
-        // Checks of the lease run on the interval timer, which is the only one faked.
-        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-        const { scope, pubsub, model, stream, getStreamCount, deliver, releaseFollowUp, cleanup } =
-          await forwardToFollowUpRun('vanished-owner', { silentRunEnds: true });
-        try {
-          // Let the follow-up run's registration reach every subscriber before the run ends. The owner here shares this
-          // process, and a registration handled after the run ended would mark it active again, with the run-end event
-          // this test swallows as the only thing that could clear it.
-          await vi.waitFor(() =>
-            expect(
-              pubsub.publishedData.some(data => data.type === 'run-registered' && data.runId !== stream.runId),
-            ).toBe(true),
-          );
+    it('drains the message again when the run it was forwarded to loses its lease without an event', async () => {
+      // Checks of the lease run on the interval timer, which is the only one faked.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { scope, pubsub, model, stream, getStreamCount, deliver, releaseFollowUp, cleanup } =
+        await forwardToFollowUpRun('vanished-owner', { silentRunEnds: true });
+      try {
+        // Let the follow-up run's registration reach every subscriber before the run ends. The owner here shares this
+        // process, and a registration handled after the run ended would mark it active again, with the run-end event
+        // this test swallows as the only thing that could clear it.
+        await vi.waitFor(() =>
+          expect(pubsub.publishedData.some(data => data.type === 'run-registered' && data.runId !== stream.runId)).toBe(
+            true,
+          ),
+        );
+        await pubsub.flush();
+        await nextTick();
+        releaseFollowUp();
+        await vi.waitFor(() => expect(pubsub.owners.get(`${scope.resourceId}\u0000${scope.threadId}`)).toBeUndefined());
+        deliver();
+        await nextTick();
+        expect(getStreamCount()).toBe(2);
+        // The lease must be missing on two checks in a row.
+        await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
+        expect(getStreamCount()).toBe(2);
+        await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
+        await vi.waitFor(() => expect(getStreamCount()).toBe(3));
+        expect(JSON.stringify(model.doStreamCalls[2]?.prompt)).toContain('idle B');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('drains the message once the lease drops a remote run whose end this runtime stopped watching', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const pubsub = new ControlledLeasePubSub();
+      const scope = { resourceId: 'vanished-remote', threadId: 'vanished-remote' };
+      const key = `${scope.resourceId}\u0000${scope.threadId}`;
+      const runId = 'vanished-remote-run';
+      const model = createTextStreamModel('recovered');
+      const agent = new Agent({
+        id: 'vanished-remote',
+        name: 'Vanished remote',
+        instructions: 'Test',
+        model,
+        memory: new MockMemory(),
+        pubsub,
+      });
+      const follower = new AgentThreadStreamRuntime();
+      const observer = await follower.subscribeToThread(agent, scope, pubsub);
+      try {
+        pubsub.owners.set(key, 'old-remote-run');
+        await pubsub.publish(agentThreadStreamTopicForKey(key), {
+          type: 'agent.thread-stream',
+          runId: 'old-remote-run',
+          data: {
+            type: 'run-registered',
+            runId: 'old-remote-run',
+            streamId: 'old-stream',
+            streamSeq: 1,
+            agentId: agent.id,
+          },
+        });
+        await vi.waitFor(() => expect(observer.activeRunId()).toBe('old-remote-run'));
+        await follower.queueMessage(agent, 'recover me', scope, pubsub).accepted;
+        pubsub.owners.set(key, runId);
+        await pubsub.publish(agentThreadStreamTopicForKey(key), {
+          type: 'agent.thread-stream',
+          runId: 'old-remote-run',
+          data: { type: 'run-completed', runId: 'old-remote-run', streamId: 'old-stream' },
+        });
+        await vi.waitFor(() =>
+          expect(pubsub.publishedData.some(data => data.type === 'signal-enqueued' && data.runId === runId)).toBe(true),
+        );
+        await pubsub.publish(agentThreadStreamTopicForKey(key), {
+          type: 'agent.thread-stream',
+          runId,
+          data: { type: 'run-registered', runId, streamId: 'remote-stream', streamSeq: 1, agentId: agent.id },
+        });
+        await vi.waitFor(() => expect(observer.activeRunId()).toBe(runId));
+        observer.unsubscribe();
+        pubsub.owners.delete(key);
+        for (let tick = 0; tick < 5; tick++) {
+          await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
           await pubsub.flush();
           await nextTick();
-          releaseFollowUp();
-          await vi.waitFor(() =>
-            expect(pubsub.owners.get(`${scope.resourceId}\u0000${scope.threadId}`)).toBeUndefined(),
-          );
-          deliver();
-          await nextTick();
-          expect(getStreamCount()).toBe(2);
-          // The lease must be missing on two checks in a row.
-          await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
-          expect(getStreamCount()).toBe(2);
-          await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
-          await vi.waitFor(() => expect(getStreamCount()).toBe(3));
-          expect(JSON.stringify(model.doStreamCalls[2]?.prompt)).toContain('idle B');
-        } finally {
-          cleanup();
         }
-      },
-    );
+        await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+      } finally {
+        observer.unsubscribe();
+        follower.resetForTests();
+      }
+    });
 
-    itOnLease(
-      'drains the message once the lease drops a remote run whose end this runtime stopped watching',
-      async () => {
-        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-        const pubsub = new ControlledLeasePubSub();
-        const scope = { resourceId: 'vanished-remote', threadId: 'vanished-remote' };
-        const key = `${scope.resourceId}\u0000${scope.threadId}`;
-        const runId = 'vanished-remote-run';
-        const model = createTextStreamModel('recovered');
-        const agent = new Agent({
-          id: 'vanished-remote',
-          name: 'Vanished remote',
-          instructions: 'Test',
-          model,
-          memory: new MockMemory(),
-          pubsub,
-        });
-        const follower = new AgentThreadStreamRuntime();
-        const observer = await follower.subscribeToThread(agent, scope, pubsub);
-        try {
-          pubsub.owners.set(key, 'old-remote-run');
-          await pubsub.publish(agentThreadStreamTopicForKey(key), {
-            type: 'agent.thread-stream',
-            runId: 'old-remote-run',
-            data: {
-              type: 'run-registered',
-              runId: 'old-remote-run',
-              streamId: 'old-stream',
-              streamSeq: 1,
-              agentId: agent.id,
-            },
-          });
-          await vi.waitFor(() => expect(observer.activeRunId()).toBe('old-remote-run'));
-          await follower.queueMessage(agent, 'recover me', scope, pubsub).accepted;
-          pubsub.owners.set(key, runId);
-          await pubsub.publish(agentThreadStreamTopicForKey(key), {
-            type: 'agent.thread-stream',
-            runId: 'old-remote-run',
-            data: { type: 'run-completed', runId: 'old-remote-run', streamId: 'old-stream' },
-          });
-          await vi.waitFor(() =>
-            expect(pubsub.publishedData.some(data => data.type === 'signal-enqueued' && data.runId === runId)).toBe(
-              true,
-            ),
-          );
-          await pubsub.publish(agentThreadStreamTopicForKey(key), {
-            type: 'agent.thread-stream',
-            runId,
-            data: { type: 'run-registered', runId, streamId: 'remote-stream', streamSeq: 1, agentId: agent.id },
-          });
-          await vi.waitFor(() => expect(observer.activeRunId()).toBe(runId));
-          observer.unsubscribe();
-          pubsub.owners.delete(key);
-          for (let tick = 0; tick < 5; tick++) {
-            await vi.advanceTimersByTimeAsync(AGENT_LEASE_RENEW_INTERVAL_MS);
-            await pubsub.flush();
-            await nextTick();
-          }
-          await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
-        } finally {
-          observer.unsubscribe();
-          follower.resetForTests();
-        }
-      },
-    );
-
-    itOnLease('keeps a run that took the thread again while the lease was being read', async () => {
+    it('keeps a run that took the thread again while the lease was being read', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const pubsub = new ControlledLeasePubSub();
       const scope = { resourceId: 'retaken-remote', threadId: 'retaken-remote' };
@@ -2238,7 +2222,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('still drains when another run starts and ends while the lease is being read', async () => {
+    it('still drains when another run starts and ends while the lease is being read', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const pubsub = new ControlledLeasePubSub();
       const scope = { resourceId: 'passing-remote', threadId: 'passing-remote' };
@@ -2357,7 +2341,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('counts a slow lease read once when the next check comes due before it returns', async () => {
+    it('counts a slow lease read once when the next check comes due before it returns', async () => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
       const { scope, pubsub, model, stream, getStreamCount, deliver, releaseFollowUp, cleanup } =
         await forwardToFollowUpRun('slow-lease-read', { silentRunEnds: true });
@@ -2391,7 +2375,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('keeps checking the lease after a read that never returns', async () => {
+    it('keeps checking the lease after a read that never returns', async () => {
       // The read deadline is a timer too; time also runs on its own so the pubsub's zero-delay deliveries go out.
       vi.useFakeTimers({
         toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
@@ -2429,7 +2413,7 @@ describe('Agent signals: pending cancellation', () => {
       }
     });
 
-    itOnLease('keeps counting a forwarded message while it waits for the owner', async () => {
+    it('keeps counting a forwarded message while it waits for the owner', async () => {
       const counts: number[] = [];
       const { getStreamCount, deliver, releaseFollowUp, cleanup } = await forwardToFollowUpRun('counted-forward', {
         queueOwnerId: 'group',
@@ -2525,7 +2509,7 @@ describe('Agent signals: pending cancellation', () => {
     }
   });
 
-  itOnLease('executes forwarded messages once on a real winner after an aborted owner loses its lease', async () => {
+  it('executes forwarded messages once on a real winner after an aborted owner loses its lease', async () => {
     const scope = { resourceId: 'real-winner-user', threadId: 'real-winner-thread' };
     const key = `${scope.resourceId}\u0000${scope.threadId}`;
     const pubsub = new ControlledLeasePubSub();
@@ -2644,7 +2628,7 @@ describe('Agent signals: pending cancellation', () => {
     }
   });
 
-  itOnLease.each(['retain', 'lose'] as const)(
+  it.each(['retain', 'lose'] as const)(
     'preserves queued input when abort %s ownership during a delayed handoff',
     async ownership => {
       const scope = { resourceId: 'abort-handoff-user', threadId: `abort-handoff-${ownership}` };

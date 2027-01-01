@@ -6,7 +6,6 @@ import type { UserMessageCancelledChunk, UserMessagePendingChunk } from '../../s
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { itOnLease } from './on-thread-lease';
 import {
   ControlledLeasePubSub,
   createBlockingFirstTextStreamModel,
@@ -244,7 +243,7 @@ describe('Agent signals: steer shown to subscribers on accept', () => {
     subscription.unsubscribe();
   });
 
-  itOnLease.each(['steer', 'queue'] as const)(
+  it.each(['steer', 'queue'] as const)(
     'removes a %s on both subscribers when cancellation is handled by another runtime',
     async kind => {
       const pubsub = new ControlledLeasePubSub();
@@ -293,7 +292,7 @@ describe('Agent signals: steer shown to subscribers on accept', () => {
     },
   );
 
-  itOnLease.each([false, true])(
+  it.each([false, true])(
     'clears pending UI on remote abort only when clearPendingSignals=%s',
     async clearPendingSignals => {
       const pubsub = new ControlledLeasePubSub();

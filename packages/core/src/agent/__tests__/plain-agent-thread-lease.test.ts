@@ -1,15 +1,13 @@
 /**
- * Plain agents on a thread that storage can't hold: the runtime of their process keeps their replies apart, and nothing
- * takes the thread lease. How it is with storage that can is in `plain-agent-stored-thread.test.ts`.
+ * Plain agents on a thread that storage can't hold: they take the thread lease of the bus. How it is with storage that
+ * can is in `plain-agent-stored-thread.test.ts`.
  */
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { MockMemory } from '../../memory/mock';
 import type { InputProcessor } from '../../processors';
 import { InMemoryStore } from '../../storage/mock';
-import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import {
   askToPay,
@@ -17,16 +15,12 @@ import {
   instances,
   memory,
   readAll,
+  sharedStorage,
   SOON,
   stopServers,
   target,
   untilFirstText,
 } from './plain-conversation';
-
-// After this time without news, a server that follows a run checks whether it still has the lease.
-vi.hoisted(() => {
-  process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '600';
-});
 
 afterEach(stopServers);
 
@@ -39,6 +33,34 @@ function storageWithoutThreads() {
   return storage;
 }
 
+/** One bus object for each server, as with Redis: they share the events and the leases. */
+class RedisLikeBus extends EventEmitterPubSub {
+  constructor(
+    events: EventEmitter,
+    private readonly leases: EventEmitterPubSub,
+  ) {
+    super(events);
+  }
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+  override acquireLease(...args: Parameters<EventEmitterPubSub['acquireLease']>) {
+    return this.leases.acquireLease(...args);
+  }
+  override getLeaseOwner(...args: Parameters<EventEmitterPubSub['getLeaseOwner']>) {
+    return this.leases.getLeaseOwner(...args);
+  }
+  override renewLease(...args: Parameters<EventEmitterPubSub['renewLease']>) {
+    return this.leases.renewLease(...args);
+  }
+  override transferLease(...args: Parameters<EventEmitterPubSub['transferLease']>) {
+    return this.leases.transferLease(...args);
+  }
+  override releaseLease(...args: Parameters<EventEmitterPubSub['releaseLease']>) {
+    return this.leases.releaseLease(...args);
+  }
+}
+
 /** One server. `threadLeases` lists the calls that took the lease of the thread. */
 function oneServer(config = {}, storage = storageWithoutThreads()) {
   const chat = new Conversation(storage);
@@ -48,23 +70,94 @@ function oneServer(config = {}, storage = storageWithoutThreads()) {
   return { chat, bus, threadLeases, agent: chat.server('A', config, bus) };
 }
 
-/** An agent of the same server whose runs take the lease, as a durable agent's do on such storage. */
-function agentOnLease(chat: Conversation, like: Agent<any, any, any>) {
-  const leased = new Agent({
-    id: 'leased',
-    name: 'leased',
-    instructions: 'Answer.',
-    model: like.__getOverridableFields().model as never,
-    memory: new MockMemory({ storage: chat.storage }),
-  });
-  vi.spyOn(leased, '__takesThreadLease').mockReturnValue(true);
-  instances.at(-1)!.addAgent(leased, 'leased');
-  return leased;
-}
+describe.each(['tryAdmitSignalRun', 'run claims'] as const)(
+  'a reply on one of two servers, on storage without %s',
+  lacks => {
+    let second: typeof import('./plain-conversation') | undefined;
+    afterEach(() => second?.stopServers());
 
-describe('replies of a plain agent whose thread is held in memory', () => {
+    /** Server B has a copy of core of its own, as in another process: a run of its own copy would count as local. */
+    async function twoServers() {
+      const storage = sharedStorage();
+      if (lacks === 'run claims') vi.spyOn(storage.stores.workflows!, 'supportsRunFencing').mockReturnValue(false);
+      else Object.defineProperty(storage.stores.memory, 'tryAdmitSignalRun', { value: undefined });
+      const [events, leases] = [new EventEmitter(), new EventEmitterPubSub()];
+      const chat = new Conversation(storage);
+      vi.resetModules();
+      second = await import('./plain-conversation');
+      const other = new second.Conversation(storage);
+
+      const finish = chat.hold('first');
+      const a = chat.server('A', {}, new RedisLikeBus(events, leases));
+      const b = other.server('B', {}, new RedisLikeBus(events, leases));
+      return { a, b, chat, other, finish };
+    }
+
+    it('gets a message that is sent from the other one', async () => {
+      const { a, b, chat, other, finish } = await twoServers();
+      const reply = await a.stream('first', { memory });
+      const first = readAll(reply);
+      await untilFirstText(reply);
+
+      expect(await b.sendMessage('and this', target).accepted).toMatchObject({ action: 'deliver', runId: reply.runId });
+      finish();
+      await first;
+
+      expect(chat.calls).toEqual(['A: first', 'A: and this']);
+      expect(other.calls).toEqual([]);
+    }, 30_000);
+
+    it('keeps a message waiting that is queued on the other one', async () => {
+      const { a, b, chat, other, finish } = await twoServers();
+      const first = readAll(await a.stream('first', { memory }));
+      await chat.waitUntilAsked('A: first');
+
+      void b.queueMessage('later', target).accepted;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect([...chat.calls, ...other.calls]).toEqual(['A: first']);
+      finish();
+      await first;
+
+      await expect.poll(() => [...chat.calls, ...other.calls].length, SOON).toBe(2);
+      expect([...chat.prompts, ...other.prompts][1]).toContain('reply to first');
+    }, 30_000);
+
+    it('is the active run for a subscriber of the other one', async () => {
+      const { a, b, chat, finish } = await twoServers();
+      const subscription = await b.subscribeToThread(target);
+      const reply = await a.stream('first', { memory });
+      const first = readAll(reply);
+      await chat.waitUntilAsked('A: first');
+
+      await expect.poll(() => subscription.activeRunId(), { timeout: 2_000 }).toBe(reply.runId);
+
+      finish();
+      await first;
+      subscription.unsubscribe();
+    }, 30_000);
+
+    it('keeps a reply waiting that a subscriber of the other one starts, and that reply reads it', async () => {
+      const { a, b, chat, other, finish } = await twoServers();
+      const subscription = await b.subscribeToThread(target);
+      const first = readAll(await a.stream('first', { memory }));
+      await chat.waitUntilAsked('A: first');
+
+      const next = b.stream('second', { memory }).then(readAll);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(other.calls).toEqual([]);
+      finish();
+      await Promise.all([first, next]);
+
+      expect(other.calls).toEqual(['B: second']);
+      expect(other.prompts[0]).toContain('reply to first');
+      subscription.unsubscribe();
+    }, 30_000);
+  },
+);
+
+describe('replies of a plain agent on the thread lease', () => {
   it.each(['storage that holds no threads', 'storage that is down', 'no Mastra'] as const)(
-    'come one after the other without a thread lease (%s)',
+    'come one after the other (%s)',
     async why => {
       const isDown = why === 'storage that is down';
       const { chat, agent: registered, threadLeases } = oneServer({}, isDown ? new InMemoryStore() : undefined);
@@ -98,8 +191,8 @@ describe('replies of a plain agent whose thread is held in memory', () => {
       const calls = ['A: and this', 'A: first', ...(isDown ? [] : ['A: later']), 'A: second'];
       await expect.poll(() => [...chat.calls].sort(), SOON).toEqual(calls);
       expect(chat.prompts[1]).toContain('reply to first');
-      expect(threadLeases()).toEqual([]);
-      expect(alone.mock.calls.filter(([key]) => key === threadKey)).toEqual([]);
+      const leases = why === 'no Mastra' ? alone.mock.calls.filter(([key]) => key === threadKey) : threadLeases();
+      expect(leases).not.toEqual([]);
     },
     30_000,
   );
@@ -142,61 +235,9 @@ describe('replies of a plain agent whose thread is held in memory', () => {
     const sent = (await chat.savedTexts()).filter(text => text.startsWith('sent'));
     expect(sent).toEqual(['sent 1', 'sent 2']);
   }, 30_000);
-
-  // The follower is on a bus object of its own, as an Agent Controller session can be.
-  it('are followed to their end in their own process, however long they take', async () => {
-    const events = new EventEmitter();
-    const chat = new Conversation(storageWithoutThreads());
-    const agent = chat.server('A', {}, new EventEmitterPubSub(events));
-    const follower = chat.server('B', {}, new EventEmitterPubSub(events));
-    const subscription = await follower.subscribeToThread(target);
-    const parts: string[] = [];
-    void (async () => {
-      for await (const chunk of subscription.stream) parts.push(chunk.type);
-    })();
-    const finish = chat.hold('first');
-    const reading = readAll(await agent.stream('first', { memory }));
-
-    await expect.poll(() => parts, SOON).toContain('text-delta');
-    await new Promise(resolve => setTimeout(resolve, 1_500));
-    finish();
-    await reading;
-
-    await expect.poll(() => parts, SOON).toContain('finish');
-    expect(parts).not.toContain('error');
-    subscription.unsubscribe();
-  }, 30_000);
 });
 
-describe('a plain reply in memory that waits for an approval', () => {
-  // #31494
-  it('lets the next replies run one at a time, and every approval still works', async () => {
-    const instructions = async () => {
-      await new Promise(resolve => setTimeout(resolve, 30));
-      return 'Answer.';
-    };
-    const { chat, agent, threadLeases } = oneServer({ instructions });
-    const finishA = chat.hold('pay A');
-    const finishLater = [chat.hold('pay B'), chat.hold('pay C')];
-
-    const a = askToPay(agent, 'pay A');
-    await chat.waitUntilAsked('A: pay A');
-    const [b, c] = [askToPay(agent, 'pay B'), askToPay(agent, 'pay C')];
-    await new Promise(resolve => setTimeout(resolve, 200));
-    finishA();
-    await expect.poll(() => chat.calls.length, SOON).toBe(2);
-    await new Promise(resolve => setTimeout(resolve, 200));
-    expect(chat.calls).toHaveLength(2);
-    for (const finish of finishLater) finish();
-    const parked = await Promise.all([a, b, c]);
-
-    for (const { runId, toolCallId } of parked.reverse()) {
-      const text = await readAll(await agent.approveToolCall({ runId, toolCallId, memory }));
-      expect(text).toBe(`reply to ${toolCallId.slice('call-'.length)}`);
-    }
-    expect(threadLeases()).toEqual([]);
-  }, 30_000);
-
+describe('a plain reply on the thread lease that waits for an approval', () => {
   it('is not shown to a client that reads the thread only after another reply took it', async () => {
     const { chat, agent } = oneServer();
     const subscription = await agent.subscribeToThread(target);
@@ -248,55 +289,25 @@ describe('a plain reply in memory that waits for an approval', () => {
     expect(await readAll(await agent.approveToolCall(parked))).toBe('reply to pay');
     await expect.poll(() => chat.calls, SOON).toEqual(['A: pay', 'A: pay', 'A: later']);
   }, 30_000);
-
-  it('gets the message as its answer that was sent to the next reply before that could not start', async () => {
-    const pay = createTool({
-      id: 'pay',
-      description: 'pay',
-      inputSchema: z.object({}),
-      execute: async (_input, context: any) => context.agent.suspend({ question: 'Which card?' }),
-    });
-    let failStart!: () => void;
-    const starts = new Promise<void>(resolve => (failStart = resolve));
-    const fails: InputProcessor = {
-      id: 'fails',
-      processInput: async ({ messages }) => {
-        if (!JSON.stringify(messages).includes('broken')) return messages;
-        await starts;
-        throw new Error('could not start');
-      },
-    };
-    const defaultOptions = { autoResumeSuspendedTools: true };
-    const { chat, agent } = oneServer({ inputProcessors: [fails], tools: { pay }, defaultOptions });
-    const parked = await askToPay(agent);
-    const broken = agent.stream('broken', { memory });
-    await expect.poll(() => agent.getActiveThreadRunId(target), SOON).not.toBe(parked.runId);
-
-    expect(await agent.sendMessage('the blue one', target).accepted).toMatchObject({ action: 'deliver' });
-    failStart();
-    await expect(broken).rejects.toThrow();
-
-    await chat.waitUntilAsked('A: the blue one');
-  }, 30_000);
 });
 
 // The memory of one agent can be in another database than Mastra's.
-it('a message that another agent queued in storage behind a reply in memory is answered after it', async () => {
+it('a message that another agent queued in storage behind a reply on the lease is answered after it', async () => {
   const chat = new Conversation(new InMemoryStore());
   const elsewhere = new InMemoryStore();
   Object.defineProperty(elsewhere.stores.memory, 'tryAdmitSignalRun', { value: undefined });
-  const inMemory = chat.server('A', { memory: new MockMemory({ storage: elsewhere }) }, new EventEmitterPubSub());
+  const onLease = chat.server('A', { memory: new MockMemory({ storage: elsewhere }) }, new EventEmitterPubSub());
   const inStorage = new Agent({
     id: 'stored',
     name: 'stored',
     instructions: 'Answer.',
-    model: inMemory.__getOverridableFields().model as never,
+    model: onLease.__getOverridableFields().model as never,
     memory: new MockMemory({ storage: chat.storage }),
   });
   instances.at(-1)!.addAgent(inStorage, 'stored');
   expect(await inStorage.__findThreadStore()).toBeDefined();
   const finishFirst = chat.hold('first');
-  const first = readAll(await inMemory.stream('first', { memory }));
+  const first = readAll(await onLease.stream('first', { memory }));
   await chat.waitUntilAsked('A: first');
 
   await inStorage.queueMessage('later', target).accepted;
@@ -307,39 +318,3 @@ it('a message that another agent queued in storage behind a reply in memory is a
 
   await chat.waitUntilAsked('A: later');
 }, 30_000);
-
-describe('a plain agent in memory and an agent on the thread lease', () => {
-  it.each([
-    ['plain', 'leased'],
-    ['leased', 'plain'],
-  ] as const)(
-    'take turns on a thread, first %s, then %s, and hand the lease over',
-    async first => {
-      const { chat, bus, agent: plain } = oneServer();
-      const leased = agentOnLease(chat, plain);
-      const [one, two] = first === 'plain' ? [plain, leased] : [leased, plain];
-      const hasLease = async () => (await bus.getLeaseOwner(threadKey)) !== undefined;
-      const finish = ['first', 'second', 'queued'].map(message => chat.hold(message));
-
-      const reply = readAll(await one.stream('first', { memory }));
-      await chat.waitUntilAsked('A: first');
-      expect(await hasLease()).toBe(one === leased);
-      await two.queueMessage('queued', target).accepted;
-      finish[0]!();
-      await reply;
-
-      await chat.waitUntilAsked('A: queued');
-      expect(await hasLease()).toBe(two === leased);
-      const second = one.stream('second', { memory }).then(readAll);
-      await new Promise(resolve => setTimeout(resolve, 100));
-      expect(chat.calls).toEqual(['A: first', 'A: queued']);
-      finish[2]!();
-      await chat.waitUntilAsked('A: second');
-      await expect.poll(hasLease, { timeout: 300 }).toBe(one === leased);
-      finish[1]!();
-      await second;
-      await expect.poll(hasLease, { timeout: 300 }).toBe(false);
-    },
-    30_000,
-  );
-});

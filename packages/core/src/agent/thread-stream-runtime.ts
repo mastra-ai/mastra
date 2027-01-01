@@ -48,7 +48,7 @@ import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
 import { EXECUTION_CONFLICT_ERROR_ID } from './durable/execution-fence';
 import { RemoteRunWait } from './durable/thread-hold/remote-run-wait';
-import { agentTakesLease, agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
+import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
 import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
 import type { MessageListInput } from './message-list';
 import {
@@ -718,8 +718,6 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   threadRelease?: ThreadRelease;
   lifecycle: AgentThreadRunLifecycle;
   suspensions?: Map<string | undefined, AgentThreadRunSuspension>;
-  /** The run that reserved the thread while this one is parked. It gets the thread back if that one can't start. */
-  gaveThreadTo?: string;
   /** When the record was parked as suspended (ms epoch); drives the TTL sweep. */
   suspendedAt?: number;
   /** Called once the run parks, for turns that may take its thread over then. */
@@ -1856,21 +1854,20 @@ export class AgentThreadStreamRuntime {
     return agent.__threadHold?.(options) ?? new LeaseThreadHold(options);
   }
 
-  #holdWithoutStorage(agent: Agent<any, any, any, any>, key: string, pubsub: PubSub | undefined): ThreadHold {
+  #leaseHold(agent: Agent<any, any, any, any>, key: string, pubsub: PubSub | undefined): ThreadHold {
     const thread = { pubsub: this.#getPubSub(pubsub), key, ...this.#parseThreadKey(key) };
-    const options = { runtime: this, thread, agent, memory: new CallMemory(agent, undefined) };
-    return agent.__threadHoldWithoutStorage?.(options) ?? new LeaseThreadHold(options);
+    return new LeaseThreadHold({ runtime: this, thread, agent });
   }
 
-  /** Never rejects: when storage can't be asked, the caller goes on without it. The next call asks again. */
-  #pickHold(
+  /** Never rejects: when storage can't be asked, the caller goes on with the lease. The next call asks again. */
+  #holdOrLease(
     agent: Agent<any, any, any, any>,
     key: string,
     memory: CallMemory,
     pubsub: PubSub | undefined,
   ): PickedThreadHold {
     const picked = this.threadHold(agent, this.#parseThreadKey(key), memory, pubsub);
-    return picked instanceof Promise ? picked.catch(() => this.#holdWithoutStorage(agent, key, pubsub)) : picked;
+    return picked instanceof Promise ? picked.catch(() => this.#leaseHold(agent, key, pubsub)) : picked;
   }
 
   #startHold(
@@ -1880,12 +1877,12 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
   ): PickedThreadHold {
     const memory = new CallMemory(agent, streamOptions?.requestContext ?? new RequestContext());
-    return this.#pickHold(agent, key, memory, pubsub);
+    return this.#holdOrLease(agent, key, memory, pubsub);
   }
 
   /** Also true while storage has not answered yet. */
   #mayUseStorage(picked: PickedThreadHold): boolean {
-    return picked instanceof Promise || picked.signalsStore !== undefined;
+    return picked instanceof Promise || !picked.usesLease;
   }
 
   /** In the same tick for a hold that is known, so that agents on the lease ask for it as early as ever. */
@@ -5591,13 +5588,13 @@ export class AgentThreadStreamRuntime {
     return this.#isParkedRun(this.#getState(pubsub), runId);
   }
 
-  /** The run parked here that a stop concerns, when another server's run may have taken its thread over. */
+  /** The run parked here that a stop concerns, when another run may have taken its thread over without a lease. */
   #parkedRunToStop(options: AgentAbortThreadOptions, pubsub?: PubSub): AgentThreadRunRecord<any> | undefined {
     if (options.expectedRunId !== undefined || options.localOnly) return undefined;
 
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(this.getActiveThreadRunId(options, pubsub) ?? '');
-    if (!record?.hold.signalsStore) return undefined;
+    if (!record || record.hold.usesLease) return undefined;
 
     return this.#isParkedRun(state, record.runId) ? record : undefined;
   }
@@ -5776,7 +5773,7 @@ export class AgentThreadStreamRuntime {
     state.activeThreadRunIds.delete(key);
     if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
     this.#stopReadingDisplacedRun(state, runId);
-    if (this.#keepsSignalsHere(record)) {
+    if (this.#isReadOnlyWithoutLease(record)) {
       void this.#startWaitingInput(state, pubsub, key, record);
     } else if (this.#hasPendingThreadWork(state, key)) {
       void this.#drainPendingSignals(state, pubsub, key, record);
@@ -6991,8 +6988,8 @@ export class AgentThreadStreamRuntime {
     return !isReadingParkedStream;
   }
 
-  /** Whether what was sent to `run` waits here, with no lease to hand on. So for a read-only run, or one in memory. */
-  #keepsSignalsHere(run: EndedThreadRun): boolean {
+  /** A read-only run on storage holds no thread and keeps its signals in this process. */
+  #isReadOnlyWithoutLease(run: EndedThreadRun): boolean {
     return !run.hold.usesLease && !this.#isStorageBacked(run);
   }
 
@@ -7235,7 +7232,7 @@ export class AgentThreadStreamRuntime {
       streamId,
       streamSeq,
       // It only shows the signal, so a shutdown has nothing to hand back for it.
-      hold: new LeaseThreadHold({ runtime: this, thread: { pubsub: this.#getPubSub(pubsub), key, threadId }, agent }),
+      hold: this.#leaseHold(agent, key, pubsub),
       lifecycle: 'running',
       threadId,
       resourceId,
@@ -7982,7 +7979,7 @@ export class AgentThreadStreamRuntime {
       streamSeq,
       generation: registrationOptions?.generation,
       ...(registrationOptions?.produced ? { produced: true } : {}),
-      hold: registrationOptions?.hold ?? this.#holdWithoutStorage(agent, key, pubsub),
+      hold: registrationOptions?.hold ?? this.#leaseHold(agent, key, pubsub),
       threadRelease: registrationOptions?.threadRelease,
       ...(registrationOptions?.strict ? { supersedes: registrationOptions.generation !== undefined, leaseOwner } : {}),
       ownershipLost: registrationOptions?.ownershipLost,
@@ -8085,15 +8082,13 @@ export class AgentThreadStreamRuntime {
     // the parked run and is forwarded to a run nothing resumes. The parked run
     // keeps its record and stays resumable.
     const activeRunId = state.activeThreadRunIds.get(key);
-    const isParkedHere =
+    const takesLeaseFrom =
       activeRunId !== undefined &&
       activeRunId !== output.runId &&
       state.threadKeysByRunId.get(activeRunId) === key &&
-      this.#isParkedRun(state, activeRunId);
-    const gaveThread = this.#runThatGaveThreadTo(state, output.runId);
-    const takesLeaseFrom = isParkedHere ? activeRunId : gaveThread?.runId;
-    // Only a run that doesn't start gives the thread back.
-    if (gaveThread) gaveThread.gaveThreadTo = undefined;
+      this.#isParkedRun(state, activeRunId)
+        ? activeRunId
+        : undefined;
     const replaced = state.threadRunsById.get(output.runId);
     if (registrationOptions?.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
       record.replacedParkedRecord = replaced;
@@ -8689,7 +8684,7 @@ export class AgentThreadStreamRuntime {
           // execution takes the queued work when it finishes. Once it has finished, this is the last execution that
           // can take the queue, and the drain moves the lease from the run's held owner or acquires it fresh.
           this.#releaseUnusedThreadControlSubscription(state, key);
-        } else if (this.#keepsSignalsHere(record)) {
+        } else if (this.#isReadOnlyWithoutLease(record)) {
           void this.#startWaitingInput(state, pubsub, key, record);
         } else if (record.hold.usesLease && this.#hasPendingThreadWork(state, key)) {
           // Without a lease to hand on, the check of storage below also starts the queued work.
@@ -8988,10 +8983,7 @@ export class AgentThreadStreamRuntime {
     this.#releaseThreadLease(pubsub, key, previousRun.runId);
   }
 
-  /**
-   * Starts what waited in this process for a run without a lease: one in memory, a read-only one, or one that never
-   * started.
-   */
+  /** Starts what a run without a thread left queued in this process: a run that was read-only or never started. */
   async #startWaitingInput(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
@@ -9023,7 +9015,6 @@ export class AgentThreadStreamRuntime {
     if (await this.#drainPendingIdleSignals(state, pubsub, key)) return;
     const { agent, hold } = run;
     if (hold.signalsStore) this.#startStoredTurns(state, pubsub, key, agent, hold, hold.signalsStore);
-    else await this.#startTurnsStoredBehind(state, pubsub, key).catch(() => {});
     this.#releaseUnusedThreadControlSubscription(state, key);
   }
 
@@ -9525,17 +9516,13 @@ export class AgentThreadStreamRuntime {
           state.signalQueues.restoreAfterFailedStart(key, draining.cancelled ? undefined : draining.signal);
           this.#forgetStartedSignals(state, key, [draining.signal]);
         }
-        const { message } = getErrorFromUnknown(err);
-        const outcome = draining?.cancelled ? 'was cancelled' : 'was requeued and will deliver on the next turn';
         void this.#publishTerminal(
           pubsub,
           key,
           {
             type: 'run-failed',
             runId: pending.runId,
-            error: draining
-              ? `failed to start follow-up run for queued message: ${message}; the message ${outcome}`
-              : message,
+            error: getErrorFromUnknown(err).message,
           },
           pending.agent,
         );
@@ -9989,7 +9976,7 @@ export class AgentThreadStreamRuntime {
     const control = this.#ensureThreadControlSubscription(state, pubsub, key);
     // Only picked when there is a run to wait for: it may call a memory function.
     const callMemory = new CallMemory(agent, options.requestContext);
-    const pickHold = () => this.#pickHold(agent, key, callMemory, pubsub);
+    const pickHold = () => this.#holdOrLease(agent, key, callMemory, pubsub);
     control.references++;
     try {
       await control.ready;
@@ -10040,18 +10027,10 @@ export class AgentThreadStreamRuntime {
           let canTakeOverParked = false;
           if (!activeRecord.hold.usesLease && hasDurableExecution(activeRecord.agent)) {
             const hold = await pickHold();
-            canTakeOverParked = hold.signalsStore !== undefined;
+            canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
           if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {
-            const mayTakeThread = options.runId && !options.untilSuspended && !activeRecord.hold.usesLease;
-            const hold = mayTakeThread ? await pickHold() : undefined;
-            const isInMemory = hold && !hold.usesLease && !hold.signalsStore;
-            if (options.runId && isInMemory) {
-              if (this.#reserveFromParkedRun(state, key, activeRecord, options.runId)) return 'reserved';
-              continue;
-            }
-
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
             // `untilSuspended`, any agent's parked run ends the wait.
@@ -10105,26 +10084,6 @@ export class AgentThreadStreamRuntime {
     }
   }
 
-  /**
-   * Reserves a thread held in memory for `runId`. Without the thread's row, only this keeps two runs that waited from
-   * starting together (#31494). Returns `false` when `parked` works again or another run was faster.
-   */
-  #reserveFromParkedRun(
-    state: AgentThreadRuntimeState,
-    key: string,
-    parked: AgentThreadRunRecord<any>,
-    runId: string,
-  ): boolean {
-    const isStillParked = state.activeThreadRunIds.get(key) === parked.runId && !this.#isActivelyRunning(state, parked);
-    if (!isStillParked) return false;
-
-    parked.gaveThreadTo = runId;
-    state.activeThreadRunIds.set(key, runId);
-    state.activeThreadStreamIds.delete(key);
-    state.threadKeysByRunId.set(runId, key);
-    return true;
-  }
-
   /** For a run that ended here, while storage may not know yet. A call from inside the run can't wait for that. */
   async #untilThreadReleased({ runId, threadRelease }: AgentThreadRunRecord<any>): Promise<void> {
     const isInsideRun = currentRunGeneration(runId) !== undefined;
@@ -10170,27 +10129,6 @@ export class AgentThreadStreamRuntime {
     return entering ? { runId, ...entering } : undefined;
   }
 
-  #runThatGaveThreadTo(state: AgentThreadRuntimeState, runId: string): AgentThreadRunRecord<any> | undefined {
-    return [...state.threadRunsById.values()].find(record => record.gaveThreadTo === runId);
-  }
-
-  /** Undoes the reservation of a run that can't start. Returns the parked run that has the thread again, if any. */
-  #returnThreadToParkedRun(state: AgentThreadRuntimeState, runId: string): AgentThreadRunRecord<any> | undefined {
-    const parked = this.#runThatGaveThreadTo(state, runId);
-    const hasStarted = state.threadRunsById.has(runId) && !this.#isParkedRun(state, runId);
-    if (!parked || hasStarted) return undefined;
-
-    parked.gaveThreadTo = undefined;
-    const key = this.#threadKey(parked.resourceId, parked.threadId);
-    if (state.activeThreadRunIds.get(key) !== runId || !this.#isParkedRun(state, parked.runId)) return undefined;
-
-    state.activeThreadRunIds.set(key, parked.runId);
-    state.activeThreadStreamIds.set(key, parked.streamId);
-    // What joined the run waits behind the parked one, as if it had been sent to that.
-    state.signalQueues.foldPreRunIntoPending(key);
-    return parked;
-  }
-
   /**
    * Releases a thread reservation made by `waitForCrossAgentThreadRun` when the
    * run fails before reaching `registerRun`. No-op once the run has registered
@@ -10213,15 +10151,6 @@ export class AgentThreadStreamRuntime {
     } = {},
   ) {
     const state = this.#getState(pubsub);
-    const parked = this.#returnThreadToParkedRun(state, runId);
-    if (parked) {
-      const isResume = state.threadRunsById.has(runId);
-      if (!isResume) state.threadKeysByRunId.delete(runId);
-      this.#cleanupPreparedRun(state, runId);
-      const parkedKey = this.#threadKey(parked.resourceId, parked.threadId);
-      this.#startQueuedTurnAfterParkedRunLater(state, pubsub, parkedKey, parked);
-      return;
-    }
     // Queued startups have their own catch path, which must restore input before draining anything else.
     if (state.threadRunsById.has(runId) || state.startingQueuedRunIds.has(runId)) return;
     const preparedRun = state.preparedRunsById.get(runId);
@@ -10253,7 +10182,7 @@ export class AgentThreadStreamRuntime {
           threadId: target.threadId,
           resourceId: target.resourceId,
           runId,
-          hold: failedRun.hold ?? this.#holdWithoutStorage(failedRun.agent, key, pubsub),
+          hold: failedRun.hold ?? this.#leaseHold(failedRun.agent, key, pubsub),
         });
       } else if (unstartedRun) {
         void this.#startAfterUnstartedRun(state, pubsub, key, runId, unstartedRun);
@@ -10423,7 +10352,7 @@ export class AgentThreadStreamRuntime {
     const topic = this.#threadTopic(key);
     const memory = new CallMemory(agent, options.requestContext);
     // Picked again for each question: it may call a memory function, and storage can answer after a failure.
-    const pickHold = () => this.#pickHold(agent, key, memory, pubsub);
+    const pickHold = () => this.#holdOrLease(agent, key, memory, pubsub);
     const seenStreamIds = new Set<string>();
     const pendingRuns: SubscribedRun[] = [];
     /** Outcomes to yield, a failed one after the error part its run ended with when the run itself won't replay. */
@@ -10781,11 +10710,7 @@ export class AgentThreadStreamRuntime {
           return;
         }
         const hasLease = owner !== undefined && threadLeaseRunId(owner) === runId && !isRetakeLeaseOwner(owner);
-        // A run of this process ends with an event, so without a lease to lose there is nothing to check.
-        const isOwn = registeredSeqsByRunId.get(runId)?.get(streamId)?.sourceId === this.#getSourceId();
-        const isInMemoryHere =
-          !hasClaim && isOwn && !agentTakesLease(remoteAgentIdsByRegisteredRunId.get(runId), agent);
-        if (claim === 'live' || hasLease || isInMemoryHere) {
+        if (claim === 'live' || hasLease) {
           scheduleCheck();
           return;
         }
@@ -11674,8 +11599,7 @@ export class AgentThreadStreamRuntime {
           const record = state.threadRunsById.get(active);
           const streamId = state.activeThreadStreamIds.get(key);
           let holds = false;
-          const isInMemory = record && !record.hold.usesLease && !record.hold.signalsStore;
-          if (record && hold.usesLease) holds = isInMemory || this.#isStorageBacked(record);
+          if (record && hold.usesLease) holds = this.#isStorageBacked(record);
           else if (record) holds = record.hold.usesLease;
           else if (streamId) holds = await raceAbort(holdsThread(active, streamId), abortSignal);
           if (holds) ownerRunId = active;
@@ -12694,7 +12618,7 @@ export class AgentThreadStreamRuntime {
     picked: PickedThreadHold,
   ): Promise<void> {
     const hold = await picked;
-    if (!hold.signalsStore) return;
+    if (hold.usesLease) return;
 
     const waitsForMessage = await resumesWithNextMessage(agent, runId).catch(() => false);
     const stillParked = state.activeThreadRunIds.get(key) === runId && this.#isSuspendedRun(state, runId);
@@ -13077,7 +13001,7 @@ export class AgentThreadStreamRuntime {
       ifActive: waitForIdle ? 'deliver' : activeBehavior,
     };
     const memory = new CallMemory(agent, target.ifIdle?.streamOptions?.requestContext ?? new RequestContext());
-    const pickHold = () => this.#pickHold(agent, reservedKey, memory, pubsub);
+    const pickHold = () => this.#holdOrLease(agent, reservedKey, memory, pubsub);
     if (idleBehavior !== 'wake') {
       const save = { agent, signal, resourceId, threadId, memory, pickHold };
       return this.#sendWithoutWaking(state, pubsub, key, runId, { save, message, idleBehavior });

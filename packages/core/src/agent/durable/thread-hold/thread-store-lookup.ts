@@ -12,7 +12,7 @@ import { supportsRunFencing } from '../execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
-/** `undefined` when storage can't hold the agent's threads. A promise until storage has answered. */
+/** `undefined` when the agent's runs use the thread lease. A promise until storage has answered. */
 export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 
 /**
@@ -168,13 +168,6 @@ export async function agentUsesStorage(
   } catch {
     return true;
   }
-}
-
-/** Whether the runs of the agent `agentId` take the legacy lease where storage can't hold a thread. */
-export function agentTakesLease(agentId: string | undefined, viewer: Agent<any, any, any, any>): boolean {
-  const isViewer = agentId === undefined || agentId === viewer.id;
-  const agent = isViewer ? viewer : findAgent(viewer, agentId);
-  return agent?.__takesThreadLease?.() ?? true;
 }
 
 function findAgent(viewer: Agent<any, any, any, any>, agentId: string): Agent<any, any, any, any> | undefined {

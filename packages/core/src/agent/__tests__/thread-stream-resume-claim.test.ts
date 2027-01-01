@@ -1673,8 +1673,6 @@ describe('thread identity on durable execution claims', () => {
   it('a plain agent resume whose lapsed lease request never answers fails within the bound', async () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false, durable: false });
-    // As an agent wrapped by Inngest does. Other plain agents never take the lease.
-    vi.spyOn(api.agent, '__takesThreadLease').mockReturnValue(true);
     const { runId, parkedOwner } = await parkRun(c, api);
     // Another holder takes the thread for a while: the parked run's renewal is refused and stops.
     await c.leases.releaseLease(c.threadKey, parkedOwner);

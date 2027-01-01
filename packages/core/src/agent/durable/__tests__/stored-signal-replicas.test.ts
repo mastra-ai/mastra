@@ -9,7 +9,6 @@ import { EventEmitter } from 'node:events';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { itOnLease } from '../../../agent/__tests__/on-thread-lease';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
@@ -362,7 +361,7 @@ function replicas(storage: InMemoryStore) {
 }
 
 describe('a reservation that loses the thread to a run on another replica', () => {
-  itOnLease.each([
+  it.each([
     ['keeps its signals in the same memory storage', true],
     // The default engine keeps a run's signals in the process that runs it.
     ['keeps its signals in its own process', false],
@@ -745,64 +744,61 @@ describe('the end of a run whose thread a run of another replica took', () => {
     expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
   });
 
-  itOnLease(
-    "leaves a signal it left pending when the winning run keeps its signals in its own process, for the thread's next run that reads the store",
-    async () => {
-      const storage = new InMemoryStore();
-      const memoryStore = new RecordingSharedMemory();
-      storage.stores.memory = memoryStore;
-      const { scope, leaseKey, prompts, toolGate, replica, startRun, holdCall } = replicas(storage);
-      const memory = new MockMemory({ storage });
-      const holder = replica({ memory });
-      // The default engine keeps a run's signals in the process that runs it, and never reads them from storage.
-      const winner = replica({ memory, evented: false, workers: false });
-      const { runId, done } = await startRun(holder);
-      // The executing process closed the run before this send was stored, so it is left for the thread's next run.
-      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId, consumedIds: [] });
-      const left = holder.agent.sendSignal({ type: 'user-message', contents: 'LEFT_FOR_THE_WINNER' }, scope);
-      await expect(left.accepted).resolves.toEqual({ action: 'deliver', runId });
+  it("leaves a signal it left pending when the winning run keeps its signals in its own process, for the thread's next run that reads the store", async () => {
+    const storage = new InMemoryStore();
+    const memoryStore = new RecordingSharedMemory();
+    storage.stores.memory = memoryStore;
+    const { scope, leaseKey, prompts, toolGate, replica, startRun, holdCall } = replicas(storage);
+    const memory = new MockMemory({ storage });
+    const holder = replica({ memory });
+    // The default engine keeps a run's signals in the process that runs it, and never reads them from storage.
+    const winner = replica({ memory, evented: false, workers: false });
+    const { runId, done } = await startRun(holder);
+    // The executing process closed the run before this send was stored, so it is left for the thread's next run.
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId, consumedIds: [] });
+    const left = holder.agent.sendSignal({ type: 'user-message', contents: 'LEFT_FOR_THE_WINNER' }, scope);
+    await expect(left.accepted).resolves.toEqual({ action: 'deliver', runId });
 
-      // The run's end-of-run check waits to take the lease over until the other replica's run holds the thread.
-      const transfer = { key: leaseKey, requested: gate(), release: gate(), answered: gate() };
-      const release = { key: leaseKey, released: gate() };
-      holder.pubsub.heldTransfer = transfer;
-      holder.pubsub.releaseOf = release;
-      toolGate.release();
-      await done;
-      await transfer.requested.promise;
-      await release.released.promise;
+    // The run's end-of-run check waits to take the lease over until the other replica's run holds the thread.
+    const transfer = { key: leaseKey, requested: gate(), release: gate(), answered: gate() };
+    const release = { key: leaseKey, released: gate() };
+    holder.pubsub.heldTransfer = transfer;
+    holder.pubsub.releaseOf = release;
+    toolGate.release();
+    await done;
+    await transfer.requested.promise;
+    await release.released.promise;
 
-      // The winning run holds the thread in its model call until the holder's check lost the lease to it.
-      const winnerCall = holdCall(3);
-      const winnerRunId = `winner-run-${crypto.randomUUID()}`;
-      const winning = winner.agent.stream('Second', {
-        runId: winnerRunId,
-        memory: { thread: scope.threadId, resource: scope.resourceId },
-        maxSteps: 4,
-      });
-      await winnerCall.reached.promise;
-      transfer.release.release();
-      await transfer.answered.promise;
-      winnerCall.release.release();
-      expect(await errorsOf(winning)).toEqual([]);
+    // The winning run holds the thread in its model call until the holder's check lost the lease to it.
+    const winnerCall = holdCall(3);
+    const winnerRunId = `winner-run-${crypto.randomUUID()}`;
+    const winning = winner.agent.stream('Second', {
+      runId: winnerRunId,
+      memory: { thread: scope.threadId, resource: scope.resourceId },
+      maxSteps: 4,
+    });
+    await winnerCall.reached.promise;
+    transfer.release.release();
+    await transfer.answered.promise;
+    winnerCall.release.release();
+    expect(await errorsOf(winning)).toEqual([]);
 
-      expect((await memoryStore.listPendingSignals({ threadId: scope.threadId })).map(row => row.id)).toEqual([
-        left.signal.id,
-      ]);
-      const next = await holder.agent.stream('Third', {
-        runId: `next-run-${crypto.randomUUID()}`,
-        memory: { thread: scope.threadId, resource: scope.resourceId },
-        maxSteps: 4,
-      });
-      expect(await errorsOf(Promise.resolve(next))).toEqual([]);
+    expect((await memoryStore.listPendingSignals({ threadId: scope.threadId })).map(row => row.id)).toEqual([
+      left.signal.id,
+    ]);
+    const next = await holder.agent.stream('Third', {
+      runId: `next-run-${crypto.randomUUID()}`,
+      memory: { thread: scope.threadId, resource: scope.resourceId },
+      maxSteps: 4,
+    });
+    expect(await errorsOf(Promise.resolve(next))).toEqual([]);
 
-      expectLeftInStore(holder, memoryStore, left.signal.id, winnerRunId);
-      expect(prompts).toHaveLength(4);
-      expect(prompts.slice(0, 3).some(prompt => occurrences(prompt, 'LEFT_FOR_THE_WINNER') > 0)).toBe(false);
-      expect(occurrences(prompts[3], 'LEFT_FOR_THE_WINNER')).toBe(1);
-      expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
-    },
-  );
+    expectLeftInStore(holder, memoryStore, left.signal.id, winnerRunId);
+    expect(prompts).toHaveLength(4);
+    expect(prompts.slice(0, 3).some(prompt => occurrences(prompt, 'LEFT_FOR_THE_WINNER') > 0)).toBe(false);
+    expect(occurrences(prompts[3], 'LEFT_FOR_THE_WINNER')).toBe(1);
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+  });
 });
 
 describe('two messages queued behind one run through different replicas', () => {

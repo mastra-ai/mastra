@@ -9,7 +9,6 @@ import type { EventCallback } from '../../events/types';
 import { MockMemory } from '../../memory/mock';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
-import { itOnLease } from './on-thread-lease';
 import { createBlockingFirstTextStreamModel, waitForCondition } from './signals-test-utils';
 import { LeasePubSub } from './thread-stream-test-utils';
 
@@ -186,7 +185,6 @@ describe('forwarded user message admission', () => {
     vi.useRealTimers();
   });
 
-  itOnLease('runs a forwarded message once when the owner trims its run before the forwarder reads the admission', () =>
-    forwardWhileLagging(),
-  );
+  it('runs a forwarded message once when the owner trims its run before the forwarder reads the admission', () =>
+    forwardWhileLagging());
 });

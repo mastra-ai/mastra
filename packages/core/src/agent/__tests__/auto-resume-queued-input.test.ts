@@ -23,7 +23,6 @@ import { createTool } from '../../tools';
 import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { agentThreadStreamTopic } from '../thread-stream-topic';
-import { itOnLease } from './on-thread-lease';
 
 const QUEUED = 'My favourite colour is blue';
 const SENDERS = [
@@ -33,8 +32,6 @@ const SENDERS = [
   'a forward from another process',
 ] as const;
 type Sender = (typeof SENDERS)[number];
-/** Another process only sees the run and its thread through the lease here: the storage of these tests isn't shared. */
-const itFrom = (sender: Sender) => (sender.startsWith('another process') ? itOnLease : it);
 type ThreadRun = 'parked with auto-resume' | 'parked without auto-resume' | 'parked on an approval' | 'in flight';
 
 describeForAllEngines('auto-resume: a message queued on a thread whose run is parked', engine => {
@@ -231,119 +228,103 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
       // a queued row in storage) as input for a parked auto-resume run, and every place queued input lands checks the
       // parked run. Before, engines that keep signals in the process held it on the parked run and the evented ones
       // ran it. (#30190, #32093)
-      itFrom(sender)(
-        `answers the suspended tool with a message queued from ${sender} ${when} (#30190, #32093)`,
-        async () => {
-          const thread = await createThread('parked with auto-resume');
-          if (when === 'while the tool runs') await thread.queue(sender);
-          thread.releaseTool();
-          await thread.firstStreamEnded;
-          expect(thread.chunkTypes).toContain('tool-call-suspended');
-          await thread.waitForParked();
-          if (when === 'after the run parked') await thread.queue(sender);
+      it(`answers the suspended tool with a message queued from ${sender} ${when} (#30190, #32093)`, async () => {
+        const thread = await createThread('parked with auto-resume');
+        if (when === 'while the tool runs') await thread.queue(sender);
+        thread.releaseTool();
+        await thread.firstStreamEnded;
+        expect(thread.chunkTypes).toContain('tool-call-suspended');
+        await thread.waitForParked();
+        if (when === 'after the run parked') await thread.queue(sender);
 
-          await vi.waitFor(
-            async () =>
-              expect(await thread.storedTexts()).toContainEqual({ role: 'assistant', text: 'FINAL_REPLY blue' }),
-            {
-              timeout: 10_000,
-            },
-          );
-          await thread.waitForIdle();
-          // The queued message ran one reply turn: the re-call that resumed the tool, then the final answer.
-          expect(thread.requestsWithQueued()).toHaveLength(2);
-          expect(thread.seen.resumes).toBe(1);
-          expect(thread.seen.resumedWith).toBe('blue');
-          const stored = await thread.storedTexts();
-          expect(stored.filter(message => message.text.includes(QUEUED))).toHaveLength(1);
-          expect(stored.filter(message => message.text === 'FINAL_REPLY blue')).toHaveLength(1);
-        },
-        20_000,
-      );
+        await vi.waitFor(
+          async () =>
+            expect(await thread.storedTexts()).toContainEqual({ role: 'assistant', text: 'FINAL_REPLY blue' }),
+          {
+            timeout: 10_000,
+          },
+        );
+        await thread.waitForIdle();
+        // The queued message ran one reply turn: the re-call that resumed the tool, then the final answer.
+        expect(thread.requestsWithQueued()).toHaveLength(2);
+        expect(thread.seen.resumes).toBe(1);
+        expect(thread.seen.resumedWith).toBe('blue');
+        const stored = await thread.storedTexts();
+        expect(stored.filter(message => message.text.includes(QUEUED))).toHaveLength(1);
+        expect(stored.filter(message => message.text === 'FINAL_REPLY blue')).toHaveLength(1);
+      }, 20_000);
     }
 
     // Technical: a run in flight is the case #32093 is about; the release only looks at parked runs. (#32093)
-    itFrom(sender)(
-      `keeps a message queued from ${sender} waiting until the run in flight finishes (#32093)`,
-      async () => {
-        const thread = await createThread('in flight');
-        await thread.queue(sender);
-        await settle();
-        expect(thread.requestsWithQueued()).toHaveLength(0);
-        expect(thread.view.activeRunId()).toBe(thread.runId);
+    it(`keeps a message queued from ${sender} waiting until the run in flight finishes (#32093)`, async () => {
+      const thread = await createThread('in flight');
+      await thread.queue(sender);
+      await settle();
+      expect(thread.requestsWithQueued()).toHaveLength(0);
+      expect(thread.view.activeRunId()).toBe(thread.runId);
 
-        thread.releaseTool();
-        await vi.waitFor(() => expect(thread.requestsWithQueued().length).toBeGreaterThan(0), { timeout: 10_000 });
-        // The queued message started its own turn after the run's last model request.
-        const requests = thread.llm.getRequests();
-        const firstQueued = requests.findIndex(request => JSON.stringify(request.body.messages).includes(QUEUED));
-        expect(
-          requests
-            .slice(0, firstQueued)
-            .some(request =>
-              (request.body.messages as Array<{ role: string; tool_call_id?: string }>).some(
-                message => message.role === 'tool' && message.tool_call_id === 'call-1',
-              ),
+      thread.releaseTool();
+      await vi.waitFor(() => expect(thread.requestsWithQueued().length).toBeGreaterThan(0), { timeout: 10_000 });
+      // The queued message started its own turn after the run's last model request.
+      const requests = thread.llm.getRequests();
+      const firstQueued = requests.findIndex(request => JSON.stringify(request.body.messages).includes(QUEUED));
+      expect(
+        requests
+          .slice(0, firstQueued)
+          .some(request =>
+            (request.body.messages as Array<{ role: string; tool_call_id?: string }>).some(
+              message => message.role === 'tool' && message.tool_call_id === 'call-1',
             ),
-        ).toBe(true);
-        await thread.expectQueuedTurnOnce();
-      },
-      20_000,
-    );
+          ),
+      ).toBe(true);
+      await thread.expectQueuedTurnOnce();
+    }, 20_000);
 
     for (const when of ['while the tool runs', 'after the run parked'] as const) {
       // Technical: without auto-resume the parked run waits for an explicit resume, so queued input stays behind it
       // (an AgentController prompt waits for its answer). (#30190, #32093)
-      itFrom(sender)(
-        `keeps a message queued from ${sender} ${when} waiting when the run parked without auto-resume (#30190, #32093)`,
-        async () => {
-          const thread = await createThread('parked without auto-resume');
-          if (when === 'while the tool runs') await thread.queue(sender);
-          thread.releaseTool();
-          await thread.firstStreamEnded;
-          expect(thread.chunkTypes).toContain('tool-call-suspended');
-          await thread.waitForParked();
-          if (when === 'after the run parked') await thread.queue(sender);
-          await settle();
-          expect(thread.requestsWithQueued()).toHaveLength(0);
-          expect(thread.view.activeRunId()).toBe(thread.runId);
-
-          // The explicit resume ends the run, and then the queued message runs once.
-          const resumed = await thread.shared.agent.resumeStream(
-            { answer: 'green' },
-            { runId: thread.runId, toolCallId: 'call-1' },
-          );
-          for await (const _chunk of resumed.fullStream);
-          expect(thread.seen.resumedWith).toBe('green');
-          await thread.expectQueuedTurnOnce();
-        },
-        20_000,
-      );
-    }
-
-    // Technical: consent arrives through the approval APIs, so with auto-resume on an approval still holds queued
-    // input. (#30190, #32093)
-    itFrom(sender)(
-      `keeps a message queued from ${sender} waiting behind a pending tool approval, with auto-resume on (#30190, #32093)`,
-      async () => {
-        const thread = await createThread('parked on an approval');
-        expect(thread.chunkTypes).toContain('tool-call-approval');
+      it(`keeps a message queued from ${sender} ${when} waiting when the run parked without auto-resume (#30190, #32093)`, async () => {
+        const thread = await createThread('parked without auto-resume');
+        if (when === 'while the tool runs') await thread.queue(sender);
+        thread.releaseTool();
+        await thread.firstStreamEnded;
+        expect(thread.chunkTypes).toContain('tool-call-suspended');
         await thread.waitForParked();
-        await thread.queue(sender);
+        if (when === 'after the run parked') await thread.queue(sender);
         await settle();
         expect(thread.requestsWithQueued()).toHaveLength(0);
         expect(thread.view.activeRunId()).toBe(thread.runId);
 
-        // The approval ends the run, and then the queued message runs once.
-        thread.releaseTool();
-        const approved = (await thread.shared.agent.approveToolCall({
-          runId: thread.runId,
-          toolCallId: 'call-1',
-        })) as unknown as { fullStream: AsyncIterable<unknown> };
-        for await (const _chunk of approved.fullStream);
+        // The explicit resume ends the run, and then the queued message runs once.
+        const resumed = await thread.shared.agent.resumeStream(
+          { answer: 'green' },
+          { runId: thread.runId, toolCallId: 'call-1' },
+        );
+        for await (const _chunk of resumed.fullStream);
+        expect(thread.seen.resumedWith).toBe('green');
         await thread.expectQueuedTurnOnce();
-      },
-      20_000,
-    );
+      }, 20_000);
+    }
+
+    // Technical: consent arrives through the approval APIs, so with auto-resume on an approval still holds queued
+    // input. (#30190, #32093)
+    it(`keeps a message queued from ${sender} waiting behind a pending tool approval, with auto-resume on (#30190, #32093)`, async () => {
+      const thread = await createThread('parked on an approval');
+      expect(thread.chunkTypes).toContain('tool-call-approval');
+      await thread.waitForParked();
+      await thread.queue(sender);
+      await settle();
+      expect(thread.requestsWithQueued()).toHaveLength(0);
+      expect(thread.view.activeRunId()).toBe(thread.runId);
+
+      // The approval ends the run, and then the queued message runs once.
+      thread.releaseTool();
+      const approved = (await thread.shared.agent.approveToolCall({
+        runId: thread.runId,
+        toolCallId: 'call-1',
+      })) as unknown as { fullStream: AsyncIterable<unknown> };
+      for await (const _chunk of approved.fullStream);
+      await thread.expectQueuedTurnOnce();
+    }, 20_000);
   }
 });
