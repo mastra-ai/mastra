@@ -37,7 +37,7 @@ export const mastra = new Mastra({
 })
 ```
 
-`MSSQLStore` reads only the options you pass. If you have separate fields instead of a connection string, pass `server`, `port`, `database`, `user`, and `password`.
+If you have separate fields instead of a connection string, pass `server`, `port`, `database`, `user`, and `password`.
 
 ## Verify the setup
 
@@ -85,29 +85,9 @@ The script prints `Storage works`. If it throws, check `DATABASE_URL`, that the 
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
-### Compatibility level
+To save only what changed at each step of a workflow, set its experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
 
-Stored signals and storage version 2 need a database compatibility level of 130 or higher. Check it with this query:
-
-```sql
-SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME();
-```
-
-### Storage version 2
-
-Storage version 2 saves only what changed at each step. To use it for a workflow, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
-
-```typescript title="src/mastra/workflows/report.ts"
-import { createWorkflow } from '@mastra/core/workflows'
-import { z } from 'zod'
-
-export const reportWorkflow = createWorkflow({
-  id: 'report',
-  inputSchema: z.object({ region: z.string() }),
-  outputSchema: z.object({ url: z.string() }),
-  options: { storageVersion: 2 },
-})
-```
+Stored signals and `storageVersion: 2` need a database compatibility level of 130 or higher.
 
 ## Initialization
 
@@ -238,15 +218,3 @@ Pass `connectionString`, the separate connection fields, or `pool`.
 - `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The server that owns each run
 - `mastra_ai_spans`: Traces
 - `mastra_scorers`: Scores
-
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
-## Limits
-
-Run, workflow, thread, and message IDs can have up to 255 characters.
