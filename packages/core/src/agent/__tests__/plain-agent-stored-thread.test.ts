@@ -115,6 +115,30 @@ describe('replies of plain agents on several servers', () => {
     expect(chat.prompts[1]).toContain('reply to too slow');
   }, 30_000);
 
+  it('tell their caller that their time ran out when storage never gives the thread back', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    const store = (await chat.storage.getStore('memory'))!;
+    const close = store.closeSignalRun.bind(store);
+    const answer = chat.hold('closing');
+    vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+      await answer.opened;
+      return close(args);
+    });
+    chat.hold('too slow');
+
+    const reply = await a.stream('too slow', { memory, modelSettings: { timeout: { totalMs: 200 } } });
+    const seen: string[] = [];
+    void (async () => {
+      for await (const { type } of reply.fullStream) seen.push(type);
+    })();
+
+    await expect.poll(() => seen, SOON).toContain('error');
+    expect(await chat.holder()).toBe(reply.runId);
+    answer();
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+  }, 30_000);
+
   it('read a message that another server sends them, once, and save it before their next words', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];

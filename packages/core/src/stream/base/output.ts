@@ -2425,10 +2425,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 streamOpen = false;
               }
               // After any other error a finish chunk can still come, and the reply is saved only then.
-              if (isTotalDeadline) {
-                await onFinishComplete?.().catch(finalizeError => {
+              if (isTotalDeadline && onFinishComplete) {
+                const finalized = onFinishComplete().catch(finalizeError => {
                   self.logger?.error('Could not finalize a run at the total deadline', { error: finalizeError });
                 });
+                // It goes on after that. Like the save, it must not keep the deadline from the caller.
+                await settledOrElapsed(finalized, DEADLINE_SAVE_WAIT_MS);
               }
               self.#streamFinished = true; // Mark stream as finished for EventEmitter
 
