@@ -6,12 +6,7 @@ import { ConsoleLogger } from 'chat';
 
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
 import { createAccountLinkingRoutes } from '../account-linking.js';
-import {
-  channelAgentTools,
-  createPullRequestAnnouncer,
-  FACTORY_REPLY_OPTIONS,
-  factoryReplyInstructions,
-} from '../agent-tools.js';
+import { channelAgentTools, createPullRequestAnnouncer, FACTORY_REPLY_OPTIONS } from '../agent-tools.js';
 import { createChannelsConfig } from '../handlers.js';
 import type { ChannelPlatform } from '../platform.js';
 import { channelRunErrorCard } from '../run-error-card.js';
@@ -46,17 +41,6 @@ export interface DiscordIntegrationConfig {
   adapterOptions?: DiscordAdapterOptions;
 }
 
-const DISCORD_REPLY_OPTIONS = {
-  ...FACTORY_REPLY_OPTIONS,
-  replyMode: {
-    instructions: (options: { canReply: boolean }) => [
-      ...factoryReplyInstructions(options),
-      'Keep each reply under 1,700 characters: Discord cuts messages at 2,000.',
-    ],
-  },
-  formatError: channelRunErrorCard,
-};
-
 const discordPlatform: ChannelPlatform = {
   id: 'discord',
   name: 'Discord',
@@ -88,7 +72,7 @@ export class DiscordIntegration implements FactoryIntegration {
     this.#applicationId = applicationId;
     this.#botToken = botToken;
     this.#clientSecret = clientSecret;
-    this.#adapterOptions = { ...DISCORD_REPLY_OPTIONS, ...adapterOptions };
+    this.#adapterOptions = { ...FACTORY_REPLY_OPTIONS, formatError: channelRunErrorCard, ...adapterOptions };
     this.processors = { output: [createPullRequestAnnouncer({ channels: this.#channels })] };
   }
 

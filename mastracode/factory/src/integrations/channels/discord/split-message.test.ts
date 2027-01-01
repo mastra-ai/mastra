@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+
+import { splitMessage } from './split-message.js';
+
+describe('splitMessage', () => {
+  it('leaves 2,000 characters alone and splits 2,001', () => {
+    expect(splitMessage('a'.repeat(2000))).toEqual(['a'.repeat(2000)]);
+    const parts = splitMessage('a'.repeat(2001));
+    expect(parts).toHaveLength(2);
+    expect(parts.join('')).toBe('a'.repeat(2001));
+  });
+
+  it('splits between lines, in order and without losing one', () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `- point number ${i}`);
+    const parts = splitMessage(lines.join('\n'));
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.every(part => part.length <= 2000)).toBe(true);
+    expect(parts.join('\n')).toBe(lines.join('\n'));
+  });
+
+  it('adds no line break to a line it cuts', () => {
+    const text = `${'word '.repeat(390)}end\n${'next '.repeat(20)}`.trimEnd();
+    expect(splitMessage(text).join('')).toBe(text);
+  });
+
+  it('closes and reopens a code block wherever the split falls in it', () => {
+    const code = Array.from({ length: 40 }, (_, i) => `const value${i} = ${'1'.repeat(i)};`);
+    // Every place a message can end: before, in and after the block.
+    for (let length = 1; length <= 2000; length++) {
+      const intro = 'i'.repeat(length).replace(/(.{100})/g, '$1\n');
+      const parts = splitMessage(`${intro}\n\`\`\`ts\n${code.join('\n')}\n\`\`\`\nThe end.`);
+      for (const part of parts) {
+        expect(part.length).toBeLessThanOrEqual(2000);
+        expect(part.split('```').length % 2).toBe(1);
+        expect(part).not.toMatch(/```ts\n```/);
+      }
+      const blocks = [...parts.join('\n').matchAll(/```ts\n(.*?)\n```/gs)].map(([, block]) => block);
+      expect(blocks.join('\n')).toBe(code.join('\n'));
+      expect(parts.at(-1)).toMatch(/The end\.$/);
+    }
+  });
+
+  it.each([
+    [
+      'a link with spaces in its text',
+      'word '.repeat(378),
+      `[the full report of the run](https://x.io/${'r'.repeat(200)})`,
+    ],
+    ['a link in text without spaces', '报'.repeat(1850), `https://x.io/${'r'.repeat(200)}`],
+    ['inline code', 'word '.repeat(378), `\`pnpm --filter ./packages/core test\``],
+    ['an emoji made of several characters', 'a'.repeat(1897), '👩‍👩‍👧‍👦'],
+  ])('keeps %s in one message', (_what, before, whole) => {
+    const text = `${before}${whole} ${'after '.repeat(50)}`.trimEnd();
+    const parts = splitMessage(text);
+    expect(parts).toHaveLength(2);
+    expect(parts.join('')).toBe(text);
+    expect(parts.some(part => part.includes(whole))).toBe(true);
+  });
+});

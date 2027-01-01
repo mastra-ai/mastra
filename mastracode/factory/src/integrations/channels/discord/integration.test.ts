@@ -38,6 +38,7 @@ const STRANGER = '199';
 /** As long as a real provider's. With a short id, every button here would fit. */
 const LONG_CALL_ID = `call_${'x'.repeat(25)}`;
 const LONG_COMMAND = 'pnpm --filter ./packages/database migrate --environment production';
+const LONG_REPLY = Array.from({ length: 200 }, (_, i) => `- finding ${1000 + i} of the run`).join('\n');
 
 /** Everything the bot sent to Discord. */
 const discord = {
@@ -137,6 +138,7 @@ beforeEach(() => {
   vi.stubEnv('OPENAI_API_KEY', 'sk-test');
 });
 afterEach(() => {
+  discordApi.resetHandlers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -170,7 +172,7 @@ async function boot() {
   llm.on(
     { ...says('tell me everything'), hasToolResult: false },
     {
-      toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: 'long '.repeat(600) }) }],
+      toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: LONG_REPLY }) }],
     },
   );
   llm.onMessage(/.*/, { content: 'Done.' });
@@ -397,7 +399,6 @@ describe('talking to the agent on Discord', () => {
     const thread = factory.say(ADA, `${BOT} summarize the forecast`);
     await factory.ran('summarize the forecast');
     await factory.wasPosted('Done.', thread);
-    expect(factory.heard('Keep each reply under 1,700 characters')).toBe(true);
     const { thread: stored, session } = await factory.sessionOf(threadId(thread));
     expect(session).toMatchObject({
       branch: `discord/${thread}`,
@@ -579,12 +580,47 @@ describe('talking to the agent on Discord', () => {
     expect(JSON.parse(discord.posts.at(-1)!.body).content).toBe(markdown.replace('#####', '###'));
   });
 
-  it('still posts a reply that is over the limit, cut to it', async () => {
+  it('posts a long reply whole, as several messages with the session link in the last', async () => {
     const factory = await boot();
     await factory.connect('ada', ADA);
     const thread = factory.say(ADA, `${BOT} tell me everything`);
-    const { body } = await factory.wasPosted('long long', thread);
-    expect(JSON.parse(body).content).toHaveLength(2000);
+    await factory.wasPosted('https://factory.example/', thread);
+    const contents = discord.posts.map(({ body }) => JSON.parse(body).content as string);
+    expect(contents.length).toBeGreaterThan(1);
+    expect(contents.every(content => content.length <= 2000)).toBe(true);
+    expect(contents.join('\n')).toMatch(new RegExp(`^${LONG_REPLY}\\s+\\[.+\\]\\(https://factory\\.example/\\S+\\)$`));
+  });
+
+  describe('when Discord asks to slow down between the messages of a reply', () => {
+    /** Answers the second post with a 429, once. */
+    const limitSecondPost = (retryAfter: number) => {
+      let posts = 0;
+      discordApi.use(
+        http.post(`${API}/channels/:channel/messages`, () =>
+          ++posts === 2
+            ? HttpResponse.json({ message: 'You are being rate limited.', retry_after: retryAfter }, { status: 429 })
+            : undefined,
+        ),
+      );
+    };
+    const files = [{ filename: 'plan.txt', data: Buffer.from('the plan') }];
+
+    it('waits and goes on, with files on the last message only', async () => {
+      const { adapter } = await boot();
+      limitSecondPost(0.05);
+      const sent = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY, files } as never);
+      const bodies = discord.posts.map(({ body }) => body);
+      expect(bodies.length).toBeGreaterThan(1);
+      expect(bodies.map(body => body.includes('plan.txt'))).toEqual(bodies.map((_, i) => i === bodies.length - 1));
+      for (const line of LONG_REPLY.split('\n')) expect(bodies.filter(body => body.includes(line))).toHaveLength(1);
+      expect(sent.id).toBe(String(8000 + posted - bodies.length + 1));
+    });
+
+    it('gives up at once on a long wait', async () => {
+      const { adapter } = await boot();
+      limitSecondPost(600);
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY } as never)).rejects.toThrow('429');
+    });
   });
 
   it('answers in the channel, as one session, when it may not open threads', async () => {

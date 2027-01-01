@@ -1,10 +1,15 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { DiscordAdapter, DiscordFormatConverter } from '@chat-adapter/discord';
 import type { AdapterPostableMessage, ButtonElement, CardElement } from 'chat';
 
 import { muteCommand } from '../handlers.js';
+import { splitMessage } from './split-message.js';
 
 /** Discord sends a button's id and value back as one string, joined by a newline, of at most this length. */
 const BUTTON_MAX_LENGTH = 100;
+/** Posting too fast clears within seconds. A longer wait is a ban, and the run would hang on it. */
+const RATE_LIMIT_MAX_SECONDS = 10;
 
 /** Keeps the `#` of headings, which the adapter drops. Discord has three levels, so deeper ones become the third. */
 class HeadingFormatConverter extends DiscordFormatConverter {
@@ -34,9 +39,29 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     await super.handleGatewayMessage(message, isMentioned && !mutesChannel);
   }
 
-  // A button that is too long makes the adapter throw, and the approval card never appears.
+  /** Posts text over Discord's limit as several messages, with any files on the last. Returns the first. */
   override async postMessage(threadId: string, message: AdapterPostableMessage) {
-    return super.postMessage(threadId, fitApprovalButtons(message));
+    // A card renders as no text, so it is never split.
+    const parts = splitMessage(this.formatConverter.renderPostable(message));
+    // A button that is too long makes the adapter throw, and the approval card never appears.
+    if (parts.length === 1) return super.postMessage(threadId, fitApprovalButtons(message));
+    const files = typeof message === 'object' && 'files' in message ? message.files : undefined;
+    const first = await this.#postPart(threadId, { raw: parts[0]! });
+    for (const raw of parts.slice(1, -1)) await this.#postPart(threadId, { raw });
+    await this.#postPart(threadId, { raw: parts.at(-1)!, files });
+    return first;
+  }
+
+  /** Several messages in a row can hit Discord's rate limit, which the adapter doesn't wait for. */
+  async #postPart(threadId: string, part: AdapterPostableMessage) {
+    try {
+      return await super.postMessage(threadId, part);
+    } catch (error) {
+      const seconds = Number(/ 429 .*"retry_after":\s*([\d.]+)/s.exec(String(error))?.[1]);
+      if (!(seconds <= RATE_LIMIT_MAX_SECONDS)) throw error;
+      await sleep(seconds * 1000);
+      return super.postMessage(threadId, part);
+    }
   }
 
   override async editMessage(threadId: string, messageId: string, message: AdapterPostableMessage) {

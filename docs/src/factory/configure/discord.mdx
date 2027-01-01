@@ -126,7 +126,7 @@ To keep the agent out of part of a thread:
 - Mention the bot with only the word `mute` to stop it listening to the thread. From then on, it responds only to messages that mention it.
 - Mention the bot with only the word `unmute` to resume.
 
-Discord limits a message to 2,000 characters. The agent is told to keep replies shorter, and the rest of a longer one is cut off, including its link to the session. To read the full answer, find the session under **Sessions** in the Factory sidebar. To list only the ones from Discord, open **Sessions properties** there and set **Source** to **Discord**.
+Discord limits a message to 2,000 characters, so a longer reply arrives as several messages. If you turn on `streaming` in `adapterOptions`, a longer reply is still cut off at the limit.
 
 ### Who can see a session
 
