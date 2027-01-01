@@ -572,6 +572,13 @@ describe('talking to the agent on Discord', () => {
     expect(discord.threads).toEqual([mention]);
   });
 
+  it('keeps headings, showing the levels Discord lacks as its smallest one', async () => {
+    const { adapter } = await boot();
+    const markdown = '# One\n\n## Two\n\n### Three\n\n##### Five\n\n```sh\n# a comment\n```';
+    await adapter.postMessage(threadId('5000'), { markdown });
+    expect(JSON.parse(discord.posts.at(-1)!.body).content).toBe(markdown.replace('#####', '###'));
+  });
+
   it('still posts a reply that is over the limit, cut to it', async () => {
     const factory = await boot();
     await factory.connect('ada', ADA);

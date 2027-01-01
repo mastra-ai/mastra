@@ -1,4 +1,4 @@
-import { DiscordAdapter } from '@chat-adapter/discord';
+import { DiscordAdapter, DiscordFormatConverter } from '@chat-adapter/discord';
 import type { AdapterPostableMessage, ButtonElement, CardElement } from 'chat';
 
 import { muteCommand } from '../handlers.js';
@@ -6,8 +6,18 @@ import { muteCommand } from '../handlers.js';
 /** Discord sends a button's id and value back as one string, joined by a newline, of at most this length. */
 const BUTTON_MAX_LENGTH = 100;
 
+/** Keeps the `#` of headings, which the adapter drops. Discord has three levels, so deeper ones become the third. */
+class HeadingFormatConverter extends DiscordFormatConverter {
+  protected override defaultNodeToText(...[node, convert]: Parameters<DiscordFormatConverter['defaultNodeToText']>) {
+    const text = super.defaultNodeToText(node, convert);
+    return node.type === 'heading' ? `${'#'.repeat(Math.min(node.depth, 3))} ${text}` : text;
+  }
+}
+
 /** The Discord adapter for a bot that gets its messages and clicks over the Gateway. */
 export class GatewayDiscordAdapter extends DiscordAdapter {
+  protected override readonly formatConverter = new HeadingFormatConverter();
+
   /** Nothing genuine arrives over HTTP, so this refuses everything, even with the bot token. */
   override async handleWebhook(): Promise<Response> {
     return new Response('Unauthorized', { status: 401 });
