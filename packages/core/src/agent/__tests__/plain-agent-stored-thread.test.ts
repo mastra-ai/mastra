@@ -1276,6 +1276,109 @@ describe('a stop of a plain reply', () => {
     expect(chat.calls).toEqual(['A: pay', 'B: next']);
   }, 30_000);
 
+  it('with a cleared queue keeps what was sent to a newer reply that took the thread over meanwhile', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    await askToPay(a);
+    await a.queueMessage('later', target).accepted;
+    await instances[0]!.shutdown();
+    const store = chat.storage.stores.memory!;
+    const list = store.listPendingSignals.bind(store);
+    const cancel = vi.spyOn(store, 'cancelPendingSignals');
+    vi.spyOn(store, 'listPendingSignals').mockImplementationOnce(async args => {
+      const waiting = await list(args);
+      (store as unknown as { db: { signalRunIds: Map<string, string> } }).db.signalRunIds.set(memory.thread, 'newer');
+      return waiting;
+    });
+
+    await stopOn(b, { clearPendingSignals: true });
+
+    const calls = cancel.mock.calls.map(([{ ids }], i) => ({ ids, cancelled: cancel.mock.results[i]!.value }));
+    const asked = calls.filter(({ ids }) => ids.length > 0);
+    expect(asked).toHaveLength(1);
+    expect(await asked[0]!.cancelled).toEqual([]);
+  }, 30_000);
+
+  // Otherwise the approval would still run the tool after a stop that was reported as done.
+  describe.each(['deleted', 'read'] as const)('of a reply whose approval cannot be %s', failure => {
+    const ways = {
+      'for the thread': (agent: Agent<any, any, any>) => stopOn(agent),
+      'for the run on the thread': (agent: Agent<any, any, any>, expectedRunId: string) =>
+        stopOn(agent, { expectedRunId }),
+      'for the run': (agent: Agent<any, any, any>, runId: string) => agent.__abortRunAcknowledged(runId),
+    };
+    const cases = (['its own server', 'another server'] as const).flatMap(from =>
+      (Object.keys(ways) as (keyof typeof ways)[]).map(way => [way, from] as const),
+    );
+
+    async function parkedReply() {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const parked = await askToPay(a);
+      const workflows = (await chat.storage.getStore('workflows'))!;
+      const method = failure === 'deleted' ? 'deleteWorkflowRunById' : 'loadWorkflowSnapshot';
+      let broken: { mockRestore(): void };
+      const isParked = async () => (await chat.holder()) === parked.runId && !(await chat.isClaimed(parked.runId));
+      return {
+        a,
+        b,
+        chat,
+        parked,
+        isParked,
+        fail: () => (broken = vi.spyOn(workflows, method).mockRejectedValue(new Error('database down'))),
+        recover: () => broken.mockRestore(),
+      };
+    }
+
+    it.each(cases)('asked %s from %s fails, and the approval still works', async (way, from) => {
+      const { a, b, chat, parked, isParked, fail, recover } = await parkedReply();
+      const agent = from === 'its own server' ? a : b;
+      fail();
+
+      await expect(ways[way](agent, parked.runId)).rejects.toThrow();
+
+      recover();
+      expect(await isParked()).toBe(true);
+      expect(await readAll(await agent.approveToolCall(parked))).toBe('reply to pay');
+      expect(await chat.holder()).toBeNull();
+    });
+
+    it.each(cases)('asked %s from %s fails, and a second one works', async (way, from) => {
+      const { a, b, chat, parked, fail, recover } = await parkedReply();
+      const agent = from === 'its own server' ? a : b;
+      fail();
+      await ways[way](agent, parked.runId).catch(() => {});
+      recover();
+
+      expect(await ways[way](agent, parked.runId)).toBe(true);
+
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+      await expect(b.approveToolCall(parked)).rejects.toThrow(/run|snapshot/);
+    });
+
+    it.each(['abortThreadStream', 'abortRunStream'] as const)(
+      'is logged by %s(), and leaves the thread to the reply',
+      async method => {
+        const { a, parked, isParked, fail, recover } = await parkedReply();
+        const warn = vi.spyOn(a.__getLogger(), 'warn');
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        fail();
+
+        if (method === 'abortThreadStream') a.abortThreadStream(target);
+        else a.abortRunStream(parked.runId);
+
+        await expect.poll(() => JSON.stringify(warn.mock.calls), SOON).toMatch(/Failed to (abort|close)/);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        recover();
+        process.off('unhandledRejection', unhandled);
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(await isParked()).toBe(true);
+        expect(await stopOn(a)).toBe(true);
+      },
+    );
+  });
+
   // One server on Postgres without Redis, after a deploy.
   it('that waits for an approval works after a restart when no bus connects servers', async () => {
     const chat = new Conversation();

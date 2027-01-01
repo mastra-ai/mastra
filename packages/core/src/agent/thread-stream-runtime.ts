@@ -5524,6 +5524,13 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** @internal For a stop that failed: the run still waits for its approval. */
+  allowResume(runId: string, pubsub?: PubSub): void {
+    const state = this.#getState(pubsub);
+    state.resumeFencedRunIds.delete(runId);
+    state.abortedRunIds.delete(runId);
+  }
+
   /**
    * `fenceResume: false` is for lifecycle teardowns (detach, thread switch) that
    * stop the local segment but leave its parked suspensions answerable.

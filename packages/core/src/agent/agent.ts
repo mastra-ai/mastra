@@ -11176,6 +11176,11 @@ export class Agent<
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
+    const { expectedRunId, localOnly } = options;
+    if (expectedRunId !== undefined && !localOnly) {
+      const isOnThread = agentThreadStreamRuntime.getActiveThreadRunId(options, this.getPubSub()) === expectedRunId;
+      if (isOnThread) await this.__endParkedPlainRun(expectedRunId);
+    }
     const { stopped, pending } = this.#stopThread(options);
     return pending ?? stopped;
   }
@@ -11250,6 +11255,12 @@ export class Agent<
       }
     }
 
+    try {
+      await parked.agent.__endParkedPlainRun(parked.runId);
+    } catch (error) {
+      parked.settle(false);
+      throw error;
+    }
     parked.settle(true);
     return parked.agent.abortRunStream(parked.runId);
   }
@@ -11285,11 +11296,11 @@ export class Agent<
     if (!runId || (expectedRunId !== undefined && expectedRunId !== runId)) return undefined;
 
     const { store } = hold.signalsStore;
-    const cancelled = await this.#closeParkedPlainRun(runId, hold, async () => {
-      await this.#deleteAbortedSuspendedRun(runId, undefined, { threadId, resourceId });
+    const cancelled = await this.#closeParkedPlainRun(runId, hold, { threadId, resourceId }, async () => {
       if (!clearPendingSignals) return;
       const waiting = await store.listPendingSignals({ threadId });
-      await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id) });
+      // A run that took the thread over meanwhile keeps what was sent to it.
+      await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id), forRunId: runId });
     });
     // Its own server was faster, or an approval was. Then it works again, or still waits for the thread.
     if (!cancelled) return this.#requestStopAcknowledged(runId);
@@ -11308,9 +11319,15 @@ export class Agent<
 
   /**
    * Gives back the thread of a parked plain run, under the run's claim, so that no approval gets in between.
-   * `whileParked` is skipped when the run is not parked any more. Resolves `false` while an approval has the run.
+   * `beforeRelease` is skipped when the run is not parked any more. Resolves `false` while an approval has the run.
+   * Rejects when the run may still be approved, and it keeps its thread then.
    */
-  async #closeParkedPlainRun(runId: string, hold: ThreadHold, whileParked: () => Promise<unknown>): Promise<boolean> {
+  async #closeParkedPlainRun(
+    runId: string,
+    hold: ThreadHold,
+    target: { resourceId?: string; threadId: string } | undefined,
+    beforeRelease?: () => Promise<unknown>,
+  ): Promise<boolean> {
     const engine = this.#plainEngine();
     let fence: ExecutionFence;
     try {
@@ -11322,11 +11339,19 @@ export class Agent<
 
     const parkedRun = await this.#createStoredRun(hold, fence, {});
     return parkedRun.closeParked(async () => {
-      const snapshot = await this.#loadParkedRunSnapshot(runId);
+      const snapshot = await this.#loadParkedRunSnapshot(runId, { mustRead: true });
       if (snapshot?.status !== 'suspended') return;
       parkedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
-      await whileParked();
+      const isDeleted = await this.#deleteAbortedSuspendedRun(runId, undefined, target);
+      if (!isDeleted) throw new Error(`Could not delete the snapshot of run ${runId}, so it is still parked`);
+      await beforeRelease?.();
     });
+  }
+
+  /** @internal Ends a plain run parked here in storage, before it is released here. When that fails, it stays parked. */
+  async __endParkedPlainRun(runId: string): Promise<void> {
+    const isParked = agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
+    if (isParked && !this.__hasDurableExecution()) await this.__closeParkedRunSignals(runId);
   }
 
   /** For a parked run that a stop ends here. An approval on another server that was faster is stopped there. */
@@ -11338,8 +11363,7 @@ export class Agent<
     if (!hold?.signalsStore) return this.#closeParkedRunSignals(runId);
 
     const cancel = async () => {
-      const deleteSnapshot = () => this.#deleteAbortedSuspendedRun(runId, undefined, target);
-      const cancelled = await this.#closeParkedPlainRun(runId, hold, deleteSnapshot);
+      const cancelled = await this.#closeParkedPlainRun(runId, hold, target);
       if (!cancelled) await this.requestRemoteAbort(runId);
       return cancelled;
     };
@@ -11759,13 +11783,19 @@ export class Agent<
   async __abortRunAcknowledged(runId: string): Promise<boolean> {
     const engine = this.#engine();
     if (engine.durable) return this.#abortDurableRunAcknowledged(runId, engine);
+    await this.__endParkedPlainRun(runId);
     if (this.__abortLocalRun(runId)) return true;
-    const thread = getSnapshotMemoryInfo((await this.#loadParkedRunSnapshot(runId)) ?? null);
-    const { threadId, resourceId } = thread ?? {};
-    const stopped = threadId
-      ? await this.#cancelRunParkedElsewhere({ threadId, resourceId, expectedRunId: runId })
-      : undefined;
-    return stopped ?? this.#requestStopAcknowledged(runId);
+    try {
+      const thread = getSnapshotMemoryInfo((await this.#loadParkedRunSnapshot(runId, { mustRead: true })) ?? null);
+      const { threadId, resourceId } = thread ?? {};
+      const stopped = threadId
+        ? await this.#cancelRunParkedElsewhere({ threadId, resourceId, expectedRunId: runId })
+        : undefined;
+      return stopped ?? (await this.#requestStopAcknowledged(runId));
+    } catch (error) {
+      agentThreadStreamRuntime.allowResume(runId, this.getPubSub());
+      throw error;
+    }
   }
 
   /**
@@ -11974,11 +12004,11 @@ export class Agent<
   /**
    * `otherEngines` also reads the loop a durable agent of another engine, such as Inngest, saves under its own name.
    * Only the report reads it: that engine never cleans up after a park lands, so its snapshot mustn't hold the report
-   * back until then.
+   * back until then. With `mustRead`, a failed read rejects instead of looking like a snapshot that is gone.
    */
   async #loadParkedRunSnapshot(
     runId: string,
-    { otherEngines = false }: { otherEngines?: boolean } = {},
+    { otherEngines = false, mustRead = false }: { otherEngines?: boolean; mustRead?: boolean } = {},
   ): Promise<WorkflowRunState | undefined> {
     try {
       const store = await (this.#mastra ?? this.#plainExecutionEngine?.ephemeralMastra)
@@ -11998,6 +12028,7 @@ export class Agent<
       }
       return undefined;
     } catch (error) {
+      if (mustRead) throw error;
       this.logger.warn('Failed to read the snapshot of an aborted parked run', { runId, error });
       return undefined;
     }
@@ -12026,11 +12057,18 @@ export class Agent<
       DurableStepIds.AGENTIC_EXECUTION,
     ]);
     if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
-    // A failed close leaves the run's rows to the thread's next run; the snapshot is deleted either way.
+    // A failed close leaves the run's rows to the thread's next run; the snapshot is deleted either way, except that
+    // of a plain run, which still has its thread then.
     if (closing) {
-      await closing.catch(error => {
+      try {
+        await closing;
+      } catch (error) {
         this.logger.warn(`Failed to close the stored signals of aborted suspended run ${runId}`, { runId, error });
-      });
+        if (!this.__hasDurableExecution()) {
+          agentThreadStreamRuntime.allowResume(runId, this.getPubSub());
+          return false;
+        }
+      }
     }
     // The snapshot holds what the hooks report, so report before deleting it. An abort that races the park finds
     // the snapshot not yet suspended; the cleanup after the park lands reports it.
