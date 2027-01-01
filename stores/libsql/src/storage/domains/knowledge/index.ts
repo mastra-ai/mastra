@@ -184,7 +184,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
               set importerNodeColumns(_value: boolean) {},
             }
           : shared,
-        inTransaction: !!this.#inTransaction,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {

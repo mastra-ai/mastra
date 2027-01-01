@@ -242,21 +242,17 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
   readonly #provisioned: { importerNodeColumns: boolean };
-  readonly #inTransaction: boolean;
 
   constructor(config: {
     inTransaction?: boolean;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean };
-    /** Whether this client runs inside a transaction, which page fills need. */
-    inTransaction?: boolean;
   }) {
     this.#inTransaction = config.inTransaction ?? false;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
-    this.#inTransaction = !!config.inTransaction;
   }
 
   /**
