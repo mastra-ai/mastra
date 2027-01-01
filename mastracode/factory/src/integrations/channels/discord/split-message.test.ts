@@ -30,6 +30,10 @@ describe('splitMessage', () => {
     expect(parts.map(part => part.trim())).toEqual(['start', 'end']);
   });
 
+  it('always returns a message, or an edit to blank text would delete what is there', () => {
+    expect(splitMessage(' '.repeat(3000))).toHaveLength(1);
+  });
+
   it('closes and reopens a code block wherever the split falls in it', () => {
     const code = Array.from({ length: 40 }, (_, i) => `const value${i} = ${'1'.repeat(i)};`);
     // Every place a message can end: before, in and after the block.

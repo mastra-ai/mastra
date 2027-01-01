@@ -23,6 +23,7 @@ import type { ModelCredentialsStorage } from '../../../storage/domains/credentia
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import { GithubIntegration } from '../../github/integration.js';
 import { DiscordIntegration } from './integration.js';
+import type { DiscordAdapterOptions } from './integration.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -42,7 +43,10 @@ const LONG_REPLY = Array.from({ length: 200 }, (_, i) => `- finding ${1000 + i} 
 
 /** Everything the bot sent to Discord. */
 const discord = {
-  posts: [] as Array<{ channel: string; body: string }>,
+  /** Posts and edits. */
+  posts: [] as Array<{ channel: string; id: string; body: string }>,
+  /** The latest body of each message that isn't deleted. */
+  messages: new Map<string, string>(),
   /** Messages it opened a thread on. */
   threads: [] as string[],
   reactions: [] as string[],
@@ -53,13 +57,24 @@ const discord = {
 const API = 'https://discord.com/api/v10';
 let posted = 0;
 const recordPost = async ({ params, request }: { params: Record<string, unknown>; request: Request }) => {
-  discord.posts.push({ channel: String(params.channel), body: await request.text() });
-  return HttpResponse.json({ id: String(8000 + ++posted) });
+  const body = await request.text();
+  // An edit names its message.
+  const id = String(params.message ?? 8000 + ++posted);
+  discord.posts.push({ channel: String(params.channel), id, body });
+  discord.messages.set(id, body);
+  return HttpResponse.json({ id });
 };
+/** What the messages the bot has in Discord say, in order. */
+const shownTexts = () => [...discord.messages.values()].map(body => JSON.parse(body).content as string);
 /** Discord's HTTP API. A sign-in code is the id of the user who approved it, and so is their token. */
 const discordApi = setupServer(
   http.post(`${API}/channels/:channel/messages`, recordPost),
   http.patch(`${API}/channels/:channel/messages/:message`, recordPost),
+  http.delete(`${API}/channels/:channel/messages/:message`, ({ params }) =>
+    discord.messages.delete(String(params.message))
+      ? new HttpResponse(null, { status: 204 })
+      : HttpResponse.json({ code: 10008, message: 'Unknown Message' }, { status: 404 }),
+  ),
   http.get(`${API}/channels/:channel/messages`, () => HttpResponse.json([])),
   http.get(`${API}/channels/:channel`, ({ params }) => HttpResponse.json({ id: params.channel, parent_id: CHANNEL })),
   http.post(`${API}/channels/:channel/typing`, () => new HttpResponse(null, { status: 204 })),
@@ -129,7 +144,14 @@ beforeAll(() =>
 );
 afterAll(() => discordApi.close());
 beforeEach(() => {
-  Object.assign(discord, { posts: [], threads: [], reactions: [], exchanges: 0, threadsAllowed: true });
+  Object.assign(discord, {
+    posts: [],
+    messages: new Map(),
+    threads: [],
+    reactions: [],
+    exchanges: 0,
+    threadsAllowed: true,
+  });
   vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
@@ -144,7 +166,7 @@ afterEach(() => {
 });
 
 /** A real Factory with the real Discord adapter. Only the model, Discord's HTTP API and its Gateway socket are fake. */
-async function boot() {
+async function boot(adapterOptions?: DiscordAdapterOptions) {
   let gateway: Client | undefined;
   vi.spyOn(Client.prototype, 'login').mockImplementation(async function (this: Client) {
     this.user = { id: APP } as Client['user'];
@@ -195,7 +217,12 @@ async function boot() {
     mcp: false,
     integrations: [
       github,
-      new DiscordIntegration({ applicationId: APP, botToken: 'bot-token', clientSecret: 'client-secret' }),
+      new DiscordIntegration({
+        applicationId: APP,
+        botToken: 'bot-token',
+        clientSecret: 'client-secret',
+        adapterOptions,
+      }),
     ],
     sandbox: () => new NoopSandbox(),
     stateSecret: STATE_SECRET,
@@ -580,12 +607,17 @@ describe('talking to the agent on Discord', () => {
     expect(JSON.parse(discord.posts.at(-1)!.body).content).toBe(markdown.replace('#####', '###'));
   });
 
-  it('posts a long reply whole, as several messages with the session link in the last', async () => {
-    const factory = await boot();
+  it.each([
+    ['posts', undefined],
+    ['streams', { streaming: true } as const],
+  ])('%s a long reply whole, as several messages with the session link in the last', async (_how, options) => {
+    const factory = await boot(options);
     await factory.connect('ada', ADA);
     const thread = factory.say(ADA, `${BOT} tell me everything`);
     await factory.wasPosted('https://factory.example/', thread);
-    const contents = discord.posts.map(({ body }) => JSON.parse(body).content as string);
+    await settle();
+    // The run ends with a message of its own.
+    const contents = shownTexts().filter(content => content !== 'Done.');
     expect(contents.length).toBeGreaterThan(1);
     expect(contents.every(content => content.length <= 2000)).toBe(true);
     expect(contents.join('\n')).toMatch(new RegExp(`^${LONG_REPLY}\\s+\\[.+\\]\\(https://factory\\.example/\\S+\\)$`));
@@ -597,6 +629,77 @@ describe('talking to the agent on Discord', () => {
     await adapter.postMessage(threadId('5000'), { markdown });
     const contents = discord.posts.map(({ body }) => JSON.parse(body).content);
     expect(contents.join('\n')).toBe(`- a stray \` and \`@scope/pkg\`\n${LONG_REPLY}`);
+  });
+
+  it('sends what is left of a text that starts with too many spaces, once and with its files', async () => {
+    const { adapter } = await boot();
+    const files = [{ filename: 'plan.txt', data: Buffer.from('the plan') }];
+    await adapter.postMessage(threadId('5000'), { raw: `${' '.repeat(3000)}hello`, files } as never);
+    expect(discord.posts).toHaveLength(1);
+    expect(discord.posts[0]!.body).toContain('hello');
+    expect(discord.posts[0]!.body).toContain('plan.txt');
+  });
+
+  describe('streaming a reply', () => {
+    /** The reply in ten chunks, two seconds apart on a clock that doesn't make the test wait. */
+    async function* written() {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => void vi.useRealTimers());
+      for (const chunk of LONG_REPLY.match(/(?:.*\n?){1,20}/g)!) {
+        vi.setSystemTime(Date.now() + 2000);
+        yield chunk;
+      }
+    }
+
+    it('fills one message after the other, and edits and deletes them as one', async () => {
+      const { adapter } = await boot();
+      const sent = await adapter.stream!(threadId('5000'), written());
+      const ids = [...discord.messages.keys()];
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+      expect(ids.length).toBeGreaterThan(1);
+      expect(sent!.id).toBe(ids.join(','));
+      expect(discord.posts.length).toBeGreaterThan(ids.length);
+      // A full message isn't touched again.
+      const order = discord.posts.map(({ id }) => id);
+      expect(order).toEqual(order.toSorted());
+
+      await adapter.editMessage(threadId('5000'), sent!.id, { markdown: `${LONG_REPLY}\nThe end.` });
+      expect(shownTexts().join('\n')).toBe(`${LONG_REPLY}\nThe end.`);
+      await adapter.editMessage(threadId('5000'), sent!.id, { markdown: 'Short.' });
+      expect(shownTexts()).toEqual(['Short.']);
+
+      const again = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+      // Someone already deleted the first part.
+      discord.messages.delete(again.id.split(',')[0]!);
+      await expect(adapter.deleteMessage(threadId('5000'), again.id)).rejects.toThrow('Unknown Message');
+      await vi.waitFor(() => expect(shownTexts()).toEqual(['Short.']));
+    });
+
+    it('makes up for an update that fails, and throws when the last one does', async () => {
+      const { adapter } = await boot();
+      let edits = 0;
+      let failing = (edit: number) => edit === 1;
+      discordApi.use(
+        http.patch(`${API}/channels/:channel/messages/:message`, () =>
+          failing(++edits) ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
+        ),
+      );
+      await adapter.stream!(threadId('5000'), written());
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+
+      // The caller then knows that Discord doesn't show all of it.
+      failing = () => true;
+      await expect(adapter.stream!(threadId('5000'), written())).rejects.toThrow('500');
+    });
+
+    it('posts nothing for a reply without text, and says so', async () => {
+      const { adapter } = await boot();
+      async function* blank() {
+        yield ' \n';
+      }
+      await expect(adapter.stream!(threadId('5000'), blank())).rejects.toThrow('no text');
+      expect(discord.posts).toEqual([]);
+    });
   });
 
   describe('when Discord asks to slow down between the messages of a reply', () => {
@@ -621,7 +724,7 @@ describe('talking to the agent on Discord', () => {
       expect(bodies.length).toBeGreaterThan(1);
       expect(bodies.map(body => body.includes('plan.txt'))).toEqual(bodies.map((_, i) => i === bodies.length - 1));
       for (const line of LONG_REPLY.split('\n')) expect(bodies.filter(body => body.includes(line))).toHaveLength(1);
-      expect(sent.id).toBe(String(8000 + posted - bodies.length + 1));
+      expect(sent.id).toBe([...discord.messages.keys()].join(','));
     });
 
     it('gives up at once on a long wait', async () => {

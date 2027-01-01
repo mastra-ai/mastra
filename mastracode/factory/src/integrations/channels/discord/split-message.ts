@@ -8,9 +8,10 @@ const WHOLE = /\[[^\]]*\]\([^\s)]*\)|https?:\/\/\S+|`[^`]+`/g;
 /**
  * Splits text written in Discord's markdown into messages that fit, between lines where possible. A
  * code block that goes on in the next message is closed in the one and opened again in the other.
+ * There is always at least one.
  */
 export function splitMessage(text: string): string[] {
-  if (text.length <= MESSAGE_MAX) return [text];
+  if (text.length <= MESSAGE_MAX || !text.trim()) return [text];
   const messages: string[] = [];
   let message = '';
   /** How the code block we are in opened, e.g. "```ts". Empty outside of one. */

@@ -1,15 +1,23 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { DiscordAdapter, DiscordFormatConverter } from '@chat-adapter/discord';
-import type { AdapterPostableMessage, ButtonElement, CardElement, FileUpload } from 'chat';
+import { StreamingMarkdownRenderer } from 'chat';
+import type { AdapterPostableMessage, FileUpload, StreamChunk, StreamOptions } from 'chat';
 
 import { muteCommand } from '../handlers.js';
+import { fitApprovalButtons } from './approval-buttons.js';
 import { splitMessage } from './split-message.js';
 
-/** Discord sends a button's id and value back as one string, joined by a newline, of at most this length. */
-const BUTTON_MAX_LENGTH = 100;
 /** How long to wait when Discord asks to slow down. The run hangs meanwhile, so a longer wait fails the post. */
 const RATE_LIMIT_MAX_SECONDS = 10;
+/** The least time between updates of a streamed reply. Discord doesn't publish its limit on edits. */
+const STREAM_INTERVAL_MS = 1500;
+
+/** The Discord messages a text is in, and what each is known to say. */
+interface Shown {
+  ids: string[];
+  texts: string[];
+}
 
 /** Keeps the `#` of headings, which the adapter drops. Discord has three levels, so deeper ones become the third. */
 class HeadingFormatConverter extends DiscordFormatConverter {
@@ -19,7 +27,12 @@ class HeadingFormatConverter extends DiscordFormatConverter {
   }
 }
 
-/** The Discord adapter for a bot that gets its messages and clicks over the Gateway. */
+/**
+ * The Discord adapter for a bot that gets its messages and clicks over the Gateway.
+ *
+ * Text over Discord's limit takes several messages. Callers see them as one, whose id is their ids
+ * joined by commas, so any process can edit or delete them all.
+ */
 export class GatewayDiscordAdapter extends DiscordAdapter {
   protected override readonly formatConverter = new HeadingFormatConverter();
 
@@ -41,38 +54,63 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     await super.handleGatewayMessage(message, isMentioned && !isMute);
   }
 
-  /** Posts text over Discord's limit as several messages, with any files on the last. Returns the first. */
   override async postMessage(threadId: string, message: AdapterPostableMessage) {
-    // A card renders as no text, so it is never split.
-    const parts = splitMessage(this.formatConverter.renderPostable(message));
-    // A button that is too long makes the adapter throw, and the approval card never appears.
-    if (parts.length < 2) return super.postMessage(threadId, fitApprovalButtons(message));
-    const files = typeof message === 'object' && 'files' in message ? message.files : undefined;
-    const first = await this.#postPart(threadId, parts[0]!);
-    for (const part of parts.slice(1, -1)) await this.#postPart(threadId, part);
-    await this.#postPart(threadId, parts.at(-1)!, files);
-    return first;
-  }
-
-  /** Several messages in a row can hit Discord's rate limit, which the adapter doesn't wait for. */
-  async #postPart(threadId: string, text: string, files?: FileUpload[]) {
-    // The text is already in Discord's markdown. An `html` node goes out as it is, and `raw` doesn't.
-    const part: AdapterPostableMessage = {
-      ast: { type: 'root', children: [{ type: 'html', value: text }] },
-      files,
-    };
-    try {
-      return await super.postMessage(threadId, part);
-    } catch (error) {
-      const wait = / 429 .*"retry_after":\s*([\d.]+)/s.exec(String(error))?.[1];
-      if (!wait || Number(wait) > RATE_LIMIT_MAX_SECONDS) throw error;
-      await sleep(Number(wait) * 1000);
-      return super.postMessage(threadId, part);
-    }
+    return this.#show(threadId, { ids: [], texts: [] }, message);
   }
 
   override async editMessage(threadId: string, messageId: string, message: AdapterPostableMessage) {
-    return super.editMessage(threadId, messageId, fitApprovalButtons(message));
+    return this.#show(threadId, { ids: messageId.split(','), texts: [] }, message);
+  }
+
+  override async deleteMessage(threadId: string, messageId: string) {
+    // All at once, so that one someone already deleted doesn't keep the others.
+    await Promise.all(messageId.split(',').map(id => waitIfLimited(() => super.deleteMessage(threadId, id))));
+  }
+
+  /** Shows a reply while it is written. Without this, the Chat SDK edits a single message, which cuts a long one. */
+  async stream(threadId: string, chunks: AsyncIterable<string | StreamChunk>, options?: StreamOptions) {
+    const shown: Shown = { ids: [], texts: [] };
+    const reply = new StreamingMarkdownRenderer();
+    const interval = Math.max(options?.updateIntervalMs ?? 0, STREAM_INTERVAL_MS);
+    let nextUpdate = Date.now() + interval;
+    for await (const chunk of chunks) {
+      if (typeof chunk === 'string') reply.push(chunk);
+      else if (chunk.type === 'markdown_text') reply.push(chunk.text);
+      if (Date.now() < nextUpdate || !reply.render().trim()) continue;
+      // The next update makes up for one that fails.
+      await this.#show(threadId, shown, { markdown: reply.render() }).catch(() => {});
+      nextUpdate = Date.now() + interval;
+    }
+    // Returning nothing would make the Chat SDK post a placeholder.
+    if (!reply.getText().trim()) throw new Error('The streamed reply has no text to post.');
+    return this.#show(threadId, shown, { markdown: reply.getText() });
+  }
+
+  /** Makes the messages in `shown` say this: edits those that differ, posts missing ones and deletes the rest. */
+  async #show(threadId: string, shown: Shown, message: AdapterPostableMessage) {
+    const rendered = this.formatConverter.renderPostable(message);
+    const texts = splitMessage(rendered);
+    const files = typeof message === 'object' && 'files' in message ? message.files : undefined;
+    let raw: unknown;
+    for (const [i, text] of texts.entries()) {
+      if (shown.texts[i] === text) continue;
+      const isLast = i === texts.length - 1;
+      // What fits goes out as it came. So does a card, which renders as no text.
+      const part = text === rendered ? fitApprovalButtons(message) : renderedPart(text, isLast ? files : undefined);
+      const id = shown.ids[i];
+      const sent = await waitIfLimited(() =>
+        id ? super.editMessage(threadId, id, part) : super.postMessage(threadId, part),
+      );
+      shown.ids[i] = sent.id;
+      shown.texts[i] = text;
+      raw = sent.raw;
+    }
+    shown.texts.length = texts.length;
+    while (shown.ids.length > texts.length) {
+      await this.deleteMessage(threadId, shown.ids.at(-1)!);
+      shown.ids.pop();
+    }
+    return { id: shown.ids.join(','), threadId, raw };
   }
 
   /** Discord keeps what an edit leaves out, so an edit has to clear the old card and its buttons. */
@@ -94,33 +132,19 @@ export function typedText(text: string): string {
   return text.replace(/<@[!&]?\d+>/g, ' ').trim();
 }
 
-function fitApprovalButtons(message: AdapterPostableMessage): AdapterPostableMessage {
-  if (typeof message === 'string') return message;
-  if ('card' in message) return { ...message, card: fitCard(message.card) };
-  return 'type' in message && message.type === 'card' ? fitCard(message) : message;
+/** Text already in Discord's markdown. An `html` node goes out as it is, and `raw` doesn't. */
+function renderedPart(text: string, files?: FileUpload[]): AdapterPostableMessage {
+  return { ast: { type: 'root', children: [{ type: 'html', value: text }] }, files };
 }
 
-function fitCard(card: CardElement): CardElement {
-  const children = card.children.map(child =>
-    child.type === 'actions'
-      ? { ...child, children: child.children.map(item => (item.type === 'button' ? fitButton(item) : item)) }
-      : child,
-  );
-  return { ...card, children };
-}
-
-/**
- * Shortens an approval button's value to fit. The arguments go first: the card shows them, and a
- * click finds them in the thread's history. `call` and the start of the tool name (`agent-` for a
- * sub-agent) stay, since they stop a late click from approving a later call (#34411).
- */
-function fitButton(button: ButtonElement): ButtonElement {
-  const room = BUTTON_MAX_LENGTH - `${button.id}\n`.length;
-  if (!/^tool_(approve|deny):/.test(button.id) || !button.value || button.value.length <= room) return button;
-  const { toolName, call } = JSON.parse(button.value) as { toolName: string; call?: string };
-  const excess = JSON.stringify({ toolName, call }).length - room;
-  const fittingName = excess > 0 ? toolName.slice(0, -excess) : toolName;
-  // No card is safer than one whose late click approves the wrong call.
-  if (toolName.startsWith('agent-') && !fittingName.startsWith('agent-')) return button;
-  return { ...button, value: JSON.stringify({ toolName: fittingName, call }) };
+/** Several requests in a row can hit Discord's rate limit, which the adapter doesn't wait for. */
+async function waitIfLimited<T>(request: () => Promise<T>): Promise<T> {
+  try {
+    return await request();
+  } catch (error) {
+    const wait = / 429 .*"retry_after":\s*([\d.]+)/s.exec(String(error))?.[1];
+    if (!wait || Number(wait) > RATE_LIMIT_MAX_SECONDS) throw error;
+    await sleep(Number(wait) * 1000);
+    return request();
+  }
 }
