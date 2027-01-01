@@ -19,6 +19,19 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
   override async editMessage(threadId: string, messageId: string, message: AdapterPostableMessage) {
     return super.editMessage(threadId, messageId, fitApprovalButtons(message));
   }
+
+  /** Discord keeps what an edit leaves out, so an edit has to clear the old card and its buttons. */
+  protected override buildMessagePayload(
+    ...[message, options]: Parameters<DiscordAdapter['buildMessagePayload']>
+  ): ReturnType<DiscordAdapter['buildMessagePayload']> {
+    const built = super.buildMessagePayload(message, options);
+    // Only edits set this.
+    if (options?.clearContentForCard) {
+      built.payload.embeds ??= [];
+      built.payload.components ??= [];
+    }
+    return built;
+  }
 }
 
 function fitApprovalButtons(message: AdapterPostableMessage): AdapterPostableMessage {

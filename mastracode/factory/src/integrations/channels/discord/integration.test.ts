@@ -446,6 +446,21 @@ describe('talking to the agent on Discord', () => {
     await vi.waitFor(() => expect(factory.deploys).toHaveLength(1), { timeout: 20_000 });
   });
 
+  it.each([
+    ['tool_approve', 'Approved by'],
+    ['tool_deny', 'Denied by'],
+  ])('replaces the card and its buttons once answered with %s', async (action, answer) => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} deploy it`);
+    await factory.wasPosted('tool_approve:call_1', thread);
+
+    factory.click(ADA, action, { thread });
+    const { body } = await factory.wasPosted(answer);
+    // Discord keeps what an edit leaves out.
+    expect(JSON.parse(body)).toMatchObject({ embeds: [], components: [] });
+  });
+
   it('keeps what tells a late click apart on approval buttons it shortens', async () => {
     const factory = await boot();
     /** What the buttons of a posted approval card carry. */
