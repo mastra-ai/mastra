@@ -236,13 +236,19 @@ export function createWorkflowStepGuardTests({
           result: { status: 'running', startedAt: 3, payload: 1, metadata: { startedBy: eventId } },
           startGuard: {
             eventId,
-            previousStep: { stepId: 'step', eventId: 'first', result: { ...predecessor, output: undefined } },
+            previousStep: {
+              stepId: 'step',
+              eventId: 'first',
+              result: { ...predecessor, output: undefined, metadata: undefined },
+            },
           },
         });
       await claim('next-first');
       const before = await load();
       assert(before?.context.step?.status === 'success');
       expect(before.context.step.output).toBeUndefined();
+      // The stored metadata stays, also when the successor doesn't send it.
+      expect(before.context.step.metadata).toEqual({ startedBy: 'first', __continuationStarted: true });
       expect(before!.context.next).toMatchObject({ status: 'running', payload: 1 });
       await expect(write(a, 'first')).rejects.toMatchObject({ reason: 'stale' });
       await expect(finish('first', 999)).rejects.toMatchObject({ reason: 'stale' });
