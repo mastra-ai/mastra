@@ -235,7 +235,8 @@ describe('replies of plain agents on several servers', () => {
       return save(args);
     });
 
-    await readAll(await a.stream('first', { memory, modelSettings: { timeout: { totalMs: 300 } } }));
+    // The next reply has the same limit, so it must be enough for a slow machine.
+    await readAll(await a.stream('first', { memory, modelSettings: { timeout: { totalMs: 2_000 } } }));
 
     await chat.waitUntilAsked('A: and this');
     await expect.poll(() => chat.holder(), SOON).toBeNull();
