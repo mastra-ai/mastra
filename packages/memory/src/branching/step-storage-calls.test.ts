@@ -102,7 +102,13 @@ function summarize(calls: StorageCall[]) {
   };
 }
 
-const SAVE_CHECKS_TOGETHER = ['getThreadById', 'listMessagesById', 'listThreads'];
+const SAVE_CHECKS_TOGETHER = [
+  'getThreadById',
+  'getThreadById',
+  'listMessagesById',
+  'listThreads',
+  'setPendingMessageTokens',
+];
 
 type Fixtures = { lookups?: number; suspendFirst?: boolean; resultChars?: number };
 
@@ -330,7 +336,7 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 5,
+            inSequence: 3,
             together: [SAVE_CHECKS_TOGETHER],
           });
         }
@@ -354,7 +360,7 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 12,
+            inSequence: 10,
             together: [SAVE_CHECKS_TOGETHER],
           });
         }
@@ -378,7 +384,7 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 10,
+            inSequence: 8,
             together: [SAVE_CHECKS_TOGETHER],
           });
         }
@@ -413,10 +419,10 @@ describe('storage calls of a step on an instance that has never seen the run', (
           saveMessages: 1,
           setPendingMessageTokens: 1,
         },
-        inSequence: recordReads + 10,
+        inSequence: recordReads + 8,
         together: [SAVE_CHECKS_TOGETHER],
       });
-      expect(nextStep).toMatchObject({ total: 7, inSequence: 5, together: [SAVE_CHECKS_TOGETHER] });
+      expect(nextStep).toMatchObject({ total: 7, inSequence: 3, together: [SAVE_CHECKS_TOGETHER] });
     });
   }
 });
