@@ -72,7 +72,9 @@ export type CodexServiceTier = 'fast';
 
 /**
  * OpenAI's Codex Fast pricing table lists the eight GPT-6 models below.
- * The Codex client's model list also advertises Fast for GPT-5.6 Luna.
+ * The Codex client's bundled model list also advertises Fast for GPT-5.6 Luna.
+ * Exclude three other Fast entries in that list: GPT-5.5 retired from ChatGPT
+ * sign-in, and Codex removed GPT-5.6 Sol and Terra from most users' pickers.
  */
 const CODEX_FAST_MODELS = new Set([
   'gpt-6.3-astra',
