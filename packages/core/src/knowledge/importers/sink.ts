@@ -1392,8 +1392,10 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     const pageName = (current?: KnowledgePage) => {
       if (item.title.trim()) return item.title;
       if (current?.name.trim()) return current.name;
-      const leaf = item.path?.at(-1) ?? item.key ?? item.sourceId;
-      return leaf.slice(leaf.lastIndexOf(':') + 1).trim() || leaf.trim() || encodeURIComponent(key);
+      const leaf = item.path?.at(-1);
+      if (leaf?.trim()) return leaf;
+      if (item.key?.trim()) return item.key;
+      return item.sourceId.trim() ? item.sourceId : encodeURIComponent(key);
     };
     let fields = {
       name: pageName(original),

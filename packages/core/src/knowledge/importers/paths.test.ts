@@ -117,7 +117,7 @@ describe('importer item paths', () => {
     expect(knowledgeImportItemProblem({ sourceId: 'x', title: 'X', path: ['a'], parent: null }, 1)).toBeNull();
   });
 
-  it('uses the plain code for blank sibling titles until a real title arrives', async () => {
+  it('uses the full source ID for blank sibling titles until a real title arrives', async () => {
     const { run, page } = setup();
     const person = (title: string) => item({ sourceId: 'slack:person:U1', parent: 'people', title });
     expect(
@@ -129,8 +129,8 @@ describe('importer item paths', () => {
     ).toMatchObject({ outcome: 'succeeded' });
     const path = 'notion/people/slack~3Aperson~3AU1';
     const first = await page(path);
-    expect(first?.name).toBe('U1');
-    expect((await page('notion/people/slack~3Aperson~3AU2'))?.name).toBe('U2');
+    expect(first?.name).toBe('slack:person:U1');
+    expect((await page('notion/people/slack~3Aperson~3AU2'))?.name).toBe('slack:person:U2');
     await run([{ op: 'upsert', item: person('  Alice  ') }]);
     expect(await page(path)).toMatchObject({ id: first!.id, name: '  Alice  ' });
     await run([{ op: 'upsert', item: { ...person('\u00a0'), body: 'new text' } }]);
@@ -158,6 +158,12 @@ describe('importer item paths', () => {
     expect((await page('notion/http~3A~2F~2Flocalhost~3A3000~2Fdocs'))?.name).toBe(sourceId);
   });
 
+  it('uses the issue number when a blank item ends its path with that number', async () => {
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'linear:issue:a', path: ['issues', 'ENG-42'], title: ' ' }) }]);
+    expect((await page('notion/issues/ENG-42'))?.name).toBe('ENG-42');
+  });
+
   it('uses the raw path leaf or key before encoding, not the source id', async () => {
     const { run, page } = setup();
     await run([
@@ -165,7 +171,7 @@ describe('importer item paths', () => {
       { op: 'upsert', item: item({ sourceId: 'b', key: 'project:ENG-3', title: ' ' }) },
     ]);
     expect((await page('notion/projects/ENG~2F2'))?.name).toBe('ENG/2');
-    expect((await page('notion/project~3AENG-3'))?.name).toBe('ENG-3');
+    expect((await page('notion/project~3AENG-3'))?.name).toBe('project:ENG-3');
   });
 
   it('refuses path items invalid on a store without page re-key, warns once per run, and lands the rest', async () => {
