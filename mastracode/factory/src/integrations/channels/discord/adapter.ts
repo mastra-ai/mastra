@@ -59,7 +59,13 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
     try {
       return await this.#show(threadId, parts, message);
     } catch (error) {
-      // A retry posts the whole reply again. Not awaited, since Discord may be slow or down.
+      if (parts.length === 0) throw error;
+    }
+    try {
+      // Not every caller posts again, so this goes on once from where it stopped.
+      return await this.#show(threadId, parts, message);
+    } catch (error) {
+      // A caller that does would repeat these. Not awaited, since Discord may be slow or down.
       void Promise.allSettled(parts.map(({ id }) => this.deleteMessage(threadId, id)));
       throw error;
     }

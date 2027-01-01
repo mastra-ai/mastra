@@ -97,7 +97,7 @@ export function SessionsSection() {
   const groupContext = {
     catalog: catalog.data,
     boardIds: response?.boards ?? [],
-    chatPlatforms: response?.chatPlatforms,
+    chatPlatforms: response ? response.chatPlatforms : [],
     owners,
     viewerUserId: viewer?.userId,
   };

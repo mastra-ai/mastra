@@ -1,3 +1,4 @@
+import type { ChatPlatform } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 
 import { builtinBoardCatalog, releaseBoard } from '../../../../../../e2e/ui/board-catalog';
@@ -38,6 +39,11 @@ describe('board headings', () => {
     { server: 'only Slack sessions', chatPlatforms: ['slack'], listed: ['Slack'] },
     { server: 'only Discord sessions', chatPlatforms: ['discord'], listed: ['Discord'] },
     { server: 'both', chatPlatforms: ['slack', 'discord'], listed: ['Slack', 'Discord'] },
+    {
+      server: "a newer server's unknown platform next to Discord",
+      chatPlatforms: ['teams' as string as ChatPlatform, 'discord'],
+      listed: ['Discord'],
+    },
     { server: "an older server, which doesn't say", chatPlatforms: undefined, listed: ['Slack'] },
   ])('lists chat platforms after User, given $server', ({ chatPlatforms, listed }) => {
     const headings = sessionGroupHeadings('board', context({ chatPlatforms }));

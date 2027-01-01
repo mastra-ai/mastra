@@ -25,8 +25,8 @@ export function sessionRowOwnerKey(userId: string): string {
 export const sessionRowGroupKeys = {
   board: (boardId: string) => `${SESSION_ROW_BOARD_PREFIX}${boardId}`,
   user: 'user',
-  // Each chat platform's key is its name.
-  ...z.enum(CHAT_PLATFORMS).enum,
+  slack: 'slack',
+  discord: 'discord',
   status: (status: (typeof SESSION_ROW_STATUSES)[number]) => `status:${status}`,
   owner: sessionRowOwnerKey,
   all: 'all',

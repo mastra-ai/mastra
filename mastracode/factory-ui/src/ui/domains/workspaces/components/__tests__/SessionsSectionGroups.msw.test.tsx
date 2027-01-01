@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -232,6 +232,21 @@ describe('Sessions sidebar groups', () => {
     await openSessionProperty(user, 'Group');
     expect(screen.getByRole('menuitemcheckbox', { name: 'Discord' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitemcheckbox', { name: 'Slack' })).not.toBeInTheDocument();
+  });
+
+  it('offers no chat platform while the sessions load', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/session-rows`, async () => {
+        await delay('infinite');
+      }),
+    );
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findByRole('button', { name: 'Sessions properties, 1 changed' });
+
+    await openSessionProperty(user, 'Source');
+    expect(screen.getByRole('menuitemradio', { name: 'User' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitemradio', { name: 'Slack' })).not.toBeInTheDocument();
   });
 
   it('says so when every group that has sessions is hidden', async () => {

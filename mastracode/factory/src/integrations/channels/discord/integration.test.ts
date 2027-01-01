@@ -733,12 +733,12 @@ describe('talking to the agent on Discord', () => {
   });
 
   describe('when Discord asks to slow down between the messages of a reply', () => {
-    /** Answers the second post with a 429, once. */
-    const limitSecondPost = (retryAfter: number) => {
+    /** Answers these posts with a 429, counting from 1. */
+    const limitPosts = (limited: number[], retryAfter: number) => {
       let posts = 0;
       discordApi.use(
         http.post(`${API}/channels/:channel/messages`, () =>
-          ++posts === 2
+          limited.includes(++posts)
             ? HttpResponse.json({ message: 'You are being rate limited.', retry_after: retryAfter }, { status: 429 })
             : undefined,
         ),
@@ -748,7 +748,7 @@ describe('talking to the agent on Discord', () => {
 
     it('waits and goes on, with files on the last message only', async () => {
       const { adapter } = await boot();
-      limitSecondPost(0.05);
+      limitPosts([2], 0.05);
       const sent = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY, files } as never);
       const bodies = discord.posts.map(({ body }) => body);
       expect(bodies.length).toBeGreaterThan(1);
@@ -757,9 +757,24 @@ describe('talking to the agent on Discord', () => {
       expect(sent.id).toBe([...discord.messages.keys()].join(','));
     });
 
-    it('gives up at once on a long wait, and takes back what it sent so that a retry posts the reply once', async () => {
+    it('gives up at once on a long wait before the first message', async () => {
       const { adapter } = await boot();
-      limitSecondPost(600);
+      limitPosts([1], 600);
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      expect(discord.posts).toEqual([]);
+    });
+
+    it('goes on where it stopped when a later message fails once', async () => {
+      const { adapter } = await boot();
+      limitPosts([2], 600);
+      await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+      expect(discord.posts).toHaveLength(discord.messages.size);
+    });
+
+    it('takes back what it sent when a later message fails twice, so that a retry posts the reply once', async () => {
+      const { adapter } = await boot();
+      limitPosts([2, 3], 600);
       await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
       expect(discord.posts).toHaveLength(1);
 
@@ -769,7 +784,7 @@ describe('talking to the agent on Discord', () => {
 
     it('throws the error of the post even while Discord leaves the deletes unanswered', async () => {
       const { adapter } = await boot();
-      limitSecondPost(600);
+      limitPosts([2, 3], 600);
       let deletes = 0;
       discordApi.use(
         http.delete(`${API}/channels/:channel/messages/:message`, () => {
