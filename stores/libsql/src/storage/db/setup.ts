@@ -1,4 +1,4 @@
-import type { SqliteClient, SqliteResultSet } from '../../db/client';
+import type { SqliteClient, SqliteResultSet, SqliteStatement } from './client';
 
 type Executor = Pick<SqliteClient, 'execute'>;
 
@@ -28,7 +28,7 @@ export async function setupIsCurrent(
         if (retired && !objects.has(`index:${retired.toLowerCase()}`)) return unchanged;
         const check = missingRows.get(sql);
         if (check && !(await read.execute(check)).rows.length) return unchanged;
-        throw new Error('Knowledge setup requires a write');
+        throw new Error('Schema setup requires a write');
       },
     });
     return true;
@@ -36,4 +36,17 @@ export async function setupIsCurrent(
     // The normal transaction handles retries and reports any persistent error.
     return false;
   }
+}
+
+// Keep the original idempotent batch atomic if any index needs work. Another
+// connection may complete the same setup between the read and the write.
+export async function ensureIndexes(client: SqliteClient, statements: SqliteStatement[]): Promise<void> {
+  const current = await setupIsCurrent(
+    client,
+    async tx => {
+      for (const statement of statements) await tx.execute(statement);
+    },
+    new Map(),
+  );
+  if (!current) await client.batch(statements, 'write');
 }

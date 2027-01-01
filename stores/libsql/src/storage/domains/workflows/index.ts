@@ -82,6 +82,7 @@ import {
   withRunFence,
 } from '../../db/run-fencing';
 import type { RunFenceCheck } from '../../db/run-fencing';
+import { ensureIndexes } from '../../db/setup';
 import { createExecuteWriteOperationWithRetry, safeStringify } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
@@ -660,7 +661,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       ifNotExists: ['first_seq'],
     });
     await withClientWriteLock(this.#client, () =>
-      this.#client.batch(
+      ensureIndexes(
+        this.#client,
         [
           `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_name_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (workflow_name, createdAt DESC)`,
           `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_name_status_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (workflow_name, status, createdAt DESC)`,
@@ -677,7 +679,6 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
           `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_resourceid_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (resourceId, createdAt DESC)`,
           `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_status_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (status, createdAt DESC)`,
         ].map(sql => ({ sql, args: [] })),
-        'write',
       ),
     );
   }
