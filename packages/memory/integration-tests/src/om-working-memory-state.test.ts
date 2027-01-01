@@ -183,6 +183,18 @@ for (const adapter of ['memory', 'libsql']) {
       expect(await turn(other.threadId)).toEqual([expect.stringContaining('Lima'), expect.stringContaining('Paris')]);
     });
 
+    it('keeps the prompt snapshot out of a forced observation from storage', async () => {
+      const { turn, memory, signals, observer } = await setup();
+      await turn();
+      const snapshot = (await signals())[0]!;
+      const om = (await memory.omEngine)!;
+      const result = await om.observe({ ...chat, force: true });
+      expect(result.observed).toBe(true);
+      expect(observer).toHaveLength(1);
+      expect(JSON.stringify(observer)).not.toContain('Indigo');
+      expect(result.record.observedMessageIds).not.toContain(snapshot.id);
+    });
+
     it('does not observe, buffer or charge tokens for a stored snapshot', async () => {
       const { turn, memory, observer, signals } = await setup();
       await turn();

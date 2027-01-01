@@ -18,7 +18,7 @@ export interface HistoryWindowOptions {
   windowTokens: number;
   /** Messages OM never observes; they are dropped and not counted. */
   skip: (message: MastraDBMessage) => boolean;
-  /** Skipped messages the reader still wants back. They are kept but not counted. */
+  /** Rows that belong in history but do not use the token budget. */
   keepUncounted?: (message: MastraDBMessage) => boolean;
 }
 
