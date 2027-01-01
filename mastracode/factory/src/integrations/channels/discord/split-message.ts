@@ -2,8 +2,8 @@ const MESSAGE_MAX = 2000;
 const CODE_END = '\n```';
 /** Longer lines are cut. Shorter than a message, to leave room for the code block to open again above the line. */
 const LINE_MAX = 1900;
-/** What a line isn't cut inside of: links and inline code. */
-const WHOLE = /\[[^\[\]]*\]\([^\s)]*\)|https?:\/\/\S+|`[^`]+`/g;
+/** What a line isn't cut inside of: links, inline code, and what Discord writes in angle brackets, such as mentions. */
+const WHOLE = /\[[^\[\]]*\]\([^\s)]*\)|<[^\s<>]+>|https?:\/\/\S+|`[^`]+`/g;
 
 /**
  * Splits text written in Discord's markdown into messages that fit, between lines where possible. A

@@ -55,7 +55,14 @@ export class GatewayDiscordAdapter extends DiscordAdapter {
   }
 
   override async postMessage(threadId: string, message: AdapterPostableMessage) {
-    return this.#show(threadId, [], message);
+    const parts: Part[] = [];
+    try {
+      return await this.#show(threadId, parts, message);
+    } catch (error) {
+      // A retry posts the whole reply again. Not awaited, since Discord may be slow or down.
+      void Promise.allSettled(parts.map(({ id }) => this.deleteMessage(threadId, id)));
+      throw error;
+    }
   }
 
   override async editMessage(threadId: string, messageId: string, message: AdapterPostableMessage) {

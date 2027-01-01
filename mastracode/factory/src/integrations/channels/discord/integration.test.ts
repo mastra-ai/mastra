@@ -333,15 +333,15 @@ async function boot(adapterOptions?: DiscordAdapterOptions) {
     const customId = JSON.parse(card.body)
       .components.flatMap((row: { components: Array<{ custom_id: string }> }) => row.components)
       .find((button: { custom_id: string }) => button.custom_id.startsWith(action)).custom_id;
-    press(user, customId, where);
+    press(user, customId, where, card.id);
   };
-  const press = (user: string, customId: string, where: { thread?: string; dm?: string } = {}) => {
+  const press = (user: string, customId: string, where: { thread?: string; dm?: string } = {}, messageId = '8999') => {
     gateway!.emit(Events.InteractionCreate, {
       ...place(where),
       id: String(++messages),
       type: 3,
       customId,
-      message: { id: '8999' },
+      message: { id: messageId },
       user: { id: user, username: `user${user}`, bot: false },
       appPermissions: { bitfield: 0n },
       entitlements: [],
@@ -492,12 +492,14 @@ describe('talking to the agent on Discord', () => {
     const factory = await boot();
     await factory.connect('ada', ADA);
     const thread = factory.say(ADA, `${BOT} deploy it`);
-    await factory.wasPosted('tool_approve:call_1', thread);
+    const card = await factory.wasPosted('tool_approve:call_1', thread);
 
     factory.click(ADA, action, { thread });
-    const { body } = await factory.wasPosted(answer);
+    await factory.wasPosted(answer);
     // Discord keeps what an edit leaves out.
-    expect(JSON.parse(body)).toMatchObject({ embeds: [], components: [] });
+    const shown = discord.messages.get(card.id)!;
+    expect(shown).toContain(answer);
+    expect(JSON.parse(shown)).toMatchObject({ embeds: [], components: [] });
   });
 
   it('keeps what tells a late click apart on approval buttons it shortens', async () => {
@@ -755,10 +757,28 @@ describe('talking to the agent on Discord', () => {
       expect(sent.id).toBe([...discord.messages.keys()].join(','));
     });
 
-    it('gives up at once on a long wait', async () => {
+    it('gives up at once on a long wait, and takes back what it sent so that a retry posts the reply once', async () => {
       const { adapter } = await boot();
       limitSecondPost(600);
-      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY } as never)).rejects.toThrow('429');
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      expect(discord.posts).toHaveLength(1);
+
+      await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+      await vi.waitFor(() => expect(shownTexts().join('\n')).toBe(LONG_REPLY));
+    });
+
+    it('throws the error of the post even while Discord leaves the deletes unanswered', async () => {
+      const { adapter } = await boot();
+      limitSecondPost(600);
+      let deletes = 0;
+      discordApi.use(
+        http.delete(`${API}/channels/:channel/messages/:message`, () => {
+          deletes++;
+          return new Promise<never>(() => {});
+        }),
+      );
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      await vi.waitFor(() => expect(deletes).toBe(1));
     });
   });
 

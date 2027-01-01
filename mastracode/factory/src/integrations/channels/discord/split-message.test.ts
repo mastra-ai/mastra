@@ -66,6 +66,8 @@ describe('splitMessage', () => {
       `[the full report of the run](https://x.io/${'r'.repeat(200)})`,
     ],
     ['a link in text without spaces', '报'.repeat(1850), `https://x.io/${'r'.repeat(200)}`],
+    ['a mention in text without spaces', '报'.repeat(1890), '<@123456789012345678>'],
+    ['a link without a preview', '报'.repeat(1850), `<https://x.io/${'r'.repeat(200)}>`],
     ['inline code', 'word '.repeat(378), `\`pnpm --filter ./packages/core test\``],
     ['an emoji made of several characters', 'a'.repeat(1897), '👩‍👩‍👧‍👦'],
   ])('keeps %s in one message', (_what, before, whole) => {
