@@ -1155,6 +1155,8 @@ type AgentThreadRunClaim = {
   produced?: boolean;
   /** Set for a run that takes no thread lease. */
   hold?: ThreadHold;
+  /** Set for a resumed run that has another thread than its caller named. */
+  thread?: AgentThreadIdentityOptions;
   /** Set for a run that gives its thread back in storage itself. */
   threadRelease?: ThreadRelease;
   /**
@@ -5447,9 +5449,10 @@ export class AgentThreadStreamRuntime {
     pubsub?: PubSub,
     cleanupAbortedRun?: () => Promise<boolean>,
     agent?: Pick<Agent<any, any, any, any>, '__getLogger'>,
+    thread?: AgentThreadIdentityOptions,
   ): AgentExecutionOptions<OUTPUT> {
     if (!options.runId) return options;
-    const { threadId, resourceId } = this.#getThreadTarget(options);
+    const { threadId, resourceId } = thread ?? this.#getThreadTarget(options);
     const key = threadId ? this.#threadKey(resourceId, threadId) : undefined;
 
     const state = this.#getState(pubsub);
@@ -8039,7 +8042,7 @@ export class AgentThreadStreamRuntime {
     pubsub?: PubSub,
     registrationOptions?: AgentThreadStrictRegistrationOptions | AgentThreadStreamRegistrationOptions,
   ): Promise<AgentThreadRunRegistered | AgentThreadRunRegistration> | undefined {
-    const { threadId, resourceId } = this.#getThreadTarget(streamOptions);
+    const { threadId, resourceId } = registrationOptions?.thread ?? this.#getThreadTarget(streamOptions);
     const preparedRun = streamOptions.abortSignal
       ? this.#preparedRunsByAbortSignal.get(streamOptions.abortSignal)
       : undefined;

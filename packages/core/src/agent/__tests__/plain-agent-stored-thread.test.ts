@@ -7,7 +7,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { MockMemory } from '../../memory/mock';
 import type { InputProcessor, OutputProcessor } from '../../processors';
-import { RequestContext } from '../../request-context';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { createTool } from '../../tools';
@@ -959,6 +959,57 @@ it.each(
   },
   20_000,
 );
+
+describe.each(['memory', 'the request context'] as const)('an approval that names another thread in %s', way => {
+  const other = { thread: 'other-thread', resource: memory.resource };
+
+  it.each(
+    (['does not exist', 'has a running reply'] as const).flatMap(state =>
+      (['approveToolCall', 'resumeGenerate'] as const).flatMap(method =>
+        (['its own server', 'another server'] as const).map(server => [state, method, server] as const),
+      ),
+    ),
+  )(
+    'that %s continues the reply on its own thread, with %s() on %s',
+    async (state, method, server) => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const store = (await chat.storage.getStore('memory'))!;
+      const { runId, toolCallId } = await askToPay(a);
+      await a.queueMessage('later', target).accepted;
+      const agent = server === 'its own server' ? a : b;
+      const finish = chat.hold('busy');
+      const busy = state === 'has a running reply' ? await agent.stream('busy', { memory: other }) : undefined;
+      const busyText = busy && readAll(busy);
+      const requestContext = new RequestContext([
+        [MASTRA_THREAD_ID_KEY, other.thread],
+        [MASTRA_RESOURCE_ID_KEY, other.resource],
+      ]);
+      const approval = { runId, toolCallId, ...(way === 'memory' ? { memory: other } : { requestContext }) };
+
+      const answer =
+        method === 'approveToolCall'
+          ? await readAll(await agent.approveToolCall(approval))
+          : (await agent.resumeGenerate({ approved: true }, approval)).text;
+
+      expect(answer).toBe('reply to pay');
+      if (busy) {
+        expect(agent.getActiveThreadRunId({ threadId: other.thread, resourceId: other.resource })).toBe(busy.runId);
+        expect(await store.getSignalRun({ threadId: other.thread })).toBe(busy.runId);
+      }
+      finish();
+      expect(await busyText).toBe(busy && 'reply to busy');
+      if (method === 'approveToolCall') {
+        await expect.poll(() => chat.savedTexts(), SOON).toContain('reply to later');
+      }
+      expect(await chat.savedTexts()).toContain('reply to pay');
+      const { messages } = await store.listMessages({ threadId: other.thread });
+      expect(JSON.stringify(messages)).not.toMatch(/pay|later/);
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+    },
+    30_000,
+  );
+});
 
 // Each agent can have a bus of its own, and then only storage knows who started whom.
 it('a tool that calls another agent on the thread of its own reply is refused at once, also over another bus', async () => {

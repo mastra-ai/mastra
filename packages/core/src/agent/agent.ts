@@ -13077,11 +13077,15 @@ export class Agent<
       return snapshot;
     };
     const checkedSnapshot = await checkAnswer(existingSnapshot);
-    const { storedRun, snapshot: resumeSnapshot } = await this.#enterParkedRun(
+    const {
+      storedRun,
+      snapshot: resumeSnapshot,
+      thread: storedThread,
+    } = await this.#enterParkedRun(
       {
         runId,
-        threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
-        resourceId: resolvedScopes.resourceId ?? snapshotMemoryInfo?.resourceId,
+        threadId: resolvedScopes.threadId,
+        resourceId: resolvedScopes.resourceId,
         requestContext: mergedStreamOptions.requestContext ?? new RequestContext(),
       },
       {
@@ -13147,6 +13151,7 @@ export class Agent<
         threadStreamPubSub,
         () => this.#deleteAbortedSuspendedRun(runId),
         this,
+        storedThread,
       );
 
       const result = await this.#prepareAndStartPlainWorkflow({
@@ -13204,7 +13209,7 @@ export class Agent<
           autoResumeSuspendedTools: runAutoResume,
         } as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
-        storedRun?.registration,
+        storedRun && { ...storedRun.registration, thread: storedThread },
       );
 
       return result.result as unknown as MastraModelOutput<OUTPUT>;
@@ -13378,12 +13383,11 @@ export class Agent<
       return snapshot;
     };
     const checkedSnapshot = await checkAnswer(existingSnapshot);
-    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     const { storedRun, snapshot: resumeSnapshot } = await this.#enterParkedRun(
       {
         runId,
-        threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
-        resourceId: resolvedScopes.resourceId ?? snapshotMemoryInfo?.resourceId,
+        threadId: resolvedScopes.threadId,
+        resourceId: resolvedScopes.resourceId,
         requestContext: mergedOptions.requestContext ?? new RequestContext(),
       },
       {
@@ -15935,9 +15939,11 @@ export class Agent<
   /**
    * Claims a parked plain run and takes its thread, when storage can hold it. Called before the approval is used up: a
    * resume that can't have both leaves the run parked. Returns the snapshot to resume from.
+   *
+   * The run still has the thread it parked on, and saves there, also when the caller names another one.
    */
   async #enterParkedRun(
-    { runId, ...thread }: PlainRunThread,
+    { runId, requestContext, ...callerThread }: PlainRunThread,
     resume: {
       method: string;
       snapshot: WorkflowRunState;
@@ -15947,10 +15953,12 @@ export class Agent<
       abortSignal?: AbortSignal;
       memoryConfig?: MemoryConfigInternal;
     },
-  ): Promise<{ storedRun?: StoredPlainRun; snapshot: WorkflowRunState }> {
+  ): Promise<{ storedRun?: StoredPlainRun; snapshot: WorkflowRunState; thread?: AgentThreadIdentityOptions }> {
     const { method, checkAnswer, toolCallId, abortSignal, memoryConfig } = resume;
-    const memory = await this.getMemory({ requestContext: thread.requestContext });
-    const hold = await this.#findStoredHold({ ...thread, memory });
+    const saved = getSnapshotMemoryInfo(resume.snapshot);
+    const { threadId, resourceId } = saved?.threadId ? saved : callerThread;
+    const memory = await this.getMemory({ requestContext });
+    const hold = await this.#findStoredHold({ threadId, resourceId, requestContext, memory });
     if (!hold) return { snapshot: resume.snapshot };
 
     const engine = this.#plainEngine();
@@ -15964,7 +15972,7 @@ export class Agent<
       storedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
       const isReadOnly = withMemoryReadOnlyDefault(memoryConfig, memory)?.readOnly;
       if (!isReadOnly) await storedRun.enter('resume');
-      return { storedRun, snapshot };
+      return { storedRun, snapshot, thread: threadId ? { threadId, resourceId } : undefined };
     } catch (error) {
       await storedRun.releaseUnregistered('parked');
       throw error;
