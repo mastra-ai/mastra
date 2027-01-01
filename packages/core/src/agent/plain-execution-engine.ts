@@ -44,7 +44,7 @@ export const AGENT_RESUME_CLAIM_STALE_MS = 60_000;
 /** How often a running resume renews its claim lease. Several renewals fit in one stale window. */
 const AGENT_RESUME_CLAIM_RENEW_MS = AGENT_RESUME_CLAIM_STALE_MS / 4;
 
-function runIdAlreadyClaimedError({ agentName, runId }: { agentName: string; runId: string }): MastraError {
+export function runIdAlreadyClaimedError({ agentName, runId }: { agentName: string; runId: string }): MastraError {
   return new MastraError({
     id: 'AGENT_RUN_ID_ALREADY_CLAIMED',
     domain: ErrorDomain.AGENT,

@@ -347,7 +347,7 @@ import type { MessageInput, MessageListInput, UIMessageWithMetadata, MastraDBMes
 import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
-import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { PlainAgentExecutionEngine, runIdAlreadyClaimedError } from './plain-execution-engine';
 import { hasSignedInUser, lookUpQueuedUser, queuedUserOf } from './queued-user';
 import { isRunStateKey, restoreRequestContext } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
@@ -15915,13 +15915,40 @@ export class Agent<
     if (!hold) return undefined;
 
     const needsThread = start.needsThread && !(await this.#isInsideOwnRunOn(hold));
-    const fence = await this.#plainEngine().claimRun(runId, this.logger);
+    const storedInput = agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub());
+    const fence = await this.#claimRunId(runId, thread.resourceId, hold, storedInput !== undefined);
+    if (!fence) return undefined;
+
     return this.#createStoredRun(hold, fence, {
       abortSignal,
-      storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+      storedInput,
       wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
       needsThread,
     });
+  }
+
+  /** Resolves `undefined` when a workflow or another agent uses the id. The run then takes the lease. */
+  async #claimRunId(
+    runId: string,
+    resourceId: string | undefined,
+    hold: ThreadHold,
+    isQueued: boolean,
+  ): Promise<ExecutionFence | undefined> {
+    const engine = this.#plainEngine();
+    // Every server starts a queued message under the same id. The others wait to see whether the first one managed to.
+    if (isQueued) return engine.claimRun(runId, this.logger);
+
+    const run = { agentId: this.id, agentName: this.name, runId };
+    await engine.assertRunIdAvailable(this.#plainRunStreamBus(), { ...run, resourceId, resuming: false });
+    try {
+      return await engine.claimRun(runId, this.logger, async () => false);
+    } catch (error) {
+      if (!(error instanceof MastraError) || error.id !== EXECUTION_CONFLICT_ERROR_ID) throw error;
+
+      const isOwnRun = ExecutionFence.getLocalActive(runId)?.agentId === this.id || (await hold.storedRun()) === runId;
+      if (isOwnRun) throw runIdAlreadyClaimedError(run);
+      return undefined;
+    }
   }
 
   /** Whether a run of this agent that has the thread made this call. The thread runtime doesn't know a resumed run yet. */
