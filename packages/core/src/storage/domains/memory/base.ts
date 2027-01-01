@@ -309,7 +309,7 @@ export abstract class MemoryStorage extends StorageDomain {
   async listMessagesByResourceId(_args: StorageListMessagesByResourceIdInput): Promise<StorageListMessagesOutput> {
     throw new Error(
       `Resource-scoped message listing is not implemented by this storage adapter (${this.constructor.name}). ` +
-        `Use an adapter that supports Observational Memory (pg, libsql, mongodb, convex) or disable observational memory.`,
+        `Use an adapter that supports Observational Memory or disable observational memory. See https://mastra.ai/reference/storage/compatibility`,
     );
   }
 
@@ -756,7 +756,10 @@ export abstract class MemoryStorage extends StorageDomain {
       throw error;
     }
 
-    return updatedThread;
+    // Moving the messages can touch the thread's `updatedAt` again. On some stores this read can still
+    // return the previous owner.
+    const stored = await this.getThreadById({ threadId });
+    return stored?.resourceId === resourceId ? stored : updatedThread;
   }
 
   async getResourceById(_: { resourceId: string }): Promise<StorageResourceType | null> {

@@ -12,7 +12,8 @@ import {
 } from '@mastra/core/storage/constants';
 import type { GenericMutationCtx as MutationCtx } from 'convex/server';
 import { mutationGeneric } from 'convex/server';
-import type { GenericId } from 'convex/values';
+import { compareValues } from 'convex/values';
+import type { GenericId, Value } from 'convex/values';
 
 import type { EqualityFilter, RunClaimRequest, StorageRequest, StorageResponse } from '../storage/types';
 import { findBestIndex } from './index-map';
@@ -340,7 +341,7 @@ function parseStoredSnapshot(stored: unknown, runId: string): Record<string, any
   return JSON.parse(JSON.stringify(stored ?? createEmptyWorkflowSnapshot(runId)));
 }
 
-function parseMetadataForMerge(metadata: unknown): Record<string, unknown> {
+function parseMetadataForMerge(metadata: unknown): Record<string, Value> {
   if (metadata == null) return {};
   if (typeof metadata === 'string') {
     try {
@@ -351,7 +352,7 @@ function parseMetadataForMerge(metadata: unknown): Record<string, unknown> {
     }
   }
   if (typeof metadata === 'object' && !Array.isArray(metadata)) {
-    return metadata as Record<string, unknown>;
+    return metadata as Record<string, Value>;
   }
   return {};
 }
@@ -568,6 +569,7 @@ export async function handleTypedOperation(
       return { ok: true };
     }
 
+    case 'compareAndSetThreadMetadata':
     case 'updateThread': {
       if (convexTable !== 'mastra_threads') {
         return { ok: false, error: `Unsupported operation ${request.op} for table ${request.tableName}` };
@@ -577,6 +579,20 @@ export async function handleTypedOperation(
         .query(convexTable)
         .withIndex('by_record_id', (q: any) => q.eq('id', request.id))
         .unique();
+
+      if (request.op === 'compareAndSetThreadMetadata') {
+        if (!existing || (request.resourceId !== undefined && existing.resourceId !== request.resourceId)) {
+          return { ok: true, result: { status: 'missing' } };
+        }
+        // Message saves can advance updatedAt without changing the metadata.
+        const current = parseMetadataForMerge(existing.metadata);
+        if (compareValues(current, parseMetadataForMerge(request.expected)) !== 0) {
+          return { ok: true, result: { status: 'changed' } };
+        }
+        const patch = { metadata: { ...current, ...request.metadata }, updatedAt: request.updatedAt };
+        await ctx.db.patch(existing._id, patch);
+        return { ok: true, result: { status: 'written', thread: { ...existing, ...patch } } };
+      }
 
       if (!existing) {
         return { ok: true, result: null };

@@ -75,36 +75,6 @@ describe('PostgreSQL thread metadata writes across processes', () => {
     expect(metadata).toEqual(expected);
   }
 
-  it('updateThread keeps every key when two processes write concurrently', async () => {
-    const { id } = await createThread();
-    for (let i = 0; i < ROUNDS; i++) {
-      await Promise.all([
-        a.updateThread({ id, metadata: { [`a${i}`]: i } }),
-        b.updateThread({ id, metadata: { [`b${i}`]: i } }),
-      ]);
-    }
-    expectAllKeys((await a.getThreadById({ threadId: id }))?.metadata);
-  });
-
-  it('updateThreadMetadata keeps every key when two processes write whole objects concurrently', async () => {
-    const { id } = await createThread();
-    for (let i = 0; i < ROUNDS; i++) {
-      await Promise.all([
-        a.updateThreadMetadata({ id, update: thread => ({ ...thread.metadata, [`a${i}`]: i }) }),
-        b.updateThreadMetadata({ id, update: thread => ({ ...thread.metadata, [`b${i}`]: i }) }),
-      ]);
-    }
-    expectAllKeys((await a.getThreadById({ threadId: id }))?.metadata);
-  });
-
-  it('updateThread still updates the title alone and rejects a missing thread', async () => {
-    const { id } = await createThread();
-    const updated = await a.updateThread({ id, title: 'renamed' });
-    expect(updated.title).toBe('renamed');
-    expect(updated.metadata).toEqual({ seed: true });
-    await expect(a.updateThread({ id: randomUUID(), title: 'x' })).rejects.toThrow(/not found/);
-  });
-
   it('updateThread leaves non-object metadata untouched on a title-only update', async () => {
     const { id } = await createThread();
     const pool = new Pool({ connectionString });
@@ -144,20 +114,6 @@ describe('PostgreSQL thread metadata writes across processes', () => {
     expect((await a.updateThread({ id, metadata: { x: undefined } })).metadata).toEqual({ seed: true, y: 2 });
     const updated = await a.updateThreadMetadata({ id, update: () => ({ y: undefined }) });
     expect(updated?.metadata).toEqual({ seed: true });
-  });
-
-  it('updateThreadMetadata respects resourceId, missing threads, and no-op updates', async () => {
-    const thread = await createThread('owner');
-    expect(await a.updateThreadMetadata({ id: thread.id, resourceId: 'other', update: () => ({ x: 1 }) })).toBeNull();
-    expect(await a.updateThreadMetadata({ id: randomUUID(), update: () => ({ x: 1 }) })).toBeNull();
-
-    const before = await a.getThreadById({ threadId: thread.id });
-    const unchanged = await a.updateThreadMetadata({ id: thread.id, update: () => undefined });
-    expect(unchanged?.metadata).toEqual({ seed: true });
-    expect(unchanged?.updatedAt).toEqual(before?.updatedAt);
-
-    const merged = await a.updateThreadMetadata({ id: thread.id, resourceId: 'owner', update: () => ({ x: 1 }) });
-    expect(merged?.metadata).toEqual({ seed: true, x: 1 });
   });
 
   it('updateThreadMetadata rejects a stale fence', async () => {

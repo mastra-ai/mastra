@@ -18,6 +18,7 @@ export interface KnowledgeImportDeclaration {
   /** Stable ID at the source, never the title. */
   sourceId: string;
   kind?: string;
+  /** A blank title keeps the current name. New pages use the last unescaped path segment, then the key or full source ID. */
   title: string;
   /** The parent's `sourceId`, or null/absent for the binding's target top. */
   parent?: string | null;

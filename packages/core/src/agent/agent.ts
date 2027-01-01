@@ -10554,6 +10554,7 @@ export class Agent<
       { ...loopOptions, runId: mergedOptions.runId, actor } as AgentExecutionOptions<OUTPUT>,
       threadStreamPubSub,
       () => this.#deleteAbortedSuspendedRun(mergedOptions.runId!),
+      this,
     );
 
     const executeOptions = {
@@ -11014,8 +11015,10 @@ export class Agent<
     status: 'completed' | 'failed';
     /** The dispatching run's request context, so a woken run resolves model, instructions and memory as it did. */
     requestContext?: RequestContext;
+    /** False when the result was not saved to the thread here, so the notice must not say it replaced the placeholder. */
+    resultSaved?: boolean;
   }): Promise<void> {
-    const { threadId, resourceId, taskId, toolCallId, toolName, status } = params;
+    const { threadId, resourceId, taskId, toolCallId, toolName, status, resultSaved = true } = params;
     if (this.#mastra?.backgroundTaskManager?.config.notifyAgentOnFinish === false) return;
     if (this.__untilIdleHandlesBackgroundTask(threadId, resourceId, taskId)) return;
     const outcome = status === 'completed' ? 'completed' : 'failed';
@@ -11030,7 +11033,10 @@ export class Agent<
       contents:
         `Background task ${taskId} for tool call ${toolCallId} (${toolName}) has ${outcome}. ` +
         `It ran as a background task: when called, the tool returned only a placeholder with the task id, and ` +
-        `that placeholder has now been replaced with the task's ${status === 'completed' ? 'result' : 'error'}. ` +
+        (resultSaved
+          ? `that placeholder has now been replaced with the task's ${status === 'completed' ? 'result' : 'error'}. `
+          : `the task's ${status === 'completed' ? 'result' : 'error'} may not be in this conversation, so the ` +
+            `placeholder can still show it running. `) +
         `Earlier messages saying it was running, and the task id they quoted, were correct; don't correct them. ` +
         `Tell the user the outcome. Do not call the tool again for it.`,
       attributes: { taskId, toolCallId, toolName, status },
@@ -12924,6 +12930,7 @@ export class Agent<
         { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
         () => this.#deleteAbortedSuspendedRun(runId),
+        this,
       );
 
       const result = await this.#prepareAndStartPlainWorkflow({

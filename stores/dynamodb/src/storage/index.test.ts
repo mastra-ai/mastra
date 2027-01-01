@@ -257,7 +257,17 @@ describe('DynamoDBStore', () => {
         credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
       },
     }),
-    { workflowResultsNoopWhenRunMissing: false },
+    {
+      workflowResultsNoopWhenRunMissing: false,
+      // Core's default moves a thread through `saveThread`, then its messages.
+      threadOwnerCheck: false,
+      atomicThreadMove: false,
+      // Reads an item, changes it and writes it back, without a condition.
+      atomicThreadUpdates: false,
+      atomicResourceUpdates: false,
+      // Replaces a stored message without reading it.
+      savedMessagesKeepCreatedAt: false,
+    },
   );
 
   // Pre-configured client acceptance tests

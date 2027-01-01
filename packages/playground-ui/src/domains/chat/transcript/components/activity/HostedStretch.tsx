@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { argsSoFar } from '../../services/streamed-args';
 import { ToolBody, toolHasBody } from '../tool/ToolBody';
 import { reasoningWithState, toolFromInvocationPart } from '../transcript-parts';
 import type { MessagePart } from '../transcript-parts';
@@ -21,7 +22,7 @@ function activityMember(member: StretchMember, part: HostedPart | undefined): Ac
       kind: 'call',
       key: member.key,
       toolName: tool.toolName,
-      args: tool.args,
+      args: argsSoFar(tool),
       status: tool.status,
       row: <StretchToolRow tool={tool} />,
       body: toolHasBody(tool, command) ? <ToolBody tool={tool} command={command} /> : undefined,
@@ -36,8 +37,8 @@ function activityMember(member: StretchMember, part: HostedPart | undefined): Ac
 
 function callState(member: StretchMember): ActivityCallState[] {
   if (member.kind !== 'tool') return [];
-  const { toolName, args, status } = toolFromInvocationPart(member.part, member.runtime, member.messageCreatedAt);
-  return [{ toolName, args, status }];
+  const tool = toolFromInvocationPart(member.part, member.runtime, member.messageCreatedAt);
+  return [{ toolName: tool.toolName, args: argsSoFar(tool), status: tool.status }];
 }
 
 /**

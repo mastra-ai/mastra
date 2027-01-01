@@ -16,6 +16,7 @@ import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../
 import { createAppRoutes } from '../router';
 import type { IntakeConfig, IntakeSourceBinding } from '../domains/factory/services/intake';
 import type { PlatformProviderConnection } from '../domains/factory/services/platformConnect';
+import { nameView } from './boardLayoutQueries';
 import { linearProjects, wireSourceCards } from './fixtures/boardSourceFilters';
 import {
   docsWatchId,
@@ -91,18 +92,17 @@ function stubHostedSources() {
 
 async function selectMany(name: string, options: string[]) {
   const user = userEvent.setup();
-  for (const option of options) await togglePropertyOption(user, 'Board properties', name, new RegExp(option));
+  for (const option of options) await togglePropertyOption(user, 'Filter', name, new RegExp(option));
 }
 
 async function saveAsView() {
   const user = userEvent.setup();
-  await openPropertiesMenu(user, 'Board properties');
-  await user.click(screen.getByRole('menuitem', { name: 'Save as view' }));
-  await user.click(await screen.findByRole('button', { name: 'Save view' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await nameView(user);
 }
 
 async function intakeSourceOptions() {
-  await openPropertySubmenu(userEvent.setup(), 'Board properties', 'Intake source');
+  await openPropertySubmenu(userEvent.setup(), 'Filter', 'Intake source');
   return screen.getAllByRole('menuitemcheckbox').map(option => option.textContent);
 }
 
@@ -252,7 +252,7 @@ describe('Board source and Linear project filters', () => {
       await screen.findByText('DocsWatch: new documentation request');
       await waitForMutationsIdle(first.client);
       const user = userEvent.setup();
-      await openPropertiesMenu(user, 'Board properties');
+      await openPropertiesMenu(user, 'Filter');
       expect(screen.queryByRole('menuitem', { name: /^Linear project/ })).not.toBeInTheDocument();
       await closePropertiesMenus(user);
       await selectMany('Intake source', ['Linear']);
@@ -312,10 +312,10 @@ describe('Board source and Linear project filters', () => {
     await waitForMutationsIdle(view.client);
     await expectPortalView();
     const user = userEvent.setup();
-    await openPropertiesMenu(user, 'Board properties');
+    await openPropertiesMenu(user, 'Filter');
     expect(screen.getByRole('menuitem', { name: /^Linear project\s*Customer Portal$/ })).toBeInTheDocument();
     await closePropertiesMenus(user);
-    await togglePropertyOption(user, 'Board properties', 'Linear project', 'Customer Portal');
+    await togglePropertyOption(user, 'Filter', 'Linear project', 'Customer Portal');
     expect(view.router.state.location.search).not.toContain('linearProject=');
     expect(view.router.state.location.search).toContain('label=feature');
   });

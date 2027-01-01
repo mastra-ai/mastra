@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { knowledgeNulStateProblem } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeImporterBindingRecord,
   KnowledgeImporterFlushRecord,
@@ -17,6 +18,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+import { setupIsCurrent } from '../../db/setup';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -36,6 +38,8 @@ export const LIBSQL_KNOWLEDGE_IMPORTER_TABLES = {
 } as const;
 
 const T = LIBSQL_KNOWLEDGE_IMPORTER_TABLES;
+const insertGuard = `INSERT OR IGNORE INTO "${T.guard}" (id, activePath, generation) VALUES (1, 'new', 1)`;
+const missingGuard = new Map([[insertGuard, `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM "${T.guard}" WHERE id = 1)`]]);
 
 export const KNOWLEDGE_PAGE_FILLS_DDL = [
   `CREATE TABLE IF NOT EXISTS "${T.pageFills}" (
@@ -149,7 +153,7 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     firstWriteAt INTEGER
   )`,
   // The writer guard's one row: the exported DDL has to provision it too, so init can be skipped.
-  `INSERT OR IGNORE INTO "${T.guard}" (id, activePath, generation) VALUES (1, 'new', 1)`,
+  insertGuard,
 ];
 
 type RunStateReason = 'not_found' | 'not_running' | 'generation' | 'stale_guard' | 'seq';
@@ -233,6 +237,7 @@ type OptionalNodeColumn = (typeof OPTIONAL_NODE_COLUMNS)[number];
  * transaction already excludes every other writer, so `lockWriterGuard` only reads the row.
  */
 export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
+  readonly #inTransaction: boolean;
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
@@ -240,12 +245,14 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #inTransaction: boolean;
 
   constructor(config: {
+    inTransaction?: boolean;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean };
     /** Whether this client runs inside a transaction, which page fills need. */
     inTransaction?: boolean;
   }) {
+    this.#inTransaction = config.inTransaction ?? false;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
@@ -265,7 +272,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   }
 
   async init(): Promise<void> {
-    await this.#transaction(async tx => {
+    const setup = async (tx: Executor) => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
@@ -274,7 +281,10 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
           await tx.execute(`ALTER TABLE "${T.nodes}" ADD COLUMN ${column} TEXT`);
         }
       }
-    });
+    };
+    if (this.#inTransaction || !(await setupIsCurrent(this.#read, setup, missingGuard))) {
+      await this.#transaction(setup);
+    }
     // Only once the columns are committed: a rolled-back init must leave the next write checking again.
     this.#provisioned.importerNodeColumns = true;
   }
@@ -905,6 +915,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     return out;
   }
   async setState(bindingId: string, state: Record<string, string>) {
+    const problem = knowledgeNulStateProblem(state);
+    if (problem) throw new TypeError(problem);
     const keys = Object.keys(state);
     if (keys.length === 0) return;
     await this.#transaction(async tx => {

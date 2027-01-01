@@ -460,6 +460,76 @@ describe('buildGitLabVersionControl', () => {
     expect(approve.mock.invocationCallOrder[0]!).toBeLessThan(createNote.mock.invocationCallOrder[0]!);
   });
 
+  describe('an approval whose comment fails', () => {
+    const approval = {
+      connection: CONNECTION,
+      sourceId: 'acme/app',
+      pullRequestId: '17',
+      event: 'approve' as const,
+      body: ' Approved with note ',
+      commitId: 'head-sha',
+    };
+    const approvedBy = (id: number, username: string) => ({
+      approved: true,
+      approved_by: [{ user: { id, username } }],
+    });
+
+    /** GitLab once the first call's approval is on record: it refuses a second one. */
+    function approvedOnce() {
+      const result = setup();
+      const approve = vi
+        .spyOn(result.api, 'approveMergeRequest')
+        .mockResolvedValueOnce(mergeRequest())
+        .mockRejectedValue(new GitLabApiError('401 Unauthorized', 401));
+      vi.spyOn(result.api, 'getCurrentUser').mockResolvedValue({ id: 3, username: 'factory' });
+      const approvals = vi.spyOn(result.api, 'getMergeRequestApprovals').mockResolvedValue(approvedBy(3, 'factory'));
+      const listNotes = vi
+        .spyOn(result.api, 'listMergeRequestNotes')
+        .mockResolvedValue([note({ id: 93, body: 'Other' })]);
+      const createNote = vi.spyOn(result.api, 'createMergeRequestNote');
+      return { ...result, approve, approvals, listNotes, createNote };
+    }
+
+    it('fails the call, and a repeated call posts only the comment', async () => {
+      const { versionControl, approve, createNote } = approvedOnce();
+      createNote
+        .mockRejectedValueOnce(new GitLabApiError('Bad gateway', 502))
+        .mockResolvedValueOnce(note({ id: 94, body: 'Approved with note' }));
+      await expect(versionControl.createReview(approval)).rejects.toMatchObject({
+        status: 502,
+        message: expect.stringMatching(/recorded the approval but not its comment: Bad gateway.*Call again/),
+      });
+      await expect(versionControl.createReview(approval)).resolves.toMatchObject({
+        state: 'approved',
+        body: 'Approved with note',
+      });
+      expect(approve).toHaveBeenCalledTimes(2);
+      expect(createNote).toHaveBeenCalledTimes(2);
+    });
+
+    it('finds a comment that was posted although its response was lost', async () => {
+      const { versionControl, listNotes, createNote } = approvedOnce();
+      createNote.mockRejectedValue(new GitLabApiError('timeout', null));
+      listNotes.mockResolvedValueOnce([]).mockResolvedValue([note({ id: 94, body: 'Approved with note' })]);
+      await expect(versionControl.createReview(approval)).resolves.toMatchObject({ body: 'Approved with note' });
+      await expect(versionControl.createReview(approval)).resolves.toMatchObject({ body: 'Approved with note' });
+      expect(createNote).toHaveBeenCalledOnce();
+      expect(listNotes).toHaveBeenLastCalledWith('acme/app', 17, { sort: 'desc' });
+    });
+
+    it.each([
+      ['someone else approved', 401, approvedBy(4, 'carol')],
+      ['nobody approved', 401, { approved: false, approved_by: [] }],
+      ['the head moved after its own approval', 409, approvedBy(3, 'factory')],
+    ])('still refuses an approval when %s', async (_, status, approvals) => {
+      const result = approvedOnce();
+      result.approve.mockReset().mockRejectedValue(new GitLabApiError('refused', status));
+      result.approvals.mockResolvedValue(approvals);
+      await expect(result.versionControl.createReview(approval)).rejects.toMatchObject({ status, message: 'refused' });
+      expect(result.createNote).not.toHaveBeenCalled();
+    });
+  });
+
   it('reads synthetic approval and comment reviews by ID and returns null for missing reviews', async () => {
     const result = setup();
     const approvals = vi.spyOn(result.api, 'getMergeRequestApprovals').mockResolvedValue({

@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ''
   upgrade-npm:
-    description: 'Install npm@latest globally (needed for npm 11.5.1+ OIDC trusted publishing)'
+    description: 'Install a pinned npm globally (11.5.1+ is needed for OIDC trusted publishing)'
     required: false
     default: 'false'
   package-json-file:
@@ -86,7 +86,8 @@ runs:
     - name: Ensure npm 11.5.1+ for OIDC
       if: ${{ inputs.upgrade-npm == 'true' }}
       shell: bash
-      run: npm install -g npm@latest
+      # Pinned: this runs in jobs that can publish to npm. Keep in step with npm-publish.yml.
+      run: npm install -g npm@12.2.3
 
     # A published disk is sealed and hash-checked, never a cache captured mid-write: nothing to reset.
     - name: Reset corrupt pnpm store cache

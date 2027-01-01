@@ -1,26 +1,23 @@
-import type { PullRequestStatus } from '@mastra/client-js';
 import { createContext } from 'react';
 import type { ReactNode } from 'react';
 
 import type { WorkspacePanelSize } from '../thread/workspace-viewer/layout';
-import type { RepositoryProvider } from '@/ds/components/RepositoryList/repository-list';
-
-/** The pull request the branch opened: drawn on the line where the branch meets its base. */
-export interface WorkspaceChangeRequest {
-  badge: ReactNode;
-  status: PullRequestStatus | undefined;
-}
 
 export interface WorkspaceSectionSlots {
-  repository?: { slug: string; provider: RepositoryProvider };
-  changeRequest?: WorkspaceChangeRequest;
+  /** The slug of the repository the session works in. */
+  repository?: string;
 }
 
 export type WorkspaceSlot = (slots?: WorkspaceSectionSlots) => ReactNode;
 
 export interface WorkspacePanelPage {
   subject: (lead: ReactNode | undefined) => ReactNode;
-  overview: (workspace: WorkspaceSlot | undefined) => ReactNode;
+  /** The body of the panel's first card. */
+  overview: () => ReactNode;
+  /** Who works in the thread, e.g. "Code agent". */
+  agentName?: string;
+  /** The cards under it. `workspace` draws the thread's branch and changes, where the host shows workspaces. */
+  panels?: (workspace: WorkspaceSlot | undefined) => ReactNode;
 }
 
 export interface WorkspacePanelApi {
@@ -32,6 +29,9 @@ export interface WorkspacePanelApi {
   canDock: boolean;
   docked: boolean;
   hasDocked: boolean;
+  /** The docked card's size; undefined until its content first sets one. */
+  cardSize?: WorkspacePanelSize;
+  setCardSize: (size: WorkspacePanelSize) => void;
   /** Whether the overview may read changes without waking an idle sandbox nobody asked for. */
   readsChanges: boolean;
   page?: WorkspacePanelPage;
@@ -42,6 +42,7 @@ export interface WorkspacePanelApi {
 export type WorkspaceViewerRenderer = (props: {
   panel: WorkspacePanelApi;
   visible: boolean;
+  /** Keeps its identity between renders. */
   onSizeChange: (size: WorkspacePanelSize) => void;
 }) => ReactNode;
 

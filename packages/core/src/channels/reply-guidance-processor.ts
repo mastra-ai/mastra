@@ -43,7 +43,7 @@ export class ChannelReplyGuidanceProcessor implements Processor {
     if (!requestContext?.get('channel')) {
       if (!canReply) return undefined;
       content = [
-        `Post to that thread with \`${REPLY_TOOL_NAME}\`. This request came from outside it, so don't post an opener or progress there; post the outcome when the people in the thread asked for this work or are waiting on it, or when you're asked to. Don't write a note about what you posted.`,
+        `Post to that thread with \`${REPLY_TOOL_NAME}\`. This run wasn't started by a message in it, so don't post an opener. Post the outcome when the people in the thread asked for this work or are waiting on it, or when you're asked to. When an update wakes you, first check who moved the work forward. If it was someone in the thread (they pushed, reviewed, approved or merged it), they already know: end with an empty message, unless they now have to do something they can't already see. If you or a session you started moved it forward (a problem found or solved, a step finished, a blocker, a delay) and they are waiting to hear, post one short line on where it stands, then carry on. Don't save that for the outcome, and say what isn't pushed or checked yet instead of waiting until it is. Stay quiet when you already posted it or it changes nothing for them. When a person prompts you from outside the thread, keep progress out of it. Don't write a note about what you posted.`,
       ];
     } else if (canReply) {
       content = [

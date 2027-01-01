@@ -57,7 +57,13 @@ describeIntegration('OracleStore shared storage suite', () => {
   });
 
   createWorkflowsTests({ storage: store, workflowResultsNoopWhenRunMissing: false });
-  createMemoryTest({ storage: store });
+  createMemoryTest({
+    storage: store,
+    capabilities: {
+      // A new resource has no row to lock, so the later of two first writes replaces the other.
+      atomicResourceUpdates: false,
+    },
+  });
   createScoresTest({ storage: store, capabilities: { listScoresBySpan: true, toolMocks: false } });
   createObservabilityTests({ storage: store });
   createAgentsTests({ storage: store });

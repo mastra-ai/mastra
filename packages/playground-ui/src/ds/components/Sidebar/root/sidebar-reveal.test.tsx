@@ -2,15 +2,19 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { Panel } from 'react-resizable-panels';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Sidebar, SidebarProvider } from '../index';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
+import { ThinkingLevelRamp } from '@/ds/components/ThinkingLevel';
 import { AppShell } from '@/ds/new/layout/app-shell';
+import { PanelGroup } from '@/lib/resize/panel-group';
+import { PanelSeparator } from '@/lib/resize/separator';
+import '@/test/inert-resize-observer';
 
 const PANEL_WIDTH = 300;
 
 beforeAll(() => {
-  Element.prototype.getAnimations ??= () => [];
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -53,6 +57,8 @@ function renderApp(page: ReactNode = <p>Agent overview</p>, banner?: ReactNode) 
 }
 
 function touch(type: 'touchstart' | 'touchmove' | 'touchend', target: Element, x: number, timeStamp: number, y = 300) {
+  // Browsers report a finger landing as a pointer press first, then as a touch.
+  if (type === 'touchstart') fireEvent.pointerDown(target, { clientX: x, clientY: y, pointerType: 'touch' });
   const event = new Event(type, { bubbles: true, cancelable: true });
   const point = { identifier: 1, clientX: x, clientY: y };
   Object.defineProperties(event, {
@@ -71,6 +77,19 @@ function swipe(target: Element, moves: Array<[x: number, timeStamp: number]>, re
   touch('touchend', target, moves[moves.length - 1][0], release);
 }
 
+function swipeRightPastHalfway(target: Element) {
+  swipe(
+    target,
+    [
+      [20, 0],
+      [30, 16],
+      [100, 200],
+      [200, 400],
+    ],
+    420,
+  );
+}
+
 const navigation = () => screen.queryByRole('dialog', { name: 'Navigation' });
 const trigger = () => screen.getByRole('button', { name: 'Open navigation menu' });
 const scrim = () => screen.getByRole('button', { name: 'Close navigation menu', hidden: true });
@@ -79,16 +98,7 @@ describe('Sidebar mobile reveal', () => {
   describe('when the page is dragged right past halfway and released', () => {
     it('opens navigation', () => {
       renderApp();
-      swipe(
-        screen.getByText('Agent overview'),
-        [
-          [20, 0],
-          [30, 16],
-          [100, 200],
-          [200, 400],
-        ],
-        420,
-      );
+      swipeRightPastHalfway(screen.getByText('Agent overview'));
 
       expect(navigation()).not.toBeNull();
     });
@@ -178,6 +188,49 @@ describe('Sidebar mobile reveal', () => {
       touch('touchend', strip, 60, 20);
 
       expect(move.defaultPrevented).toBe(false);
+      expect(navigation()).toBeNull();
+    });
+  });
+
+  describe('when the page is laid out in resizable panels', () => {
+    const panels = (
+      <PanelGroup>
+        <Panel>Agent overview</Panel>
+        <PanelSeparator />
+        <Panel>Agent settings</Panel>
+      </PanelGroup>
+    );
+
+    it('opens navigation from a swipe on a panel', () => {
+      renderApp(panels);
+      swipeRightPastHalfway(screen.getByText('Agent overview'));
+
+      expect(navigation()).not.toBeNull();
+    });
+
+    it('leaves a swipe on the resize handle to the panels', () => {
+      renderApp(panels);
+      swipeRightPastHalfway(screen.getByRole('separator'));
+
+      expect(navigation()).toBeNull();
+    });
+  });
+
+  describe('when the swipe starts on a slider that lets the page scroll vertically', () => {
+    it('moves the slider instead of opening navigation', () => {
+      renderApp(
+        <ThinkingLevelRamp
+          label="Thinking"
+          value="low"
+          options={[
+            { value: 'low', label: 'Low' },
+            { value: 'high', label: 'High' },
+          ]}
+          onChange={vi.fn()}
+        />,
+      );
+      swipeRightPastHalfway(screen.getByText('Low'));
+
       expect(navigation()).toBeNull();
     });
   });

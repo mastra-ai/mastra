@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
 import { createAppRoutes } from '../router';
-import { stageToggle } from './boardLayoutQueries';
+import { pickLayout, stageToggle } from './boardLayoutQueries';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
 
 function renderBoard() {
@@ -72,6 +72,17 @@ describe('Default grouped issue list', () => {
     const row = await within(triage).findByRole('article', { name: 'Moved recently' });
 
     expect(within(row).getByRole('link', { name: /^Manual: ?Moved recently$/ })).toBeVisible();
+  });
+
+  it('counts a phase the same way in the list and in the columns', async () => {
+    renderBoard();
+    const user = userEvent.setup();
+    const triageCount = '2 of 2 visible board tasks in Triage';
+    expect(await screen.findByRole('img', { name: triageCount })).toHaveTextContent('2');
+
+    await pickLayout(user, 'Board');
+    await screen.findByRole('group', { name: 'Board columns' });
+    expect(screen.getByRole('img', { name: triageCount })).toHaveTextContent('2');
   });
 
   it('collapses groups independently and expands them with the keyboard', async () => {

@@ -48,7 +48,13 @@ if (!deploymentUrl || !adminKey) {
     ...(storageFunction ? { storageFunction } : {}),
   });
 
-  createTestSuite(store, { listScoresBySpan: false, workflowResultsNoopWhenRunMissing: false });
+  createTestSuite(store, {
+    listScoresBySpan: false,
+    workflowResultsNoopWhenRunMissing: false,
+    // Core's default moves a thread through `saveThread`, then its messages.
+    threadOwnerCheck: false,
+    atomicThreadMove: false,
+  });
 
   // Pre-configured client acceptance tests
   createClientAcceptanceTests({

@@ -2,6 +2,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { StoreOperations, TABLE_CONFIGS, TABLE_SPANS, TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { StorageColumn, TABLE_NAMES, CreateIndexOptions } from '@mastra/core/storage';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { retryDeadlock } from '../../db/run-fencing';
 import { indexKey, loadSchemaSnapshot } from '../../db/schema-snapshot';
 import type { SchemaSnapshot } from '../../db/schema-snapshot';
 import {
@@ -315,9 +316,13 @@ export class StoreOperationsMySQL extends StoreOperations {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`Retention batch limit must be a positive safe integer; received ${limit}`);
     }
-    const [result] = await this.pool.execute(
-      `DELETE FROM ${formatTableName(tableName, this.database)} WHERE ${quoteIdentifier(column, 'column name')} < ? ORDER BY ${quoteIdentifier(column, 'column name')} LIMIT ${limit}`,
-      [cutoff],
+    // The delete locks the index entry before the row, and an update of the same row locks them the
+    // other way round.
+    const [result] = await retryDeadlock(() =>
+      this.pool.execute(
+        `DELETE FROM ${formatTableName(tableName, this.database)} WHERE ${quoteIdentifier(column, 'column name')} < ? ORDER BY ${quoteIdentifier(column, 'column name')} LIMIT ${limit}`,
+        [cutoff],
+      ),
     );
     return Number((result as { affectedRows?: number }).affectedRows ?? 0);
   }

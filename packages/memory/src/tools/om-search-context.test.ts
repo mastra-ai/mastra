@@ -211,6 +211,21 @@ describe('execution-time recall search context', () => {
     expect(text.reduce((sum, value) => sum + estimateTokenCount(value), 0)).toBeLessThanOrEqual(2000);
   });
 
+  const visibleAdvice =
+    'Every match this search found is already in context. Use those references or read their source messages before searching again.';
+
+  it('points to visible matches without suggesting another search below the candidate limit', async () => {
+    const { memory, search } = setup([hit('known', 'known evidence')]);
+    const result = await searchMessagesForResource({
+      memory,
+      resourceId,
+      query: 'topic',
+      currentMessages: [resultMessage(await search())],
+    });
+    expect(result.results).toContain(visibleAdvice);
+    expect(result.results).not.toContain('history is exhausted');
+  });
+
   it.each([10, 20])('bounds backfill at five times limit=%s even when every candidate is covered', async topK => {
     const hits = Array.from({ length: 120 }, (_, i) => hit(`known-${i}`, `known evidence ${i}`));
     const current = await Promise.all(hits.map(async value => resultMessage(await setup([value]).search())));
@@ -226,6 +241,37 @@ describe('execution-time recall search context', () => {
     expect(vi.mocked(memory.searchMessages!).mock.calls.map(([args]) => args.topK)).toEqual([topK, topK * 5]);
     expect(result.count).toBe(topK * 5);
     expect(excerpts(result.results)).toEqual([]);
+    expect(result.results).toContain(visibleAdvice);
+    expect(result.results).not.toContain('history is exhausted');
+  });
+
+  it('points to visible groups even when several vector rows collapse into each group', async () => {
+    const groups = Array.from({ length: 40 }, (_, i) => hit(`known-${i}`, `known evidence ${i}`));
+    const rows = groups.flatMap(group =>
+      Array.from({ length: 5 }, () => ({
+        score: 1,
+        metadata: { resource_id: resourceId, thread_id: threadId, group_id: group.groupId, text: group.text },
+      })),
+    );
+    const query = vi.fn(async ({ topK }: { topK: number }) => rows.slice(0, topK));
+    const memory = new Memory({ storage: new InMemoryStore() });
+    Object.defineProperty(memory, 'vector', { value: { query, createIndex: vi.fn(), isSelfEmbedding: true } });
+    const currentMessages = await Promise.all(
+      groups.slice(0, 10).map(async group => resultMessage(await setup([group]).search())),
+    );
+    const result = await searchMessagesForResource({ memory, resourceId, query: 'topic', currentMessages });
+    expect(query.mock.calls.map(([args]) => args.topK)).toEqual([10, 50]);
+    expect(result.count).toBe(10);
+    expect(result.results).toContain(visibleAdvice);
+    expect(result.results).not.toContain('history is exhausted');
+  });
+
+  it('keeps the warning for a mix of visible matches and fewer new excerpts than requested', async () => {
+    const known = hit('known', 'known evidence');
+    const previous = await setup([known]).search();
+    const result = await setup([known, hit('fresh', 'new evidence')]).search([resultMessage(previous)]);
+    expect(excerpts(result.results)).toEqual(['new evidence']);
+    expect(result.results).not.toContain(visibleAdvice);
     expect(result.results).toContain('Backfill is bounded; fewer excerpts do not mean history is exhausted.');
   });
 

@@ -17,6 +17,7 @@ import type { PaginationInfo } from '@mastra/core/storage';
 // Copied from packages/core/src/storage/domains/memory/queue-thread.ts, which @mastra/core 1.86 lacks.
 const PENDING_QUEUE_THREAD_PREFIX = 'mastra-queue:pending:';
 const TAKEN_QUEUE_THREAD_PREFIX = 'mastra-queue:taken:';
+const QUEUED_QUEUE_THREAD_PREFIX = 'mastra-queue:queued:';
 
 /**
  * Whether a stored row sits in `threadId`'s own signal queue. Saving a queued signal moves its row
@@ -25,7 +26,8 @@ const TAKEN_QUEUE_THREAD_PREFIX = 'mastra-queue:taken:';
 export function isOwnQueuedSignalRow(stored: Pick<MastraDBMessage, 'threadId'>, threadId: string): boolean {
   return (
     stored.threadId === PENDING_QUEUE_THREAD_PREFIX + threadId ||
-    stored.threadId === TAKEN_QUEUE_THREAD_PREFIX + threadId
+    stored.threadId === TAKEN_QUEUE_THREAD_PREFIX + threadId ||
+    stored.threadId === QUEUED_QUEUE_THREAD_PREFIX + threadId
   );
 }
 
@@ -97,6 +99,8 @@ export type GeneratedMessagePersistenceInput = {
   requireThreadCreation?: boolean;
   /** @internal Store the messages without writing semantic recall vectors; the SemanticRecall processor writes them. */
   skipVectors?: boolean;
+  /** @internal Message-list timestamps record run order; server defaults must append. */
+  generatedTimestampSource?: 'message-list' | 'server';
 };
 
 export const MASTRA_THREAD_BRANCH_METADATA_KEY = '__mastra_thread_branch';
@@ -193,6 +197,7 @@ export async function persistGeneratedMessages(
       thread: _thread,
       requireThreadCreation: _requireThreadCreation,
       skipVectors: _skipVectors,
+      generatedTimestampSource: _generatedTimestampSource,
       ...saveInput
     } = input;
     return memory.saveMessages(saveInput);
@@ -206,6 +211,7 @@ export async function persistGeneratedMessages(
       thread: _thread,
       requireThreadCreation: _requireThreadCreation,
       skipVectors: _skipVectors,
+      generatedTimestampSource: _generatedTimestampSource,
       ...saveInput
     } = input;
     return memory.saveMessages(saveInput);
@@ -231,6 +237,7 @@ export async function persistMessagesWithThreadCreation(
       thread: _thread,
       requireThreadCreation: _requireThreadCreation,
       skipVectors: _skipVectors,
+      generatedTimestampSource: _generatedTimestampSource,
       ...saveInput
     } = input;
     return memory.saveMessages(saveInput);

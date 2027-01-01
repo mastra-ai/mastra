@@ -28,6 +28,7 @@ import { RequestContext } from '../request-context';
 import type { ApiRoute } from '../server/types';
 import type { AgentChunkType } from '../stream/types';
 import { createTool } from '../tools/tool';
+import { abortableSleep } from '../workflows/utils';
 import { WORKSPACE_TOOLS } from '../workspace/constants';
 import { CompositeFilesystem } from '../workspace/filesystem/composite-filesystem';
 import type { WorkspaceFilesystem } from '../workspace/filesystem/filesystem';
@@ -51,6 +52,8 @@ import {
   stripToolPrefix,
 } from './formatting';
 import type { PostedApprovalTool } from './formatting';
+import { runGatewayLoop } from './gateway-loop';
+import type { StartGatewaySession } from './gateway-loop';
 import { ChatChannelGenerativeUIProcessor, GENERATIVE_UI_PROCESSOR_ID, RENDER_CARD_TOOL_NAME } from './generative-ui';
 import {
   buildInlineMediaCheck,
@@ -133,8 +136,12 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
  * the card answered, so this only bounds how long that state is reused.
  */
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
+/** Longest that runs wait for channels to start, counted from the start, before they go on without them. */
+const START_WAIT_MS = 10_000;
 /** Longest a tool's outcome waits for the Approve click's own card edit to land. */
 const APPROVAL_EDIT_WAIT_MS = 5_000;
+/** How long a tool call's running card stays findable by another process; covers a slow approval. */
+const RUNNING_TOOL_CARD_TTL_MS = 24 * 60 * 60_000;
 
 /**
  * Resume errors meaning the card's approval can no longer be applied: the run
@@ -269,6 +276,8 @@ export class AgentChannels {
   private chat: Chat | null = null;
   /** Stored initialization promise so webhook handlers can await readiness on serverless cold starts. */
   private initPromise: Promise<void> | null = null;
+  /** Settles when the start ends or `START_WAIT_MS` after it began: with its Redis down, a custom `state` retries forever. */
+  private startSettled?: Promise<void>;
   private agent!: ChannelAgent;
   private dispatchAgent?: ChannelAgent;
   private logger?: IMastraLogger;
@@ -688,12 +697,16 @@ export class AgentChannels {
   /**
    * Initialize the Chat SDK, register handlers, and start gateway listeners.
    * Called by Mastra.addAgent after the server is ready.
+   *
+   * Adding a platform later starts all of the agent's platforms again, on purpose: it keeps this
+   * simple. Gateways that are already open stay open until shutdown.
    */
   async initialize(mastra: Mastra): Promise<void> {
     if (this.chat) return;
     if (this.initPromise) {
       return this.initPromise;
     }
+    if (mastra.__shuttingDown) return;
 
     this.initPromise = (async () => {
       // Resolve state adapter: custom > Mastra storage > in-memory fallback
@@ -1213,7 +1226,11 @@ export class AgentChannels {
                 const { requestContext } = handlerContext;
                 requestContext.set('channel', channelContext);
 
-                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
+                // Names the answered card so the renderer never retires it as a leftover running card.
+                const renderContext = this._buildRenderContext(chatThread, platform, {
+                  approvalContext: { toolCallId, messageId, byUser },
+                  requesterId: resumedFor,
+                });
                 setChannelRenderContext(requestContext, renderContext);
 
                 try {
@@ -1227,9 +1244,10 @@ export class AgentChannels {
                     },
                   });
                 } finally {
-                  // Stash entry is no longer needed; the resumed decline stream
-                  // won't emit a tool-result for this call.
-                  this.pendingApprovalCards.delete(toolCallId);
+                  // The resumed decline stream won't emit a tool-result for this call. An entry the
+                  // renderer marked answered is left for its `tool-output-denied`, which takes it.
+                  if (!this.pendingApprovalCards.get(toolCallId)?.approval)
+                    this.pendingApprovalCards.delete(toolCallId);
                 }
                 // Edited once core takes the answer, so a refused click leaves the card as it was.
                 try {
@@ -1354,6 +1372,8 @@ export class AgentChannels {
           return defaultHandler();
         });
       }
+      // Shutdown can begin while storage loads above.
+      if (mastra.__shuttingDown) return;
       await chat.initialize();
       this.chat = chat;
 
@@ -1363,22 +1383,43 @@ export class AgentChannels {
 
         const adapterAny = adapter as unknown as Record<string, unknown>;
         if (typeof adapterAny.startGatewayListener === 'function') {
-          const startGateway = adapterAny.startGatewayListener.bind(adapter) as (
-            options: { waitUntil: (p: Promise<unknown>) => void },
-            durationMs?: number,
-          ) => Promise<Response>;
-
-          this.startGatewayLoop(name, startGateway);
+          void runGatewayLoop({
+            startSession: adapterAny.startGatewayListener.bind(adapter) as StartGatewaySession,
+            signal: mastra.__shutdownSignal,
+            log: (level, message, fields) => this.log(level, message, { platform: name, ...fields }),
+          });
         }
       }
     })();
+    const settled = new AbortController();
+    this.startSettled = abortableSleep(START_WAIT_MS, settled.signal);
 
     try {
       await this.initPromise;
     } catch (error) {
       this.initPromise = null;
       throw error;
+    } finally {
+      settled.abort();
     }
+  }
+
+  /** Close what the adapters keep open, such as a socket. @internal */
+  async __disconnect(): Promise<void> {
+    // An adapter that is still connecting would open its socket after this.
+    await this.initPromise?.catch(() => {});
+    await Promise.all(
+      Object.entries(this.adapters).map(async ([platform, adapter]) => {
+        try {
+          await adapter.disconnect?.();
+        } catch (error) {
+          this.log('error', 'Failed to disconnect', { platform, error });
+        }
+      }),
+    );
+    // The agent can start again in another Mastra.
+    this.chat = null;
+    this.initPromise = null;
   }
 
   /**
@@ -2673,6 +2714,9 @@ export class AgentChannels {
 
     const typingGate = { active: false };
 
+    const runningCardKey = (runId: string, toolCallId: string) =>
+      `tool-card:${platform}:${chatThread.id}:${runId}:${toolCallId}`;
+
     const onApprovalPosted = (toolCallId: string, record: PendingApprovalRecord) => {
       this.pendingApprovalCards.set(toolCallId, { ...record, requesterId: record.requesterId ?? requesterId });
     };
@@ -2705,6 +2749,26 @@ export class AgentChannels {
           new Promise<void>(resolve => (timer = setTimeout(resolve, APPROVAL_EDIT_WAIT_MS))),
         ]);
         clearTimeout(timer);
+      },
+      runningToolCards: {
+        remember: async (runId, toolCallId, card) => {
+          try {
+            await this.stateAdapter?.set(runningCardKey(runId, toolCallId), card, RUNNING_TOOL_CARD_TTL_MS);
+          } catch (error) {
+            this.log('debug', 'Could not share a running tool card', { toolCallId, error });
+          }
+        },
+        take: async (runId, toolCallId) => {
+          try {
+            const key = runningCardKey(runId, toolCallId);
+            const card = await this.stateAdapter?.get<{ messageId: string; private: boolean }>(key);
+            if (card) await this.stateAdapter.delete(key);
+            return card ?? undefined;
+          } catch (error) {
+            this.log('debug', 'Could not read a shared running tool card', { toolCallId, error });
+            return undefined;
+          }
+        },
       },
       wrapStream: stream => this.withTypingStatus(stream, chatThread, platform, adapterConfig, typingGate),
       typingGate,
@@ -2819,7 +2883,7 @@ export class AgentChannels {
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
-    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
+    await this.startSettled;
     const chat = this.chat;
     if (!chat) {
       this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });
@@ -3419,48 +3483,6 @@ export class AgentChannels {
         },
       }),
     };
-  }
-
-  /**
-   * Persistent reconnection loop for Gateway-based adapters (e.g. Discord).
-   */
-  private startGatewayLoop(
-    name: string,
-    startGateway: (options: { waitUntil: (p: Promise<unknown>) => void }, durationMs?: number) => Promise<Response>,
-  ): void {
-    const DURATION = 24 * 60 * 60 * 1000;
-    const RETRY_DELAY = 5000;
-
-    const reconnect = async () => {
-      while (true) {
-        try {
-          let resolve: () => void;
-          let reject: (err: unknown) => void;
-          const done = new Promise<void>((res, rej) => {
-            resolve = res;
-            reject = rej;
-          });
-          await startGateway(
-            {
-              waitUntil: (p: Promise<unknown>) => {
-                void p.then(
-                  () => resolve!(),
-                  err => reject!(err),
-                );
-              },
-            },
-            DURATION,
-          );
-          await done;
-          this.log('info', 'Gateway session ended, reconnecting...', { platform: name });
-        } catch (err) {
-          this.log('error', `Gateway error, retrying in ${RETRY_DELAY / 1000}s`, { platform: name, error: err });
-          await new Promise(r => setTimeout(r, RETRY_DELAY));
-        }
-      }
-    };
-
-    void reconnect();
   }
 
   /**

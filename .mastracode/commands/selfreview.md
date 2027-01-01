@@ -8,12 +8,13 @@ As you review, actively look for problems and missing work:
 
 - bugs or logic mistakes
 - missing edge cases
-- unnecessary complexity
+- unnecessary complexity: for each prop, ref, effect, or hook the diff adds, say what breaks without it. If nothing does, it should go
+- fixes that hide a problem instead of removing its cause, such as a flag that makes one update wait for another
 - leftover debug code, logging, TODOs, or commented-out code
 - naming that could be clearer
 - inconsistent patterns
 - dead code or accidental churn
-- missing or weak tests
+- missing or weak tests, including tests that check how the code works instead of what the user sees
 - risky changes that are not obvious from the diff
 - PR scope/title/body not matching the actual change
 - things that technically work but still feel brittle or hard to maintain

@@ -1,4 +1,5 @@
 import type { Database } from '@google-cloud/spanner';
+import { assertNewWorkflowDefinition, toWorkflowDefinition } from '@internal/core/workflow-storage';
 import {
   TABLE_WORKFLOW_DEFINITIONS,
   WORKFLOW_DEFINITIONS_SCHEMA,
@@ -26,23 +27,7 @@ function rowToDefinition(row: Record<string, any>): WorkflowDefinition {
   if (parsed.inputSchema == null || parsed.outputSchema == null || parsed.graph == null) {
     throw new Error(`Workflow definition row "${String(parsed.id)}" is missing required JSON columns.`);
   }
-  const def: WorkflowDefinition = {
-    id: String(parsed.id),
-    inputSchema: parsed.inputSchema,
-    outputSchema: parsed.outputSchema,
-    graph: parsed.graph,
-    status: parsed.status,
-    source: parsed.source,
-    createdAt: parsed.createdAt instanceof Date ? parsed.createdAt : new Date(parsed.createdAt),
-    updatedAt: parsed.updatedAt instanceof Date ? parsed.updatedAt : new Date(parsed.updatedAt),
-  };
-  if (parsed.description != null) def.description = parsed.description;
-  if (parsed.metadata != null) def.metadata = parsed.metadata;
-  if (parsed.stateSchema != null) def.stateSchema = parsed.stateSchema;
-  if (parsed.requestContextSchema != null) def.requestContextSchema = parsed.requestContextSchema;
-  if (parsed.schedule != null) def.schedule = parsed.schedule;
-  if (parsed.authorId != null) def.authorId = parsed.authorId;
-  return def;
+  return toWorkflowDefinition(parsed);
 }
 
 export class WorkflowDefinitionsSpanner extends WorkflowDefinitionsStorage {
@@ -107,12 +92,7 @@ export class WorkflowDefinitionsSpanner extends WorkflowDefinitionsStorage {
     const existing = await this.get(input.id);
 
     if (!existing) {
-      if (!('inputSchema' in input) || input.inputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": inputSchema is required.`);
-      if (!('outputSchema' in input) || input.outputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": outputSchema is required.`);
-      if (!('graph' in input) || input.graph === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": graph is required.`);
+      assertNewWorkflowDefinition(input);
 
       const record: Record<string, any> = {
         id: input.id,

@@ -834,9 +834,11 @@ export class MemoryPG extends MemoryStorage {
           return normalized;
         }
 
+        const updatedAt = new Date();
+        const updatedAtStr = toUtcISOString(updatedAt);
         await t.none(
-          `UPDATE ${threadsTable} SET "resourceId" = $1, "updatedAt" = NOW(), "updatedAtZ" = NOW() WHERE id = $2`,
-          [resourceId, threadId],
+          `UPDATE ${threadsTable} SET "resourceId" = $1, "updatedAt" = $3, "updatedAtZ" = $4 WHERE id = $2`,
+          [resourceId, threadId, updatedAtStr, updatedAtStr],
         );
         // In lock order: a save can be moving these rows to another thread without holding this one.
         // The outer thread_id test lets the join use the thread index instead of scanning the table.
@@ -848,7 +850,7 @@ export class MemoryPG extends MemoryStorage {
           [resourceId, threadId],
         );
 
-        return { ...normalized, resourceId, updatedAt: new Date() };
+        return { ...normalized, resourceId, updatedAt };
       }, READ_COMMITTED);
     } catch (error) {
       throw new MastraError(
@@ -1169,6 +1171,7 @@ export class MemoryPG extends MemoryStorage {
   }): Promise<StorageThreadType | null> {
     const fence = resolveRunFence(this, explicitFence);
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+    const callbackError: { error?: unknown } = {};
     try {
       return await this.#db.client.tx(async t => {
         const [thread] = await runFencedFlight(
@@ -1180,7 +1183,13 @@ export class MemoryPG extends MemoryStorage {
         );
         if (!thread) return null;
 
-        const metadata = update(thread);
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
         if (!metadata) return thread;
 
         const merged = { id, metadata: mergeMetadata(thread.metadata, metadata) };
@@ -1190,7 +1199,7 @@ export class MemoryPG extends MemoryStorage {
         return row ? this.#toThread(row) : null;
       }, READ_ONLY_UNTIL_BEGIN);
     } catch (error) {
-      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('PG', 'UPDATE_THREAD_METADATA', 'FAILED'),
@@ -3158,17 +3167,23 @@ export class MemoryPG extends MemoryStorage {
       metadata,
     }: { resourceId: string; workingMemory?: string; metadata?: Record<string, unknown> },
   ): Promise<StorageResourceType> {
-    const existingResource = await this.#getResourceById(q, resourceId);
+    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.#schema) });
+    let existingResource = await this.#getResourceById(q, resourceId);
 
     if (!existingResource) {
-      const newResource: StorageResourceType = {
-        id: resourceId,
-        workingMemory,
-        metadata: metadata || {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      return this.#insertResource(q, newResource);
+      const now = new Date();
+      const nowStr = now.toISOString();
+      const newMetadata = toPgJson(metadata || {})!;
+      const created = await q.oneOrNone(
+        `INSERT INTO ${tableName} (id, "workingMemory", metadata, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ")
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING RETURNING id`,
+        [resourceId, workingMemory ?? null, newMetadata, nowStr, nowStr, nowStr, nowStr],
+      );
+      if (created) {
+        return { id: resourceId, workingMemory, metadata: JSON.parse(newMetadata), createdAt: now, updatedAt: now };
+      }
+      // Another process created the resource after the read above.
+      existingResource = (await this.#getResourceById(q, resourceId))!;
     }
 
     const updatedResource = {
@@ -3180,8 +3195,6 @@ export class MemoryPG extends MemoryStorage {
       },
       updatedAt: new Date(),
     };
-
-    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.#schema) });
 
     const updates: string[] = [];
     const values: any[] = [];

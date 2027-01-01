@@ -4,15 +4,21 @@ import type { WorkflowRunState } from '@mastra/core/workflows';
 import { beforeAll, describe, it, expect, beforeEach } from 'vitest';
 import { checkWorkflowSnapshot, createSampleSuspendedSnapshotWithThread, createSampleWorkflowSnapshot } from './data';
 import { createWorkflowEngineTests } from './engine';
+import { createWorkflowRunGuardTests } from './run-guards';
 import { createRunJournalTests } from './run-journal';
 import { createUpdatedAtTests } from './updated-at';
 
 export interface WorkflowsTestOptions {
   storage: MastraStorage;
+  peerStorage?: MastraStorage;
   workflowResultsNoopWhenRunMissing?: boolean;
 }
 
-export function createWorkflowsTests({ storage, workflowResultsNoopWhenRunMissing }: WorkflowsTestOptions) {
+export function createWorkflowsTests({
+  storage,
+  peerStorage,
+  workflowResultsNoopWhenRunMissing,
+}: WorkflowsTestOptions) {
   let workflowsStorage: WorkflowsStorage;
   let supportsConcurrentUpdates: boolean;
 
@@ -22,10 +28,12 @@ export function createWorkflowsTests({ storage, workflowResultsNoopWhenRunMissin
       throw new Error('Workflows storage not found');
     }
     workflowsStorage = store;
+    await peerStorage?.init();
     supportsConcurrentUpdates = workflowsStorage.supportsConcurrentUpdates();
   });
 
   createRunJournalTests({ getStore: () => workflowsStorage });
+  createWorkflowRunGuardTests({ storage, peerStorage });
   createUpdatedAtTests({ getStore: () => workflowsStorage });
   createWorkflowEngineTests({ storage, getStore: () => workflowsStorage });
 
@@ -1190,6 +1198,53 @@ export function createWorkflowsTests({ storage, workflowResultsNoopWhenRunMissin
           stepB: true,
           stepC: true,
         }),
+      );
+    });
+
+    // An evented foreach with concurrency above 1 writes each finished item as the whole output
+    // array with only that item's slot filled. A store that replaces the step result instead of
+    // merging it per item drops the other items, and the run waits for them forever.
+    it('keeps every item of a foreach whose items finish at the same time', async () => {
+      if (!supportsConcurrentUpdates) return;
+      const workflowName = 'test-workflow';
+      const runId = `run-${randomUUID()}`;
+      const items = 8;
+      const startedAt = Date.now();
+      const slots = (index?: number) =>
+        Array.from({ length: items }, (_, i) => (i === index ? { value: i * 10 } : null));
+
+      await workflowsStorage.persistWorkflowSnapshot({
+        workflowName,
+        runId,
+        snapshot: { status: 'running', context: {} } as any,
+      });
+      await workflowsStorage.updateWorkflowResults({
+        workflowName,
+        runId,
+        stepId: 'each',
+        result: { status: 'running', output: slots(), payload: [], startedAt } as any,
+        requestContext: {},
+      });
+
+      const returned = await Promise.all(
+        Array.from({ length: items }, (_, index) =>
+          workflowsStorage.updateWorkflowResults({
+            workflowName,
+            runId,
+            stepId: 'each',
+            result: { status: 'running', output: slots(index), payload: [], startedAt } as any,
+            requestContext: {},
+          }),
+        ),
+      );
+
+      // Each writer sees its own item in what it gets back, so it can tell whether all are done.
+      returned.forEach((context, index) => {
+        expect((context.each as any).output[index]).toEqual({ value: index * 10 });
+      });
+      const snapshot = await workflowsStorage.loadWorkflowSnapshot({ workflowName, runId });
+      expect((snapshot?.context.each as any).output).toEqual(
+        Array.from({ length: items }, (_, i) => ({ value: i * 10 })),
       );
     });
 

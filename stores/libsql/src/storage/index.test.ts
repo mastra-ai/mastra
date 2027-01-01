@@ -7,7 +7,7 @@ import {
 import { createClient } from '@libsql/client';
 import { Mastra } from '@mastra/core/mastra';
 import { TABLE_MESSAGES, TABLE_THREADS } from '@mastra/core/storage';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { DatasetsLibSQL } from './domains/datasets';
 import { ExperimentsLibSQL } from './domains/experiments';
@@ -33,7 +33,12 @@ const mastra = new Mastra({
   storage: libsql,
 });
 
-createTestSuite(mastra.getStorage()!);
+// Each `:memory:` client has a database of its own, so only the shared one can have a second store.
+const peerStorage =
+  TEST_DB_URL === ':memory:' ? undefined : new LibSQLStore({ id: 'libsql-test-store-peer', url: TEST_DB_URL });
+afterAll(() => peerStorage?.close());
+
+createTestSuite(mastra.getStorage()!, { workingMemoryMerge: false }, { peerStorage });
 
 // Configuration validation tests
 createConfigValidationTests({

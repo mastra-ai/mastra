@@ -104,7 +104,7 @@ describe('Renaming a session by hand', () => {
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Session title' })).not.toBeInTheDocument());
   });
 
-  it('keeps the dialog open with the reason when the server refuses the title', async () => {
+  it('keeps the popover open with the reason when the server refuses the title', async () => {
     useFactoryFixtures(() => [session]);
     server.use(
       http.put(`${TEST_BASE_URL}/web/user-sessions/${sessionId}/title`, () =>
@@ -118,13 +118,12 @@ describe('Renaming a session by hand', () => {
     const input = await openRename(user, 'dropdown');
     await user.clear(input);
     await user.type(input, 'Launch checklist');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
     await waitForMutationsIdle(client);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('This session has no conversation to name yet.');
     expect(screen.getByRole('textbox', { name: 'Session title' })).toHaveValue('Launch checklist');
-    // The open dialog hides the page behind it from assistive tech.
-    expect(screen.getByRole('link', { name: session.title!, hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: session.title! })).toBeInTheDocument();
 
     // The reason was for the refused title; it goes once the title is edited.
     await user.type(screen.getByRole('textbox', { name: 'Session title' }), ' v2');
@@ -172,7 +171,7 @@ describe('Renaming a session by hand', () => {
     await user.clear(input);
     await user.type(input, '   {Enter}');
 
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
     expect(sent).toEqual([]);
   });
 

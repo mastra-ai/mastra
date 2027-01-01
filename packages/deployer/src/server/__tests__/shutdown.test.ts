@@ -283,6 +283,22 @@ describe('createNodeServer graceful shutdown', () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  // Node.js runs a timer that is longer than its maximum after 1ms.
+  it('still waits for mastra.shutdown() with the longest server.drainTimeout', async () => {
+    vi.useFakeTimers();
+    shutdownMock.mockImplementation(() => new Promise<void>(() => {}));
+    (mockMastra.getServer as ReturnType<typeof vi.fn>).mockReturnValue({ drainTimeout: 2_147_483_647 });
+    await createNodeServer(mockMastra, { tools: {} });
+
+    process.emit('SIGTERM', 'SIGTERM');
+    await flushMicrotasks();
+    closeCallbacks.forEach(cb => cb());
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(shutdownMock).toHaveBeenCalledOnce();
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
   it('waits for mastra.shutdown() when it completes within the core shutdown deadline', async () => {
     let resolveShutdown!: () => void;
     shutdownMock.mockImplementation(

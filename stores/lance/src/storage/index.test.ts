@@ -20,7 +20,16 @@ vi.setConfig({ testTimeout: 200_000, hookTimeout: 200_000 });
 const storage = await LanceStorage.create('lance-test-storage', 'LanceTestStorage', 'test');
 const testClient = await connect('test-factory-db');
 
-createTestSuite(storage);
+createTestSuite(storage, {
+  // Core's default moves a thread through `saveThread`, then its messages.
+  threadOwnerCheck: false,
+  atomicThreadMove: false,
+  // Reads a row, changes it and writes it back, without a lock.
+  atomicThreadUpdates: false,
+  atomicResourceUpdates: false,
+  // Replaces a stored message without reading it.
+  savedMessagesKeepCreatedAt: false,
+});
 
 // Pre-configured client acceptance tests
 createClientAcceptanceTests({
@@ -90,6 +99,31 @@ describe('StoreMemoryLance id lookups', () => {
       thread: { id: quotedId, resourceId: 'resource-a', title: 'Quoted', metadata: {}, createdAt: now, updatedAt: now },
     });
     await expect(memory.getThreadById({ threadId: quotedId })).resolves.toMatchObject({ id: quotedId });
+  });
+
+  it('lists and deletes only the rows whose id matches when ids contain quotes', async () => {
+    const now = new Date();
+    const quotedId = "it's-a-thread";
+    for (const id of ['thread-a', quotedId]) {
+      await memory.saveThread({
+        thread: { id, resourceId: 'resource-a', title: id, metadata: {}, createdAt: now, updatedAt: now },
+      });
+    }
+    const kept = { ...createSampleMessageV2({ threadId: 'thread-a', resourceId: 'resource-a' }), id: 'message-a' };
+    const quoted = { ...createSampleMessageV2({ threadId: quotedId, resourceId: 'resource-a' }), id: "it's-a-message" };
+    await memory.saveMessages({ messages: [kept, quoted] });
+
+    const listIds = async (messageIds: string[]) =>
+      (await memory.listMessagesById({ messageIds })).messages.map(message => message.id);
+    expect(await listIds([quoted.id])).toEqual([quoted.id]);
+    expect(await listIds(["nope') OR id != ('"])).toEqual([]);
+
+    await memory.deleteThread({ threadId: "nope' OR id != '" });
+    await expect(memory.getThreadById({ threadId: 'thread-a' })).resolves.toMatchObject({ id: 'thread-a' });
+
+    await memory.deleteThread({ threadId: quotedId });
+    await expect(memory.getThreadById({ threadId: quotedId })).resolves.toBeNull();
+    expect(await listIds([kept.id, quoted.id])).toEqual([kept.id]);
   });
 });
 

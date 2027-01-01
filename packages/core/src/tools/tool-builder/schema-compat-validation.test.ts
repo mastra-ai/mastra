@@ -18,12 +18,14 @@ function buildCoreTool(
   tool: ToolAction<any, any>,
   name: string,
   model: typeof haikuModelConfig | Record<string, unknown>,
+  toolSchemaCompat?: boolean,
 ) {
   return new CoreToolBuilder({
     originalTool: tool,
     options: {
       name,
       model: model as any,
+      toolSchemaCompat,
       requestContext: new RequestContext(),
     },
   }).build();
@@ -722,6 +724,135 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     expect(executeResult).toEqual({
       ok: true,
       received: { category: 'book', price: 25, label: 'blue' },
+    });
+  });
+
+  describe('Zod v4 tool format hints', () => {
+    const model = { provider: 'openai.responses', modelId: 'gpt-4.1', specificationVersion: 'v3' };
+    const build = (inputSchema: z.ZodObject, strict?: boolean, toolSchemaCompat?: boolean) => {
+      const tool = createTool({ id: 'save', description: 'Save', inputSchema, strict });
+      return buildCoreTool(tool, 'save', model, toolSchemaCompat).parameters as {
+        jsonSchema: { properties: Record<string, unknown> };
+        validate: (value: unknown) => unknown;
+      };
+    };
+
+    it.each([undefined, true])(
+      'keeps format and local validation without generated patterns (strict: %s)',
+      async strict => {
+        const input = z.object({
+          id: z.uuid(),
+          start: z.iso.datetime().describe('Start.'),
+          end: z.iso.datetime({ offset: true }),
+          date: z.iso.date(),
+          email: z.email(),
+        });
+        const before = z.toJSONSchema(input);
+        const built = build(input, strict);
+        expect(built.jsonSchema.properties).toEqual({
+          id: { type: 'string', format: 'uuid' },
+          start: { type: 'string', format: 'date-time', description: 'Start. UTC, ending in Z.' },
+          end: { type: 'string', format: 'date-time' },
+          date: { type: 'string', format: 'date' },
+          email: { type: 'string', format: 'email', pattern: expect.any(String) },
+        });
+        expect(z.toJSONSchema(input)).toEqual(before);
+        const valid = {
+          id: '12345678-1234-4123-8123-123456789abc',
+          start: '2026-05-01T12:00:00Z',
+          end: '2026-05-01T12:00:00+02:00',
+          date: '2026-05-01',
+          email: 'me@example.com',
+        };
+        expect(await built.validate(valid)).toMatchObject({ success: true });
+        for (const invalid of [{ id: 'x' }, { start: valid.end }, { date: '2026-02-29' }, { email: 'bad' }])
+          expect(await built.validate({ ...valid, ...invalid })).toMatchObject({ success: false });
+      },
+    );
+
+    it('keeps version and UTC hints through optional fields, arrays, unions and records', () => {
+      const id = z.uuidv7();
+      const input = z.object({
+        ids: z.array(z.object({ id })),
+        choice: z.union([z.uuidv4(), z.uuidv6()]),
+        map: z.record(id, id),
+        when: z.string().datetime().optional().describe('When?'),
+      });
+      const fields = build(input).jsonSchema.properties;
+      expect(fields.ids).toMatchObject({ items: { properties: { id: { description: 'UUID v7.' } } } });
+      expect(fields.choice).toMatchObject({ anyOf: [{ description: 'UUID v4.' }, { description: 'UUID v6.' }] });
+      expect(fields.map).toMatchObject({
+        propertyNames: { pattern: expect.any(String) },
+        additionalProperties: { description: 'UUID v7.' },
+      });
+      expect(fields.when).toEqual({ type: 'string', format: 'date-time', description: 'When? UTC, ending in Z.' });
+    });
+
+    it.each([
+      [false, true],
+      [undefined, false],
+    ])('keeps patterns for opt-outs (strict: %s, compat: %s)', (strict, compat) => {
+      const input = z.object({ id: z.uuidv7().describe('Record.'), when: z.iso.datetime() });
+      const original = z.toJSONSchema(input, { target: 'draft-7', io: 'input' }).properties;
+      const first = build(input);
+      expect(first.jsonSchema.properties.id).toEqual({
+        type: 'string',
+        format: 'uuid',
+        description: 'Record. UUID v7.',
+      });
+      expect(build(input, strict, compat).jsonSchema.properties).toEqual(original);
+      expect(build(input).jsonSchema).toEqual(first.jsonSchema);
+    });
+
+    it('describes the input side of wrapped fields and pipes', () => {
+      const input = z.object({
+        transformed: z.iso.datetime().transform(value => new Date(value)),
+        readonly: z.iso.date().readonly(),
+        piped: z.uuidv7().pipe(z.uuidv4()),
+        caught: z.uuid().catch('fallback'),
+        prefault: z.uuid().prefault('fallback'),
+        required: z.uuid().optional().nonoptional(),
+      });
+      const fields = build(input).jsonSchema.properties;
+      expect(fields.transformed).toEqual({ type: 'string', format: 'date-time', description: 'UTC, ending in Z.' });
+      expect(fields.piped).toEqual({ type: 'string', format: 'uuid', description: 'UUID v7.' });
+      for (const name of ['readonly', 'caught', 'prefault', 'required']) {
+        expect(fields[name]).toHaveProperty('format', name === 'readonly' ? 'date' : 'uuid');
+        expect(fields[name]).not.toHaveProperty('pattern');
+      }
+    });
+
+    it('still rejects a different UUID version and unsupported times', async () => {
+      const built = build(z.object({ id: z.uuidv7(), when: z.iso.datetime({ precision: 3 }) }));
+      expect(built.jsonSchema.properties.id).toEqual({ type: 'string', format: 'uuid', description: 'UUID v7.' });
+      const valid = { id: '12345678-1234-7123-8123-123456789abc', when: '2026-05-01T12:00:00.000Z' };
+      expect(await built.validate(valid)).toMatchObject({ success: true });
+      for (const invalid of [
+        { id: '12345678-1234-4123-8123-123456789abc' },
+        { when: '2026-05-01T12:00:00Z' },
+        { when: '2026-05-01T12:00:00.000' },
+      ])
+        expect(await built.validate({ ...valid, ...invalid })).toMatchObject({ success: false });
+    });
+
+    it('shortens only generated patterns with a remaining format', () => {
+      const full = z.object({
+        id: z.string().uuid(),
+        custom: z.string().regex(/^abc/),
+        combined: z.uuid().regex(/^abc/),
+        local: z.iso.datetime({ local: true }),
+        time: z.iso.time(),
+        milliseconds: z.iso.datetime({ precision: 3 }),
+        customDate: z.iso.date().regex(/^2026/),
+        customUuid: z.string().regex(/^abc/).meta({ format: 'uuid' }),
+        override: z.uuid().meta({ pattern: '^abc' }),
+        explicit: z.uuid().meta({ pattern: z.regexes.uuid().source }),
+        customFormat: z.stringFormat('uuid', z.regexes.uuid()),
+      });
+      const fields = build(full).jsonSchema.properties;
+      const { id, ...others } = fields;
+      expect(id).toEqual({ type: 'string', format: 'uuid' });
+      expect(others).toEqual(z.toJSONSchema(full.omit({ id: true }), { target: 'draft-7', io: 'input' }).properties);
     });
   });
 

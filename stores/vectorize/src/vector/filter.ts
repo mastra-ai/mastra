@@ -100,7 +100,7 @@ export class VectorizeFilterTranslator extends BaseFilterTranslator<VectorizeVec
     for (const [field, condition] of merged) {
       Object.defineProperty(result, field, { value: condition, enumerable: true, writable: true, configurable: true });
     }
-    return result as VectorizeVectorFilter;
+    return result;
   }
 
   /** Expands clauses that are themselves only `{ $and: [...] }`, such as a user filter written as one. */

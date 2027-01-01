@@ -27,10 +27,6 @@ vi.mock('../tool-card', () => ({
   ToolCard: () => null,
 }));
 
-vi.mock('react-markdown', () => ({
-  default: () => null,
-}));
-
 describe('AgentBadge routing decision', () => {
   beforeEach(() => {
     mockNetworkChoiceMetadataDialogTrigger.mockClear();

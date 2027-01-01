@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './sandboxes-scene.css';
 
 export function SandboxesScene({ id }: SceneProps) {
   return (

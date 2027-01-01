@@ -94,7 +94,7 @@ function SkillInstructionsField({
   files?: readonly string[];
   onChange: (value: string) => void;
 }) {
-  if (readOnly && value) return <MarkdownRenderer>{value}</MarkdownRenderer>;
+  if (readOnly && value) return <MarkdownRenderer hardWrapped>{value}</MarkdownRenderer>;
   if (readOnly) {
     return (
       <Txt variant="body" tone="muted">

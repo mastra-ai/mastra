@@ -461,12 +461,9 @@ export const markOmMarkersAsDisconnected = (messages: MastraDBMessage[]): Mastra
   });
 };
 
-/**
- * Inject synthetic `data-om-buffering-end` parts after buffer-status resolves so
- * `convertOmPartsInMastraMessage` sees a matching end for each in-progress start.
- * Uses the record from `awaitBufferStatus` to populate token counts/observations.
- */
-export const hasInProgressBufferingMarkers = (messages: MastraDBMessage[]) => {
+/** The buffering cycles whose end, or what it extracted, isn't in the messages. */
+export const inProgressBufferingCycleIds = (messages: MastraDBMessage[]): string[] => {
+  const inProgress = new Set<string>();
   const { buffering, activatedBuffering } = collectTerminalCycleIds(messages);
   const terminalCycleIds = new Set([...buffering, ...activatedBuffering]);
 
@@ -482,7 +479,7 @@ export const hasInProgressBufferingMarkers = (messages: MastraDBMessage[]) => {
         !part.data?.disconnectedAt &&
         !terminalCycleIds.has(cycleId)
       ) {
-        return true;
+        inProgress.add(cycleId);
       }
 
       if (
@@ -491,14 +488,19 @@ export const hasInProgressBufferingMarkers = (messages: MastraDBMessage[]) => {
         part.data?.operationType === 'observation' &&
         !hasExtractionData(part.data)
       ) {
-        return true;
+        inProgress.add(cycleId);
       }
     }
   }
 
-  return false;
+  return [...inProgress];
 };
 
+/**
+ * Inject synthetic `data-om-buffering-end` parts after buffer-status resolves so
+ * `convertOmPartsInMastraMessage` sees a matching end for each in-progress start.
+ * Uses the record from `awaitBufferStatus` to populate token counts/observations.
+ */
 export const injectBufferingEnds = (messages: MastraDBMessage[], record?: any): MastraDBMessage[] => {
   const chunksByCycleId = new Map<string, any>();
   const terminalCycleIds = collectTerminalCycleIds(messages).buffering;

@@ -160,6 +160,23 @@ const LEGACY_LOADING_PROP_FILES = [
   'src/domains/workflows/workflow/workflow-step-action-bar.tsx',
 ];
 
+const storageImport = {
+  name: '@mastra/core/storage',
+  allowTypeImports: true,
+  message:
+    'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
+    'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
+    '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
+};
+// Drawn straight from the library, text would miss the streaming, the code blocks, the tables and the link rules
+// every other text gets.
+const markdownImport = {
+  name: 'react-markdown',
+  message:
+    'Draw markdown with `MarkdownRenderer`, or `MessageProse` for chat text. For `components`, import the types ' +
+    '`MarkdownComponents` and `MarkdownElementProps` from `@/ds/components/MarkdownRenderer`.',
+};
+
 export default defineConfig({
   extends: [rootConfig, recommended],
   jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook'],
@@ -169,22 +186,7 @@ export default defineConfig({
     // No pages live here: PageLayout draws the page frames, and a centred max-w-* column is a reading
     // measure inside a panel (chat, editor, draft).
     'playground-ui/no-page-width': 'off',
-    // Off in tests (root config), which run in Node.
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: [
-          {
-            name: '@mastra/core/storage',
-            allowTypeImports: true,
-            message:
-              'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
-              'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
-              '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
-          },
-        ],
-      },
-    ],
+    'no-restricted-imports': ['error', { paths: [storageImport, markdownImport] }],
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -214,6 +216,19 @@ export default defineConfig({
     'tailwindcss/no-unnecessary-arbitrary-value': 'warn',
   },
   overrides: [
+    {
+      // The one place that wraps the library. An override replaces the rule's list, so it names the other import again.
+      files: ['src/ds/components/MarkdownRenderer/**'],
+      excludeFiles: ['**/*.test.*'],
+      rules: { 'no-restricted-imports': ['error', { paths: [storageImport] }] },
+    },
+    {
+      // Tests run in Node, so the server entry is fine there (the root config turns the rule off). Only the renderer's
+      // own compare it with the raw library.
+      files: ['**/__tests__/**', '**/*.test.*'],
+      excludeFiles: ['src/ds/components/MarkdownRenderer/**'],
+      rules: { 'no-restricted-imports': ['error', { paths: [markdownImport] }] },
+    },
     {
       // The design system styles its own parts; only its consumers are held to placement-only classNames.
       files: ['src/ds/**/*.{ts,tsx}'],

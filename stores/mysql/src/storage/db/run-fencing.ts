@@ -16,7 +16,7 @@ export const DB_NOW_MS = `(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC
 
 const ER_DUP_ENTRY = 1062;
 const ER_LOCK_DEADLOCK = 1213;
-const MAX_CLAIM_ATTEMPTS = 5;
+const MAX_TRANSACTION_ATTEMPTS = 8;
 
 /**
  * The check half of a fenced write; call it first inside the write's
@@ -42,11 +42,61 @@ export async function assertRunFence(
   }
 }
 
-/** Runs `fn` in a transaction on its own pooled connection. */
-export async function inTransaction<T>(pool: Pool, fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
+/**
+ * Runs `write` again when MySQL picks it as a deadlock victim, or with `retryDuplicate`, when it lost
+ * a race to insert a row. `write` must therefore be safe to repeat.
+ */
+export async function retryDeadlock<T>(
+  write: () => Promise<T>,
+  { retryDuplicate = false }: { retryDuplicate?: boolean } = {},
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await write();
+    } catch (error) {
+      const errno = (error as { errno?: number } | null)?.errno;
+      const retryable = errno === ER_LOCK_DEADLOCK || (retryDuplicate && errno === ER_DUP_ENTRY);
+      if (attempt >= MAX_TRANSACTION_ATTEMPTS || !retryable) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.random() * 5 * 2 ** attempt));
+  }
+}
+
+/**
+ * Runs `fn` in a READ COMMITTED transaction on its own pooled connection, with the retries of
+ * {@link retryDeadlock}.
+ *
+ * READ COMMITTED gives each statement after a lock wait the rows committed during the wait, and takes
+ * no gap locks, so a write that finds no rows does not block inserts next to them.
+ */
+export function inTransaction<T>(
+  pool: Pool,
+  fn: (connection: PoolConnection) => Promise<T>,
+  options?: { retryDuplicate?: boolean },
+): Promise<T> {
+  return retryDeadlock(async () => {
+    const connection = await pool.getConnection();
+    try {
+      await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+      await connection.beginTransaction();
+      const result = await fn(connection);
+      await connection.commit();
+      return result;
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }, options);
+}
+
+/** Runs the reads in `fn` against one snapshot of the database, without locks. */
+export async function inSnapshot<T>(pool: Pool, fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
   const connection = await pool.getConnection();
   try {
-    await connection.beginTransaction();
+    await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     const result = await fn(connection);
     await connection.commit();
     return result;
@@ -60,7 +110,7 @@ export async function inTransaction<T>(pool: Pool, fn: (connection: PoolConnecti
 
 /**
  * Runs `write` directly when it carries no fence, or in a transaction behind
- * the fence check when it does.
+ * the fence check when it does. Both run it again after a deadlock.
  */
 export function withRunFence<T>(
   pool: Pool,
@@ -69,7 +119,7 @@ export function withRunFence<T>(
   operation: string,
   write: (q: Queryable) => Promise<T>,
 ): Promise<T> {
-  if (!fence) return write(pool);
+  if (!fence) return retryDeadlock(() => write(pool));
   return inTransaction(pool, async connection => {
     await assertRunFence(connection, claimsTable, fence, operation);
     return write(connection);
@@ -78,18 +128,9 @@ export function withRunFence<T>(
 
 /**
  * Runs a transaction that creates or updates a run's claim row, retrying when
- * two first claims race to insert it. Under REPEATABLE READ both lock the gap
- * where the row would go and one is chosen as a deadlock victim; under READ
- * COMMITTED the later insert hits the duplicate key. On retry the row exists
- * and the claim serializes behind its row lock.
+ * two first claims race to insert it: the later insert hits the duplicate key.
+ * On retry the row exists and the claim serializes behind its row lock.
  */
-export async function claimTransaction<T>(pool: Pool, fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await inTransaction(pool, fn);
-    } catch (error) {
-      const errno = (error as { errno?: number }).errno;
-      if (attempt >= MAX_CLAIM_ATTEMPTS || (errno !== ER_DUP_ENTRY && errno !== ER_LOCK_DEADLOCK)) throw error;
-    }
-  }
+export function claimTransaction<T>(pool: Pool, fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
+  return inTransaction(pool, fn, { retryDuplicate: true });
 }
