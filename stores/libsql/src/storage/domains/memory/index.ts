@@ -1326,41 +1326,53 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     const check = this.#runFenceCheck(fence, 'updateResource');
-    // One write transaction, so that nothing another process stores in between is overwritten.
-    return this.#db.executeWriteOperationWithRetry(
-      () =>
-        inWriteTransaction(this.#client, async tx => {
-          if (check) await assertRunFence(tx, check);
-          const { rows } = await tx.execute({
-            sql: `SELECT ${buildSelectColumns(TABLE_RESOURCES)} FROM "${TABLE_RESOURCES}" WHERE id = ?`,
-            args: [resourceId],
-          });
-          const row = rows[0];
-          const now = new Date();
-          const stored = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
-          const resource: StorageResourceType = {
-            id: resourceId,
-            workingMemory: workingMemory !== undefined ? workingMemory : ((row?.workingMemory as string) ?? undefined),
-            metadata: { ...stored, ...metadata },
-            createdAt: row ? new Date(row.createdAt as string) : now,
-            updatedAt: now,
-          };
-          const text = resource.workingMemory ?? null;
-          await tx.execute(
-            row
-              ? {
-                  sql: `UPDATE "${TABLE_RESOURCES}" SET "workingMemory" = ?, metadata = jsonb(?), "updatedAt" = ? WHERE id = ?`,
-                  args: [text, safeStringify(resource.metadata), now.toISOString(), resourceId],
-                }
-              : {
-                  sql: `INSERT INTO "${TABLE_RESOURCES}" (id, "workingMemory", metadata, "createdAt", "updatedAt") VALUES (?, ?, jsonb(?), ?, ?)`,
-                  args: [resourceId, text, safeStringify(resource.metadata), now.toISOString(), now.toISOString()],
-                },
-          );
-          return resource;
+    let existing = await this.getResourceById({ resourceId });
+    // Single statements: a transaction here would fail the reads made meanwhile on a caller's `:memory:` client.
+    const now = new Date();
+
+    if (!existing) {
+      const created = { id: resourceId, workingMemory, metadata: metadata || {}, createdAt: now, updatedAt: now };
+      const { rows } = await this.#fencedWrite('updateResource', check, writer =>
+        writer.execute({
+          sql: `INSERT INTO "${TABLE_RESOURCES}" (id, "workingMemory", metadata, "createdAt", "updatedAt")
+                VALUES (?, ?, jsonb(?), ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id`,
+          args: [
+            resourceId,
+            workingMemory ?? null,
+            safeStringify(created.metadata),
+            now.toISOString(),
+            now.toISOString(),
+          ],
         }),
-      'updateResource',
+      );
+      if (rows.length > 0) return created;
+      // Another process created the resource after the read above.
+      existing = (await this.getResourceById({ resourceId }))!;
+    }
+
+    const updated = {
+      ...existing,
+      workingMemory: workingMemory !== undefined ? workingMemory : existing.workingMemory,
+      metadata: { ...existing.metadata, ...metadata },
+      updatedAt: now,
+    };
+    const updates = ['"updatedAt" = ?'];
+    const args: InValue[] = [now.toISOString()];
+    if (workingMemory !== undefined) {
+      updates.push('"workingMemory" = ?');
+      args.push(workingMemory);
+    }
+    if (metadata) {
+      updates.push('metadata = jsonb(?)');
+      args.push(safeStringify(updated.metadata));
+    }
+    await this.#fencedWrite('updateResource', check, writer =>
+      writer.execute({
+        sql: `UPDATE "${TABLE_RESOURCES}" SET ${updates.join(', ')} WHERE id = ?`,
+        args: [...args, resourceId],
+      }),
     );
+    return updated;
   }
 
   async getThreadById({
