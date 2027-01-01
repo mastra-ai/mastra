@@ -1,3 +1,4 @@
+import { assertNewWorkflowDefinition, parseWorkflowDefinition } from '@internal/core/workflow-storage';
 import {
   TABLE_WORKFLOW_DEFINITIONS,
   WORKFLOW_DEFINITIONS_SCHEMA,
@@ -16,57 +17,6 @@ import type sql from 'mssql';
 import { MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
 import { getSchemaName, getTableName } from '../utils';
-
-function parseJson(value: unknown, column: string, rowId: unknown): unknown {
-  if (value == null) return null;
-  if (typeof value === 'string') {
-    try {
-      return JSON.parse(value);
-    } catch {
-      // Surface corruption loudly — returning the raw string would hand
-      // callers a definition whose graph/schema is a string, failing much
-      // later (or silently) at rehydration time.
-      throw new Error(`Workflow definition row "${String(rowId)}" has malformed JSON in column "${column}".`);
-    }
-  }
-  return value;
-}
-
-function rowToDefinition(row: Record<string, unknown>): WorkflowDefinition {
-  const inputSchema = parseJson(row.inputSchema, 'inputSchema', row.id);
-  const outputSchema = parseJson(row.outputSchema, 'outputSchema', row.id);
-  const graph = parseJson(row.graph, 'graph', row.id);
-  if (inputSchema == null || outputSchema == null || graph == null) {
-    throw new Error(`Workflow definition row "${String(row.id)}" is missing required JSON columns.`);
-  }
-  const def: WorkflowDefinition = {
-    id: String(row.id),
-    inputSchema,
-    outputSchema,
-    graph: graph as WorkflowDefinition['graph'],
-    status: String(row.status) as WorkflowDefinition['status'],
-    source: String(row.source) as WorkflowDefinition['source'],
-    createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt as string),
-    updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt as string),
-  };
-  if (row.description != null) def.description = String(row.description);
-  const metadata = parseJson(row.metadata, 'metadata', row.id);
-  if (metadata != null) def.metadata = metadata as Record<string, unknown>;
-  const stateSchema = parseJson(row.stateSchema, 'stateSchema', row.id);
-  if (stateSchema != null) def.stateSchema = stateSchema;
-  const requestContextSchema = parseJson(row.requestContextSchema, 'requestContextSchema', row.id);
-  if (requestContextSchema != null) def.requestContextSchema = requestContextSchema;
-  try {
-    const schedule = parseJson(row.schedule, 'schedule', row.id);
-    if (schedule != null) def.schedule = schedule as WorkflowDefinition['schedule'];
-  } catch {
-    // Preserve the malformed value so lenient rehydration can report it while
-    // still loading the workflow without a schedule.
-    def.schedule = row.schedule as unknown as WorkflowDefinition['schedule'];
-  }
-  if (row.authorId != null) def.authorId = String(row.authorId);
-  return def;
-}
 
 export class WorkflowDefinitionsMSSQL extends WorkflowDefinitionsStorage {
   private pool: sql.ConnectionPool;
@@ -148,12 +98,7 @@ export class WorkflowDefinitionsMSSQL extends WorkflowDefinitionsStorage {
     const existing = await this.get(input.id);
 
     if (!existing) {
-      if (!('inputSchema' in input) || input.inputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": inputSchema is required.`);
-      if (!('outputSchema' in input) || input.outputSchema === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": outputSchema is required.`);
-      if (!('graph' in input) || input.graph === undefined)
-        throw new Error(`Cannot create workflow definition "${input.id}": graph is required.`);
+      assertNewWorkflowDefinition(input);
 
       const record: Record<string, any> = {
         id: input.id,
@@ -215,7 +160,7 @@ export class WorkflowDefinitionsMSSQL extends WorkflowDefinitionsStorage {
       tableName: TABLE_WORKFLOW_DEFINITIONS,
       keys: { id },
     });
-    return row ? rowToDefinition(row) : null;
+    return row ? parseWorkflowDefinition(row) : null;
   }
 
   async list(args?: ListWorkflowDefinitionsInput): Promise<ListWorkflowDefinitionsOutput> {
@@ -235,7 +180,7 @@ export class WorkflowDefinitionsMSSQL extends WorkflowDefinitionsStorage {
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const result = await request.query(`SELECT * FROM ${tableName} ${where} ORDER BY [updatedAt] DESC`);
-    const definitions = (result.recordset as Record<string, unknown>[]).map(rowToDefinition);
+    const definitions = (result.recordset as Record<string, unknown>[]).map(parseWorkflowDefinition);
     return { definitions, total: definitions.length };
   }
 

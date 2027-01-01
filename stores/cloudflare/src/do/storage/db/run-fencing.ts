@@ -55,21 +55,17 @@ export async function assertRunFence(db: DODB, check: RunFenceCheck): Promise<vo
  * Runs one statement of a fenced write. With a check, `statement` must carry
  * `runFenceGuard(check)`. A guarded statement that changes no row either
  * found no target or was refused by its guard; re-reading the claim tells
- * which, and a refusal throws `RunFenceConflictError`.
+ * which, and a refusal throws `RunFenceConflictError`. Returns whether a row was written.
  */
 export async function executeFenced(
   db: DODB,
   check: RunFenceCheck | undefined,
   { sql, params }: SqlQueryOptions,
-): Promise<void> {
-  if (!check) {
-    await db.executeQuery({ sql, params });
-    return;
-  }
+): Promise<boolean> {
   const rows = await db.executeQuery({ sql: `${sql} RETURNING 1 AS written`, params });
-  if (Array.isArray(rows) && rows.length === 0) {
-    await assertRunFence(db, check);
-  }
+  const written = !Array.isArray(rows) || rows.length > 0;
+  if (!written && check) await assertRunFence(db, check);
+  return written;
 }
 
 /**

@@ -71,6 +71,7 @@ import {
   validateToolOutput,
   validateToolSuspendData,
 } from '../validation';
+import { shortenToolFormats } from './format-hints';
 
 // Built once: `.describe()` registers schemas in Zod's global registry, which is a
 // strong Map under zod@3.25.x's `zod/v4` shim, so per-build copies would leak.
@@ -1338,6 +1339,9 @@ export class CoreToolBuilder extends MastraBase {
         // schema-compat ships its own copy of the AI SDK v4 declarations, whose unique `Schema`
         // symbol differs from core's, so rebuild it with core's helper.
         processedInputSchema = jsonSchema(compatSchema.jsonSchema, { validate: compatSchema.validate });
+      }
+      if (!optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false && isZodType(originalSchema)) {
+        shortenToolFormats(originalSchema, processedInputSchema.jsonSchema);
       }
     }
 

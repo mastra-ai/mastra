@@ -236,6 +236,55 @@ await ctx.items.declare({ sourceId: `folder-${folder.id}`, title: folder.name })
 
 Upsert the same `sourceId` later to give it a body. Items can also link to each other with `links: [{ sourceId: '42' }]`. Each link becomes a page link after the item it points to is imported, and it follows that page when an import moves it. When a person moves the page, the link keeps its old path until the linking item is imported again. Knowledge writes these links in a `Links:` section it adds after the item's body, and only ever rewrites that section, so the body your importer sent stays as it is. Knowledge repairs links in the same bounded batches as moves.
 
+## Save the page tree before its text
+
+When a source can list its pages in one run but needs several to serve their text, save the whole tree first and fill in the text over as many runs as it takes. Knowledge keeps the list of pages that still wait, so your importer doesn't need one. This API is experimental.
+
+Set `deferBody: true` on `ctx.items.declare()` to create a page that waits for its text. Leave it out or set it to `false` for folders and other empty pages that never need text. On a sequence page, the option applies to the page's own text, not its sequence items.
+
+`list()` returns the pages that still wait, from this run or an earlier one, each with a ticket. `fill()` takes the ticket and writes the page's first text:
+
+```ts title="src/mastra/importers/wiki.ts"
+import { KnowledgeImporter } from '@mastra/core/knowledge'
+
+export class Wiki extends KnowledgeImporter({ id: 'wiki', label: 'Wiki' }) {
+  async import(ctx) {
+    const { bodies } = ctx.items
+    if (!bodies) throw new Error('This host does not support page fills.')
+
+    if ((await ctx.state.get('tree')) !== 'done') {
+      for await (const page of listPages(ctx)) {
+        await ctx.items.declare({
+          sourceId: page.id,
+          title: page.title,
+          parent: page.parentId,
+          deferBody: true,
+        })
+      }
+      await ctx.state.set('tree', 'done', { strict: true })
+    }
+
+    let cursor: string | undefined
+    do {
+      const waiting = await bodies.list({ limit: 50, cursor })
+      for (const { sourceId, ticket } of waiting.items) {
+        const page = await fetchPage(ctx, sourceId)
+        if (page) await bodies.fill({ ticket, body: page.text })
+      }
+      cursor = waiting.nextCursor
+    } while (cursor)
+  }
+}
+```
+
+Don't fill a page when fetching its text fails. The page keeps waiting, and the next run lists it again. Fill a page with an empty string only when the source has no text for it.
+
+Text that someone saves before the fill arrives stays, even when they saved it empty, while a page they only renamed or moved is still filled. The run result reports this in `counts.bodies`: `filled` pages, `skippedEdited` pages someone wrote first, and `stale` tickets for pages that no longer wait. This protects only the first text. A later `ctx.items.upsert()` replaces the page's text, as for any item.
+
+A declaration with `deferBody: true` is refused with the reason `occupied` when someone else's page is already at the item's place. Declaring a saved page again never clears its text or changes whether it waits. If you declare a new page twice in one flush, it waits if either declaration sets `deferBody: true`.
+
+On hosts without page fills, `ctx.items.bodies` is `undefined`. Declaring with `deferBody: true` throws `KnowledgeImporterHostConflictError` with code `unsupported` before the runner buffers the page. Plain declarations still work. PostgreSQL, LibSQL and in-memory storage support fills. See [page fill storage](#page-fill-storage) for setup.
+
 ## Read back what you imported
 
 Some sources can't tell an importer everything it needs on every run, for example when a field is refused or a file can't be read this time. `ctx.items.lookup` and `ctx.knowledge` read back what earlier runs stored. They're read-only, and `undefined` on a host that doesn't support them, so check before you use them:
@@ -259,6 +308,8 @@ Writes still go through `ctx.items` only.
 ### Titles and keys that contain `|`
 
 In a page link, the first `|` ends the page reference and starts a label. For example, `[[org:acme#policies/refund|refund policy]]` links the refund policy page with the label "refund policy".
+
+An empty or whitespace-only title keeps the existing page name. For a new page, Knowledge uses the last unescaped segment of `path`, then `key`, then the full `sourceId`. It keeps colons intact, including those in URLs. A later nonblank title replaces this name without changing the page key.
 
 An item's title can contain `|`, such as `Q3 | Q4 plan`. Its key can't. The key comes from the item's `key`, its `sourceId`, or the last segment of its `path`. When an import would create a page, folder or anchor whose key contains `|`, or change a key to one, the item is refused as `invalid`. A page that already has `|` in its key keeps it. In the `Links:` lines it writes to such a page, Knowledge escapes each `|` as `\|`.
 

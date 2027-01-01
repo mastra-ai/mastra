@@ -26,7 +26,7 @@ describe.each([false, true])('MSSQL pending signals (row versioning %s)', async 
   });
   afterAll(() => db.drop());
 
-  createMemoryTest({ storage, peerStorage });
+  createMemoryTest({ storage, peerStorage, capabilities: { saveMessagesReturnsStoredDate: true } });
 
   let clock = Date.now() - 600_000;
   async function threadWithRun() {

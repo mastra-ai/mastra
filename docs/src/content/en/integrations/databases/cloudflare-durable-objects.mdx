@@ -11,11 +11,7 @@ packages:
 
 An object can't read the data of another one. For one database that all your Workers share, use [Cloudflare D1](/integrations/databases/cloudflare-d1).
 
-:::warning[Observability isn't supported]
-
-Durable Objects storage can't store traces, so [Studio](/docs/studio/overview) shows none with it as the only storage. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
-
-:::
+Keep traces in another database, such as ClickHouse, with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
 
 ## Installation
 
@@ -134,21 +130,7 @@ The Worker accepts requests from anyone. Check who is calling before you pass a 
 
 Call `await mastra.startWorkers()` in the object before you start an evented workflow.
 
-### Storage version 2
-
-Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
-
-```typescript title="src/workflows/report.ts"
-import { createWorkflow } from '@mastra/core/workflows'
-import { z } from 'zod'
-
-export const reportWorkflow = createWorkflow({
-  id: 'report',
-  inputSchema: z.object({ region: z.string() }),
-  outputSchema: z.object({ url: z.string() }),
-  options: { storageVersion: 2 },
-})
-```
+To save only what changed at each step of a workflow, set its experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
 
 ## Initialization
 
@@ -160,10 +142,6 @@ const storage = new CloudflareDOStorage({ storage: ctx.storage })
 await storage.init()
 const memoryStore = await storage.getStore('memory')
 ```
-
-## Upgrading
-
-You can upgrade `@mastra/cloudflare` with a gradual deployment, because Cloudflare runs [one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. `Mastra` updates the tables when an object starts on the new version.
 
 ## Constructor parameters
 
@@ -213,15 +191,3 @@ You can upgrade `@mastra/cloudflare` with a gradual deployment, because Cloudfla
 - `mastra_scorers`: Scores
 - `mastra_background_tasks`: Background tasks
 - `mastra_workflow_definitions`: Dynamic workflows
-
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
-## Limits
-
-One message, step result, or workflow state can have up to 8 MB, the [limit for a row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits). With storage version 1, the whole workflow run must fit.

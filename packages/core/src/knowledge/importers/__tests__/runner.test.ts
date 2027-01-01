@@ -177,6 +177,28 @@ describe('runKnowledgeImport', () => {
     });
   });
 
+  it.each(['capability', 'listBodies'])('rejects deferBody before buffering without %s', async missing => {
+    const host = new RecordingHost();
+    if (missing === 'capability') Object.assign(host, { listBodies: vi.fn() });
+    else host.capabilities = { contract: 2, sequences: false, bodies: true };
+    const caught: unknown[] = [];
+    const receipt = await runKnowledgeImport({
+      importers: [
+        importer(async ({ items }) => {
+          expect(items.bodies).toBeUndefined();
+          await items.declare({ sourceId: 'late', title: 'Late', deferBody: true }).catch(e => caught.push(e));
+          await items.declare({ sourceId: 'plain', title: 'Plain', deferBody: false });
+        }),
+      ],
+      host,
+      bindingId: 'b1',
+    });
+    expect(receipt.outcome).toBe('succeeded');
+    expect(caught[0]).toBeInstanceOf(KnowledgeImporterHostConflictError);
+    expect(caught[0]).toMatchObject({ code: 'unsupported' });
+    expect(host.flushes.flatMap(f => f.ops)).toEqual([{ op: 'declare', item: { sourceId: 'plain', title: 'Plain' } }]);
+  });
+
   describe('sequence items', () => {
     const message = { externalId: 'm1', occurredAt: '2026-11-29T10:00:00.000Z', body: 'hi' };
 

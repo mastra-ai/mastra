@@ -112,34 +112,6 @@ export function headerFields({ header, resourceId, threadId }: RunWrite) {
   };
 }
 
-/**
- * The entries a storage v2 write adds: one per step, in order, then one per step patch, then the
- * state or state base (a checkpoint with neither starts the state over at `{}`), then the state
- * patch unless a full state was given.
- */
-export function journalEntries(
-  steps: Record<string, JournalStepResult>,
-  { state, stateBase, statePatch }: StateWrite,
-  checkpoint: boolean,
-  stepPatches: Record<string, StatePatchOp[]> = {},
-): EntryInput[] {
-  const entries: EntryInput[] = Object.entries(steps).map(([stepId, result]) => ({
-    kind: 'step',
-    step_id: stepId,
-    payload: result,
-  }));
-  for (const [stepId, ops] of Object.entries(stepPatches)) {
-    entries.push({ kind: 'step-patch', step_id: stepId, payload: ops });
-  }
-  if (state !== undefined) entries.push({ kind: 'state', step_id: null, payload: state });
-  else if (stateBase !== undefined) entries.push({ kind: 'state-base', step_id: null, payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', step_id: null, payload: {} });
-  if (state === undefined && statePatch !== undefined) {
-    entries.push({ kind: 'state-patch', step_id: null, payload: statePatch });
-  }
-  return entries;
-}
-
 function isObject(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

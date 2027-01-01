@@ -65,7 +65,8 @@ export async function startDurableObject() {
         throw reply.error;
       }
       const callback = Object.values(request.args[0] as object).find(value => typeof value === 'function');
-      answer = { given: reply.callback, value: callback(reply.callback) };
+      // A copy, since a callback may edit what it is given.
+      answer = { given: structuredClone(reply.callback), value: callback(reply.callback) };
     }
   }
 

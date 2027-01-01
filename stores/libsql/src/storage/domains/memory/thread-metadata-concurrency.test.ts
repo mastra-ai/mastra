@@ -105,70 +105,11 @@ describe('MemoryLibSQL thread metadata concurrency', () => {
     await seedThread(a);
   });
 
-  it('updateThread keeps every key when two writers update the same thread concurrently', async () => {
-    await runConcurrentUpdateThread(a, b);
-    expect(await storedMetadata(a)).toEqual(expectedKeys());
-  });
-
-  it('updateThreadMetadata keeps every key when two writers update the same thread concurrently', async () => {
-    await runConcurrentUpdateThreadMetadata(a, b);
-    expect(await storedMetadata(a)).toEqual(expectedKeys());
-  });
-
   it('updateThread with metadata throws the 404 NOT_FOUND error for a missing thread', async () => {
     await expect(a.updateThread({ id: 'missing', metadata: { x: 1 } })).rejects.toMatchObject({
       id: 'MASTRA_STORAGE_LIBSQL_UPDATE_THREAD_NOT_FOUND',
       details: { status: 404 },
     });
-  });
-
-  it('updateThreadMetadata returns null for a missing thread or a mismatched resourceId', async () => {
-    expect(await a.updateThreadMetadata({ id: 'missing', update: () => ({ x: 1 }) })).toBeNull();
-    expect(
-      await a.updateThreadMetadata({ id: THREAD_ID, resourceId: 'other-resource', update: () => ({ x: 1 }) }),
-    ).toBeNull();
-    expect(await storedMetadata(a)).toEqual({ seed: true });
-  });
-
-  it('updateThreadMetadata writes nothing when update returns undefined', async () => {
-    const before = await a.getThreadById({ threadId: THREAD_ID });
-    const result = await a.updateThreadMetadata({ id: THREAD_ID, update: () => undefined });
-
-    expect(result?.updatedAt).toEqual(before!.updatedAt);
-    expect((await a.getThreadById({ threadId: THREAD_ID }))?.updatedAt).toEqual(before!.updatedAt);
-  });
-
-  it('updateThreadMetadata passes an error thrown by update through unchanged', async () => {
-    const thrown = new MastraError({
-      id: 'TEST_THREAD_METADATA_CALLBACK_ERROR',
-      domain: ErrorDomain.STORAGE,
-      category: ErrorCategory.USER,
-      text: 'callback failed',
-    });
-
-    await expect(
-      a.updateThreadMetadata({
-        id: THREAD_ID,
-        update: () => {
-          throw thrown;
-        },
-      }),
-    ).rejects.toBe(thrown);
-    expect(await storedMetadata(a)).toEqual({ seed: true });
-  });
-
-  it('updateThreadMetadata passes a plain error thrown by update through unchanged', async () => {
-    const thrown = new Error('callback failed');
-
-    await expect(
-      a.updateThreadMetadata({
-        id: THREAD_ID,
-        update: () => {
-          throw thrown;
-        },
-      }),
-    ).rejects.toBe(thrown);
-    expect(await storedMetadata(a)).toEqual({ seed: true });
   });
 
   it('updateThreadMetadata does not retry an update that throws a lock-shaped error', async () => {

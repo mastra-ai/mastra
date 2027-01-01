@@ -68,6 +68,31 @@ export type TestCapabilities = {
    * resolved version (defaults to true). Pending adapters: MongoDB, MySQL, Spanner.
    */
   skillsMetadataFilter?: boolean;
+  /**
+   * Whether `saveThread` refuses another owner and keeps `createdAt` (defaults to true). Not possible
+   * with core's `updateThreadResourceId`, which moves a thread through `saveThread`.
+   */
+  threadOwnerCheck?: boolean;
+  /** Whether `updateThreadResourceId` moves a thread and its messages as one write (defaults to true). */
+  atomicThreadMove?: boolean;
+  /** Whether concurrent `updateThread` calls keep each other's metadata keys (defaults to true). */
+  atomicThreadUpdates?: boolean;
+  /** Whether a message saved again keeps its stored `createdAt` (defaults to true). */
+  savedMessagesKeepCreatedAt?: boolean;
+  /**
+   * Whether `saveMessages` returns the stored `createdAt` of a message saved again (defaults to
+   * false). Don't turn it on for more stores: older versions of `@mastra/memory` reject such a save.
+   */
+  saveMessagesReturnsStoredDate?: boolean;
+  /** Whether concurrent `updateResource` calls keep each other's fields (defaults to true). */
+  atomicResourceUpdates?: boolean;
+  /**
+   * Set to false when the test database can't store pending signals. Otherwise a suite with a peer
+   * fails, so that they are not skipped by mistake.
+   */
+  pendingSignals?: boolean;
+  /** The same for an atomic `mergeResourceWorkingMemory`. */
+  workingMemoryMerge?: boolean;
 };
 
 export type TestSuiteOptions = {
@@ -162,27 +187,42 @@ export function createTestSuite(
     });
 
     // Tests are registered unconditionally - each test internally handles
-    // checking if the storage domain is available
+    // checking if the storage domain is available.
+    // The comments name the column of the storage compatibility table a suite stands for.
+
+    // "Durable agents & workflows", with the pending signals in `createMemoryTest`.
+    // Call separately: `createSignalAdmissionTest`, and `describeEventedStoreCases` from core.
     createWorkflowsTests({
       storage,
+      peerStorage,
       workflowResultsNoopWhenRunMissing: capabilities.workflowResultsNoopWhenRunMissing,
     });
-    createMemoryTest({ storage, peerStorage });
-    createScoresTest({ storage, capabilities });
+    createWorkflowStepGuardTests({ storage, peerStorage });
+    createRunFencingTests({ storage });
+    createWorkflowDefinitionsTests({ storage });
+    createBackgroundTasksTests({ storage });
+
+    // "Schedules"
+    createSchedulesTests({ storage });
+
+    // "Memory", and "Observational Memory" through `createObservationalMemoryTest`.
+    // Call separately: `createThreadMoveTest`, and `createObservationalMemoryConcurrencyTests`.
+    createMemoryTest({ storage, peerStorage, capabilities });
+
+    // "Traces": saving and listing them. Call separately: `createObservabilityVNextTests` for trace
+    // queries, which is also the suite of "Metrics & logs".
     createObservabilityTests({ storage, capabilities });
+
+    // No column
+    createScoresTest({ storage, capabilities });
     createAgentsTests({ storage });
     createDatasetsTests({ storage, capabilities });
     createExperimentsTests({ storage, capabilities });
-    createBackgroundTasksTests({ storage });
     createFavoritesTests({ storage });
     createSkillsTests({ storage, metadataFilter: capabilities.skillsMetadataFilter ?? true });
-    createSchedulesTests({ storage });
     createChannelsTests({ storage });
     createToolProviderConnectionsTests({ storage });
-    createWorkflowDefinitionsTests({ storage });
-    createRunFencingTests({ storage });
     createVaultTests({ storage });
-    createWorkflowStepGuardTests({ storage });
     createNotificationsTests({ storage, peerStorage });
   });
 }

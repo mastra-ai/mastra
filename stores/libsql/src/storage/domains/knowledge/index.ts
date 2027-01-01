@@ -21,6 +21,7 @@ import type {
   SqliteResultSet as ResultSet,
   SqliteTransaction as Transaction,
 } from '../../db/client';
+import { setupIsCurrent } from '../../db/setup';
 import { withClientWriteLock } from '../../db/write-lock';
 import { KNOWLEDGE_IMPORTER_DDL, LibSQLKnowledgeImporters } from './importers';
 import {
@@ -43,7 +44,6 @@ import {
   upgradeKnowledgeSequenceItemColumns,
   upgradeKnowledgeSequenceItemCount,
 } from './sequences';
-import { setupIsCurrent } from './setup';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -184,8 +184,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
               set importerNodeColumns(_value: boolean) {},
             }
           : shared,
-        // Outside a transaction view the page would be written in another transaction.
-        updatePage: this.#inTransaction ? input => this.#pages.updatePage(input) : undefined,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {

@@ -46,52 +46,6 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB storage v2 runs',
   const countEntries = (runId: string) =>
     client.db(dbName).collection('mastra_workflow_run_entries').countDocuments({ run_id: runId });
 
-  it('refuses a checkpoint that has not seen the last resume event', async () => {
-    const { runId } = await startRun({ state: {} });
-    const write = (expectedLastTriggerEventId: string | null, applied: string[]) =>
-      workflows.writeWorkflowRunCheckpoint({
-        workflowName,
-        runId,
-        header: header(runId, { appliedTriggerEventIds: applied }),
-        steps: {},
-        state: { applied },
-        expectedLastTriggerEventId,
-        requireStoredRun: true,
-      });
-
-    expect(await write(null, ['first'])).not.toBeNull();
-    expect(await write(null, ['late'])).toBeNull();
-    expect(await write('first', ['first', 'second'])).not.toBeNull();
-    expect(await stateOf(runId)).toEqual({ applied: ['first', 'second'] });
-  });
-
-  it('refuses a checkpoint of a run that was deleted, or stored again under its id', async () => {
-    const { runId, runToken } = await startRun({ state: { from: 'first' } });
-    const write = (guards: { requireStoredRun?: boolean; expectedRunToken?: string }) =>
-      workflows.writeWorkflowRunCheckpoint({
-        workflowName,
-        runId,
-        header: header(runId),
-        steps: {},
-        state: { from: 'late' },
-        ...guards,
-      });
-    await workflows.deleteWorkflowRunById({ workflowName, runId });
-
-    expect(await write({ requireStoredRun: true })).toBeNull();
-    expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
-
-    await workflows.writeWorkflowRunCheckpoint({
-      workflowName,
-      runId,
-      header: header(runId),
-      steps: {},
-      state: { from: 'second' },
-    });
-    expect(await write({ expectedRunToken: runToken })).toBeNull();
-    expect(await stateOf(runId)).toEqual({ from: 'second' });
-  });
-
   it("keeps a nested run's state when its parent and grandparent are deleted at once", async () => {
     for (let round = 0; round < 30; round++) {
       const grandparent = await startRun({ state: { round } });

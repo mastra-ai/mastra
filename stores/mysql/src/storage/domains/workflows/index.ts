@@ -1,4 +1,11 @@
 import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
+import {
+  continuedResult,
+  isRetiredBy,
+  journalEntries,
+  retiredPreviousStep,
+  setOwn,
+} from '@internal/core/workflow-storage';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   TABLE_WORKFLOW_SNAPSHOT,
@@ -70,7 +77,6 @@ import {
   deleteRun,
   dropUnusedState,
   ENTRIES,
-  journalEntries,
   lockRun,
   patchHeader,
   readContinuedStep,
@@ -82,7 +88,6 @@ import {
   readState,
   RUN_JOURNAL_TABLES,
   RUNS,
-  setOwn,
   shareStateBase,
   stateColumnsOf,
   writeRun,
@@ -183,42 +188,6 @@ function mapWorkflowRow(row: WorkflowRow): WorkflowRun {
     createdAt: parseDateTime(row.createdAt) ?? new Date(),
     updatedAt: parseDateTime(row.updatedAt) ?? new Date(),
   };
-}
-
-/**
- * A step result written by a guarded continuation: the given result, keeping the stored
- * metadata it doesn't override, and marked so the continuation doesn't start again.
- */
-function continuedResult(
-  stored: { metadata?: Record<string, any> } | undefined,
-  given: StepResult<any, any, any, any>,
-): StepResult<any, any, any, any> {
-  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
-}
-
-/**
- * Whether starting `stepId` retires the stored predecessor `previous` names: only while it is still
- * the successful occurrence `previous.eventId` started.
- */
-function isRetiredBy(
-  stored: StepResult<any, any, any, any> | undefined,
-  stepId: string,
-  previous: { stepId: string; eventId: string },
-): boolean {
-  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
-}
-
-/** The predecessor result a start guard retires along with the step it starts (see `isRetiredBy`). */
-function retiredPreviousStep(
-  context: WorkflowRunState['context'],
-  stepId: string,
-  startGuard: WorkflowStepStartGuard | undefined,
-): [string, StepResult<any, any, any, any>] | undefined {
-  const previous = startGuard?.previousStep;
-  if (!previous) return undefined;
-  const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
-  if (!isRetiredBy(stored, stepId, previous)) return undefined;
-  return [previous.stepId, continuedResult(stored, previous.result)];
 }
 
 /** What `appendWorkflowRunEntries` without a header and `appendWorkflowRunEntriesContinuing` take. */
@@ -1354,11 +1323,11 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     if (marks) {
       if (marked.copyOf === undefined)
         setOwn(written, continued!.stepId, continuedResult(marked.result, marked.result));
-      else copies.push({ kind: 'step', stepId: continued!.stepId, copyOf: marked.copyOf });
+      else copies.push({ kind: 'step', step_id: continued!.stepId, copyOf: marked.copyOf });
     }
     // A prune only marks the step; it leaves state and request context as stored.
     const stateWrite = pruneOnly ? {} : { state, statePatch };
-    const entries = journalEntries(written, stateWrite, false, stepPatches);
+    const entries: EntryInput[] = journalEntries(written, stateWrite, false, stepPatches);
     entries.splice(Object.keys(written).length, 0, ...copies);
     return { entries, state: stateWrite, requestContext: pruneOnly ? undefined : requestContext };
   }

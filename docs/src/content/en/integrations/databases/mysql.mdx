@@ -39,7 +39,7 @@ export const mastra = new Mastra({
 })
 ```
 
-`MySQLStore` reads only the options you pass. If your provider gives you separate fields instead of a connection string, pass `host`, `port`, `user`, `password`, and `database`.
+If your provider gives you separate fields instead of a connection string, pass `host`, `port`, `user`, `password`, and `database`.
 
 ### Connect without SSL
 
@@ -91,21 +91,7 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
-### Storage version 2
-
-Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
-
-```typescript title="src/mastra/workflows/report.ts"
-import { createWorkflow } from '@mastra/core/workflows'
-import { z } from 'zod'
-
-export const reportWorkflow = createWorkflow({
-  id: 'report',
-  inputSchema: z.object({ region: z.string() }),
-  outputSchema: z.object({ url: z.string() }),
-  options: { storageVersion: 2 },
-})
-```
+To save only what changed at each step of a workflow, set its experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
 
 ## Initialization
 
@@ -258,16 +244,3 @@ Pass either `connectionString`, or `host`, `user`, and `database`.
 - `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The server that owns each run
 - `mastra_ai_spans`: Traces
 - `mastra_scorers`: Scores
-
-## Move a thread to another resource
-
-`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
-
-```typescript
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
-```
-
-## Limits
-
-- A message or workflow run must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), 64 MB by default. With storage version 2, only each step result and the workflow state must fit.
-- IDs can have up to 191 characters.

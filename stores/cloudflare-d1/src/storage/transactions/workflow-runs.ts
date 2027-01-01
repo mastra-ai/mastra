@@ -1,4 +1,5 @@
 // Kept identical in stores/cloudflare-d1/src/storage/transactions and stores/cloudflare/src/do/storage/transactions.
+import { continuedResult, journalEntries, retiredPreviousStep, setOwn } from '@internal/core/workflow-storage';
 import {
   assertWorkflowStepGuard,
   isWorkflowStepConflictError,
@@ -162,28 +163,6 @@ export function runIndexes(tables: { snapshots: string; runs: string; entries: s
   ];
 }
 
-/** The entries a write adds, in the order `materializeState` and the state columns rely on. */
-function journalEntries(
-  steps: Record<string, AnyStepResult>,
-  { state, stateBase, statePatch }: Pick<CheckpointArgs, 'state' | 'stateBase' | 'statePatch'>,
-  checkpoint: boolean,
-  stepPatches: Record<string, StatePatchOp[]> = {},
-): EntryInput[] {
-  const entries: EntryInput[] = [];
-  for (const [stepId, result] of Object.entries(steps))
-    entries.push({ kind: 'step', step_id: stepId, payload: result });
-  for (const [stepId, ops] of Object.entries(stepPatches)) {
-    entries.push({ kind: 'step-patch', step_id: stepId, payload: ops });
-  }
-  if (state !== undefined) entries.push({ kind: 'state', step_id: null, payload: state });
-  else if (stateBase !== undefined) entries.push({ kind: 'state-base', step_id: null, payload: stateBase });
-  else if (checkpoint) entries.push({ kind: 'state', step_id: null, payload: {} });
-  if (state === undefined && statePatch !== undefined) {
-    entries.push({ kind: 'state-patch', step_id: null, payload: statePatch });
-  }
-  return entries;
-}
-
 /** Entry rows, in `seq` order, as entries. SQL NULL is an undefined payload, the text `null` a JSON null. */
 function toEntries(rows: Row[]): WorkflowRunEntry[] {
   return rows.map((row): WorkflowRunEntry => {
@@ -234,31 +213,6 @@ function toStoredHeader(row: Row): StoredWorkflowRunHeader {
 
 function stepResults(rows: Row[]): Record<string, AnyStepResult> {
   return Object.fromEntries(latestStepResults(toEntries(rows))) as Record<string, AnyStepResult>;
-}
-
-/** Sets an own property, so a step id such as `__proto__` stays a key. */
-function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
-}
-
-/** `given`, with the stored metadata it doesn't override, marked so the step isn't continued from again. */
-function continuedResult(stored: { metadata?: Record<string, any> } | undefined, given: AnyStepResult): AnyStepResult {
-  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
-}
-
-/** The predecessor a start guard marks as continued, while it is still the occurrence the guard names. */
-function retiredPreviousStep(
-  context: WorkflowRunState['context'],
-  stepId: string,
-  startGuard: WorkflowStepStartGuard | undefined,
-): [string, AnyStepResult] | undefined {
-  const previous = startGuard?.previousStep;
-  if (!previous || previous.stepId === stepId) return undefined;
-  const stored = (Object.hasOwn(context, previous.stepId) ? context[previous.stepId] : undefined) as
-    | AnyStepResult
-    | undefined;
-  if (stored?.status !== 'success' || stored.metadata?.startedBy !== previous.eventId) return undefined;
-  return [previous.stepId, continuedResult(stored, previous.result)];
 }
 
 function refused<T>(value: T): TransactionPlan<T> {

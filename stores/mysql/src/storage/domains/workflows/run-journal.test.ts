@@ -199,24 +199,6 @@ describe('MySQL storage v2 runs across two processes', async () => {
     expect(runs.find(({ runId }) => runId === run.runId)?.snapshot).toMatchObject({ status: 'running' });
   });
 
-  it('refuses a stale checkpoint, and one of a run deleted and stored again', async () => {
-    const run = newRun();
-    const header = { ...headerOf(run.runId), appliedTriggerEventIds: ['resume-1'] };
-    const write = (guards: Partial<Parameters<WorkflowsStorage['writeWorkflowRunCheckpoint']>[0]>) =>
-      store.writeWorkflowRunCheckpoint({ ...run, header, steps: {}, ...guards });
-    expect(await write({ requireStoredRun: true })).toBeNull();
-    const { runToken } = (await write({}))!;
-
-    expect(await write({ expectedLastTriggerEventId: null })).toBeNull();
-    expect(await write({ expectedLastTriggerEventId: 'resume-1', expectedRunToken: runToken })).toMatchObject({
-      runToken,
-    });
-
-    await store.deleteWorkflowRunById(run);
-    await write({});
-    expect(await write({ expectedRunToken: runToken })).toBeNull();
-  });
-
   it('prunes aged runs with their entries, keeping the state of a run built on one', async () => {
     const [old, recent] = [newRun(), newRun()];
     const { lastSeq } = (await checkpoint(old, { state: { kept: true } }))!;

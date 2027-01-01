@@ -1,9 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import type { MastraStorage, MemoryStorage } from '@mastra/core/storage';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { TestCapabilities } from '../../factory';
 import { createSampleResource } from './data';
-import { randomUUID } from 'node:crypto';
 
-export function createResourcesTest({ storage }: { storage: MastraStorage }) {
+export function createResourcesTest({
+  storage,
+  peerStorage,
+  capabilities = {},
+}: {
+  storage: MastraStorage;
+  peerStorage?: MastraStorage;
+  capabilities?: TestCapabilities;
+}) {
   let memoryStorage: MemoryStorage;
 
   beforeAll(async () => {
@@ -305,6 +314,58 @@ export function createResourcesTest({ storage }: { storage: MastraStorage }) {
         expect(new Date(updatedResource.updatedAt).getTime()).toBeGreaterThan(originalUpdatedAtTime);
       }
     });
+
+    it('creates no resource when its metadata cannot be stored', async () => {
+      const resourceId = `resource-${randomUUID()}`;
+      const rejected = await memoryStorage.updateResource({ resourceId, metadata: { count: 1n } }).then(
+        () => false,
+        () => true,
+      );
+      // Some stores can keep a BigInt.
+      if (rejected) expect(await memoryStorage.getResourceById({ resourceId })).toBeNull();
+    });
+
+    it.skipIf(capabilities.atomicResourceUpdates === false)(
+      'keeps the metadata of both first updates of a resource',
+      async () => {
+        const peer = peerStorage ? (await peerStorage.getStore('memory'))! : memoryStorage;
+        for (let round = 0; round < 10; round++) {
+          const resourceId = `resource-${randomUUID()}`;
+          await Promise.all([
+            memoryStorage.updateResource({ resourceId, metadata: { plan: 'pro' } }),
+            peer.updateResource({ resourceId, metadata: { theme: 'dark' } }),
+          ]);
+          expect((await memoryStorage.getResourceById({ resourceId }))!.metadata).toEqual({
+            plan: 'pro',
+            theme: 'dark',
+          });
+        }
+      },
+    );
+
+    // An app sets metadata while an agent saves working memory: neither may write back what it read.
+    it.skipIf(capabilities.atomicResourceUpdates === false).each(['a stored', 'a new'])(
+      'keeps the metadata and the working memory of %s resource when both are saved at once',
+      async kind => {
+        const peer = peerStorage ? (await peerStorage.getStore('memory'))! : memoryStorage;
+        for (let round = 0; round < 10; round++) {
+          const resourceId = `resource-${randomUUID()}`;
+          if (kind === 'a stored') {
+            await memoryStorage.updateResource({ resourceId, workingMemory: 'old', metadata: { plan: 'free' } });
+          }
+
+          await Promise.all([
+            memoryStorage.updateResource({ resourceId, metadata: { plan: 'pro' } }),
+            peer.updateResource({ resourceId, workingMemory: 'notes' }),
+          ]);
+
+          expect(await memoryStorage.getResourceById({ resourceId })).toMatchObject({
+            workingMemory: 'notes',
+            metadata: { plan: 'pro' },
+          });
+        }
+      },
+    );
 
     it('should handle concurrent updates to the same resource', async () => {
       const resource = createSampleResource();
