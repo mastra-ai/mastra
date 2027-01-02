@@ -54,11 +54,12 @@ import { computeInlineWorkspaceIdentity } from './workspace-identity';
 /** What a stored agent runs: its saved `model` first, then the other models of its saved list, in order. */
 function modelThenSavedList(model: StorageModelConfig, modelList: StorageModelListEntry[]) {
   const primary = `${model.provider}/${model.name}`;
-  const saved = modelList.map(({ id, provider, modelId, enabled, maxRetries }) => ({
+  const saved = modelList.map(({ id, provider, modelId, enabled, maxRetries, thinkingLevel }) => ({
     id,
     model: `${provider}/${modelId}`,
     enabled,
     maxRetries,
+    thinkingLevel,
   }));
   return [
     { ...saved.find(entry => entry.model === primary), model: primary, enabled: true },
@@ -674,6 +675,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
             enabled: storedModel.enabled,
             maxRetries: storedModel.maxRetries,
             maxRetriesConfigured: true,
+            ...(storedModel.thinkingLevel && { thinkingLevel: storedModel.thinkingLevel }),
           },
         ];
       });

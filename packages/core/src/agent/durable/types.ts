@@ -1387,6 +1387,8 @@ export interface DurableAgentStreamOptions<OUTPUT = undefined> {
   modelSettings?: AgentExecutionOptions<OUTPUT>['modelSettings'];
   /** Provider-specific options forwarded to the model (serialized into the durable workflow input) */
   providerOptions?: AgentExecutionOptions<OUTPUT>['providerOptions'];
+  /** How hard the run's models think, converted to provider options before the workflow input is serialized */
+  thinkingLevel?: AgentExecutionOptions<OUTPUT>['thinkingLevel'];
   /** Require approval for tool calls. Boolean (gate all / none) or a per-call function policy. */
   requireToolApproval?: AgentExecutionOptions<OUTPUT>['requireToolApproval'];
   /** Automatically resume suspended tools */

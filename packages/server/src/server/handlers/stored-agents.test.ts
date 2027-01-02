@@ -2041,18 +2041,19 @@ describe('Stored Agents Handlers', () => {
         expect(durableVersion?.durable).toBe(true);
       });
 
-      const modelEntry = (modelId: string) => ({
+      const modelEntry = (modelId: string, thinkingLevel?: 'high') => ({
         id: modelId,
         provider: 'openai',
         modelId,
         enabled: true,
         maxRetries: 0,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       });
 
-      it('saves the model list a PATCH sends', async () => {
+      it('saves the model list a PATCH sends, with the thinking level of each entry', async () => {
         const agentId = 'model-list-update-test';
         const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(agentId);
-        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol', 'high')];
 
         await useRealAutoVersioningOnce();
         const updated = await UPDATE_STORED_AGENT_ROUTE.handler({
@@ -2129,7 +2130,7 @@ describe('Stored Agents Handlers', () => {
 
       it('keeps a fallback that another save adds while a PATCH changes the model', async () => {
         const agentId = 'model-alignment-race-test';
-        const [luna, sol, astra] = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.2-astra'].map(modelEntry);
+        const [luna, sol, astra] = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.2-astra'].map(id => modelEntry(id));
         const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [luna, sol]);
         const patch = async (update: object) => {
           await useRealAutoVersioningOnce();

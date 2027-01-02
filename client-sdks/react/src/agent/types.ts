@@ -25,6 +25,8 @@ export interface ModelSettings {
    */
   system?: string;
   providerOptions?: ProviderOptionsInput;
+  /** How hard the agent's models think, instead of the level saved for each. The server asks each in its own form. */
+  thinkingLevel?: 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   chatWithGenerate?: boolean;
   chatWithStream?: boolean;
   chatWithNetwork?: boolean;

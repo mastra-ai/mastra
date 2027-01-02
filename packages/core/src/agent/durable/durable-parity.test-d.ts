@@ -97,6 +97,8 @@ type ConsumedDuringPreparation =
   | 'serverless'
   // Explicitly rejected during durable preparation before any side effects.
   | 'eagerToolExecution'
+  // Converted into each model's own provider options, which are what gets serialized.
+  | 'thinkingLevel'
   // Observability context keys from Partial<ObservabilityContext>
   | 'tracing'
   | 'loggerVNext'

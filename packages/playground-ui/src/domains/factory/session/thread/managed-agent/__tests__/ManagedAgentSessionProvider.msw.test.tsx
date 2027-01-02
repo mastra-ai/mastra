@@ -574,7 +574,7 @@ describe('ManagedAgentSessionProvider', () => {
     await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
     const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
     expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
-    expect(sent).toContain('"providerOptions":{"anthropic"');
+    expect(sent).toContain('"thinkingLevel":"high"');
   });
 
   it('keeps the rest of the thread metadata when the thinking level changes on a thread past the first page', async () => {
@@ -1189,7 +1189,7 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain(`"model":"${GPT}"`);
-        expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+        expect(sentBody(thread.requests)).toContain('"thinkingLevel":"high"');
         expect(created[0]).toMatchObject({ metadata: { sessionModel: { packId: 'deep' } } });
       });
 
@@ -1299,7 +1299,7 @@ describe('ManagedAgentSessionProvider', () => {
         await user.type(composer, 'Ship it{Enter}');
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
-        expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+        expect(sentBody(thread.requests)).toContain('"thinkingLevel":"high"');
       });
 
       it('shows the agent deciding the thinking when no level is picked anywhere, and sends none', async () => {
@@ -1321,7 +1321,7 @@ describe('ManagedAgentSessionProvider', () => {
         await user.type(composer, 'Ship it{Enter}');
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
-        expect(sentBody(thread.requests)).not.toContain('providerOptions');
+        expect(sentBody(thread.requests)).not.toContain('thinkingLevel');
       });
 
       it('waits for slow model defaults, then sends on the pack the thread picked', async () => {

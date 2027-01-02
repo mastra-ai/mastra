@@ -5,8 +5,10 @@ import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
+import { withThinkingLevel } from '../../llm/model/model-thinking';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
+import type { ThinkingLevelSetting } from '../../llm/reasoning/thinking';
 import type { IMastraLogger } from '../../logger';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
 import { withDefaultToolCallConcurrencyLimit } from '../../loop/workflows/agentic-execution/tool-call-concurrency';
@@ -115,7 +117,11 @@ interface DurablePreparationAgent {
   getDefaultOptions(opts: { requestContext: RequestContext }): AgentExecutionOptions | Promise<AgentExecutionOptions>;
   getScopes?(opts: { requestContext: RequestContext; scopes?: string[] }): Promise<string[]>;
   getInstructions(opts: { requestContext: RequestContext }): AgentInstructions | Promise<AgentInstructions>;
-  __getModelAndModelList(opts: { requestContext: RequestContext; model?: unknown }): Promise<{
+  __getModelAndModelList(opts: {
+    requestContext: RequestContext;
+    model?: unknown;
+    thinkingLevel?: ThinkingLevelSetting;
+  }): Promise<{
     model: MastraLanguageModel;
     modelList: AgentModelManagerConfig[] | null;
     fallbackTimeouts: Array<ModelFallbackSettings['timeout'] | undefined>;
@@ -446,7 +452,7 @@ async function prepareInScope<OUTPUT>(
 
   // The workspace and the memory wait for the model and the instructions because a request-context
   // key they write may select them. Nothing is written until the whole group succeeded.
-  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
+  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model, execOptions.thinkingLevel);
   const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
   const configured = Promise.all([modelResolution, instructionsResolution]);
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
@@ -464,6 +470,11 @@ async function prepareInScope<OUTPUT>(
         authorizeMemory,
       }),
     ]);
+
+  // The entries of a model list already carry the call's thinking level; a bare model has no entry to carry it.
+  const providerOptions = modelList
+    ? execOptions.providerOptions
+    : withThinkingLevel(model, execOptions.thinkingLevel, execOptions.providerOptions);
 
   // 5. Create MessageList
   const messageList = new MessageList({
@@ -881,10 +892,7 @@ async function prepareInScope<OUTPUT>(
     !(execOptions?.structuredOutput as any)?.model &&
     // The model list already contains the enabled model, so the bare model is only used without a list.
     (modelList ?? [{ model, providerOptions: undefined }]).some(candidate =>
-      needsNullToUndefined(
-        candidate.model as any,
-        mergeProviderOptions(execOptions?.providerOptions, candidate.providerOptions),
-      ),
+      needsNullToUndefined(candidate.model as any, mergeProviderOptions(providerOptions, candidate.providerOptions)),
     );
   const structuredOutputSchema = execOptions?.structuredOutput?.schema
     ? toLiveStructuredOutputSchema<{}>(execOptions.structuredOutput.schema, nullToUndefined)
@@ -1042,7 +1050,7 @@ async function prepareInScope<OUTPUT>(
       // Tells a worker that did not prepare the run that the call's output processors still apply
       // to its text, in the reader, so it must not build structured output from it.
       callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
-      providerOptions: execOptions?.providerOptions,
+      providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
       disableBackgroundTasks: execOptions?.disableBackgroundTasks,
@@ -1245,10 +1253,12 @@ async function resolveModel(
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
   modelOverride: DynamicArgument<MastraModelConfig> | undefined,
+  thinkingLevel: ThinkingLevelSetting | undefined,
 ): Promise<Awaited<ReturnType<DurablePreparationAgent['__getModelAndModelList']>>> {
   const resolved = await agent.__getModelAndModelList({
     requestContext,
     model: modelOverride,
+    thinkingLevel,
   });
   if (!resolved.model) {
     throw new Error('Agent model not available');

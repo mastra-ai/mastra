@@ -1,3 +1,4 @@
+import { THINKING_LEVEL_VALUES } from '@mastra/core/llm/reasoning';
 import type { RuleGroup, RuleGroupDepth1, RuleGroupDepth2 } from '@mastra/core/storage';
 import type { JsonSchema } from '@mastra/playground-ui/utils/json-schema';
 import { z } from 'zod';
@@ -200,6 +201,7 @@ export const agentFormSchema = z.object({
         }),
         enabled: z.boolean(),
         maxRetries: z.number(),
+        thinkingLevel: z.enum(THINKING_LEVEL_VALUES).optional(),
       }),
     )
     .optional(),

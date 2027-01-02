@@ -183,6 +183,7 @@ function toStoredModelList(
     ...getModelListEntryRef(model.model),
     enabled: model.enabled,
     maxRetries: model.maxRetries,
+    ...(model.thinkingLevel && { thinkingLevel: model.thinkingLevel }),
   }));
 }
 
