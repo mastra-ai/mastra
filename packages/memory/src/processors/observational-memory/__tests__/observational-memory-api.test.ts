@@ -342,6 +342,32 @@ describe('getStatus()', () => {
     expect(status.shouldObserve).toBe(false);
   });
 
+  it('should advance shouldObserve when reasoning crosses the message threshold', async () => {
+    const shortThreadId = `${threadId}-short`;
+    const reasoningThreadId = `${threadId}-reasoning`;
+    await storage.saveMessages({
+      messages: [{ ...createTestMessage('Pip.', 'assistant', 'status-short-message'), threadId: shortThreadId }],
+    });
+
+    const shortStatus = await om.getStatus({ threadId: shortThreadId });
+    expect(shortStatus.pendingTokens).toBeLessThan(100);
+    expect(shortStatus.shouldObserve).toBe(false);
+
+    const reasoning = 'The user wants a short answer; weigh the options first. '.repeat(100);
+    const reasoningMessage = createTestMessage('Pip.', 'assistant', 'status-reasoning-message');
+    reasoningMessage.content.parts.push({
+      type: 'reasoning',
+      reasoning,
+      text: '',
+      details: [{ type: 'text', text: reasoning }],
+    } as any);
+    await storage.saveMessages({ messages: [{ ...reasoningMessage, threadId: reasoningThreadId }] });
+
+    const reasoningStatus = await om.getStatus({ threadId: reasoningThreadId });
+    expect(reasoningStatus.pendingTokens).toBeGreaterThanOrEqual(100);
+    expect(reasoningStatus.shouldObserve).toBe(true);
+  });
+
   it('should report canActivate=true when buffered chunks exist', async () => {
     const omBuf = createOM(storage, { messageTokens: 500, bufferTokens: 0.2 });
     await storage.saveMessages({ messages: createBulkMessages(5, threadId) });

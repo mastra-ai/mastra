@@ -2153,7 +2153,36 @@ export class TokenCounter {
     }
 
     if (part.type === 'reasoning') {
-      return { tokens: 0, overheadDelta, extraMessageDelta };
+      const details = Array.isArray(part.details) ? part.details : [];
+      // Top-level reasoning, legacy text, and text details can mirror the same content.
+      // Select one canonical representation instead of counting all three.
+      const reasoningText =
+        typeof part.reasoning === 'string' && part.reasoning.length > 0
+          ? part.reasoning
+          : typeof part.text === 'string' && part.text.length > 0
+            ? part.text
+            : details
+                .filter(
+                  (detail: any) => detail?.type === 'text' && typeof detail.text === 'string' && detail.text.length > 0,
+                )
+                .map((detail: any) => detail.text)
+                .join('\n');
+      const redactedData = details
+        .filter(
+          (detail: any) => detail?.type === 'redacted' && typeof detail.data === 'string' && detail.data.length > 0,
+        )
+        .map((detail: any) => detail.data);
+      const payloadParts = [...(reasoningText ? [reasoningText] : []), ...redactedData];
+
+      if (payloadParts.length === 0) {
+        return { tokens: 0, overheadDelta, extraMessageDelta };
+      }
+
+      return {
+        tokens: this.readOrPersistMemoizedPartEstimate(part, 'reasoning', payloadParts, () => payloadParts.join('\n')),
+        overheadDelta,
+        extraMessageDelta,
+      };
     }
 
     const serialized = serializePartForTokenCounting(part);
