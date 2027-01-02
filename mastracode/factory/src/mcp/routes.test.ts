@@ -445,6 +445,16 @@ function workosDirectory(
 }
 
 describe('WorkOS MCP callers', () => {
+  it('are refused outside the organization the deployment is pinned to', async () => {
+    const members = { alice: ['org-pinned', 'org-other'] };
+    const pinned = workosDirectory(members, undefined, { pinnedOrganizationId: 'org-pinned' });
+
+    expect((await pinned({ userId: 'alice', orgId: 'org-pinned' }))?.access).toBe('write');
+    expect(await pinned({ userId: 'alice', orgId: 'org-other' })).toBeNull();
+    // Without a pin, any org she belongs to works.
+    expect((await workosDirectory(members)({ userId: 'alice', orgId: 'org-other' }))?.access).toBe('write');
+  });
+
   it('administer their own personal org, as they do when signed in to the UI', async () => {
     const personalOrg = `org-personal-${Date.now()}`;
     // WorkOS as the sign-in asks it: alice's personal org names her, and she is a plain member of it.

@@ -47,6 +47,7 @@ vi.mock('@mastra/auth-workos', () => ({
       return { ...user, memberships: orgIds.map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })) };
     };
     authorizeUser = async () => true;
+    isOutsidePinnedOrganization = () => false;
     getLogoutUrl = mockGetLogoutUrl;
     getClearSessionHeaders = mockGetClearSessionHeaders;
     ensureOrganization = mockEnsureOrganization;

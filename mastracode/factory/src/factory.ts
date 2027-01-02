@@ -1094,10 +1094,10 @@ export class MastraFactory {
       factoryMcp: mcpEnabled,
     };
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
-    // through WorkOS, and honors Platform auth's pinned organization.
+    // through WorkOS, and honors either provider's pinned organization.
     const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
     const studioAuth = authProviders(auth).find((p): p is MastraAuthStudio => p instanceof MastraAuthStudio);
-    const pinnedOrganizationId = studioAuth?.pinnedOrganizationId;
+    const pinnedOrganizationId = studioAuth?.pinnedOrganizationId ?? workosAuth?.pinnedOrganizationId;
     if (mcpEnabled && !workosAuth && pinnedOrganizationId && !studioAuth?.canListMembers) {
       console.warn(
         '[factory] MCP sign-ins get no access: looking up their role needs MASTRA_PLATFORM_ACCESS_TOKEN or MASTRA_PLATFORM_SECRET_KEY.',
@@ -2648,6 +2648,7 @@ export class MastraFactory {
                   ...(workosAuth
                     ? {
                         resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement, {
+                          pinnedOrganizationId: workosAuth.pinnedOrganizationId,
                           withOwnership: (userId, orgId, roles) =>
                             withPersonalOrgOwnership(workosAuth, userId, orgId, roles),
                         }),

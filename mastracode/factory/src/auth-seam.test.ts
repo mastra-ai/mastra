@@ -1,4 +1,5 @@
 import { MastraAuthWorkos } from '@mastra/auth-workos';
+import { CompositeAuth } from '@mastra/core/server';
 import type { IMastraAuthProvider } from '@mastra/core/server';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +30,7 @@ vi.mock('@mastra/auth-workos', () => ({
     name = 'workos';
     authenticateToken = vi.fn(async () => null);
     authorizeUser = async () => true;
+    isOutsidePinnedOrganization = vi.fn(() => false);
     getLoginUrl = vi.fn(() => 'https://workos.example/login');
     handleCallback = vi.fn();
   },
@@ -285,6 +287,53 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
     const res = await app.request('/auth/login?returnTo=/chat');
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/signin?returnTo=%2Fchat');
+  });
+
+  it.each([
+    ['WorkOS', (workos: IMastraAuthProvider) => workos],
+    ['WorkOS inside CompositeAuth', (workos: IMastraAuthProvider) => new CompositeAuth([workos as never])],
+  ])('with %s, tells a non-member of the pinned organization why they cannot sign in', async (_name, wrap) => {
+    const workos = new MastraAuthWorkos();
+    const app = new Hono();
+    mountFactoryAuth(app, { provider: wrap(workos as unknown as IMastraAuthProvider) });
+    const signInParams = async () => {
+      const res = await app.request('/chat?tab=1', { headers: { Accept: 'text/html' } });
+      return Object.fromEntries(new URL(res.headers.get('location')!, 'http://localhost').searchParams);
+    };
+
+    expect(await signInParams()).toEqual({ returnTo: '/chat?tab=1' });
+    vi.mocked(workos.isOutsidePinnedOrganization).mockReturnValue(true);
+    expect(await signInParams()).toEqual({
+      returnTo: '/chat?tab=1',
+      error: 'access_denied',
+      error_description: "Your account isn't an active member of this Factory's organization.",
+    });
+  });
+
+  it.each([
+    ['WorkOS', (workos: MastraAuthWorkos) => workos],
+    ['WorkOS in a CompositeAuth', (workos: MastraAuthWorkos) => new CompositeAuth([workos as never])],
+  ])('with %s pinned, admits a member whose token was issued for another organization', async (_name, wrap) => {
+    const workos = Object.assign(new MastraAuthWorkos(), { pinnedOrganizationId: 'org_pinned' });
+    vi.mocked(workos.authenticateToken).mockResolvedValue({
+      workosId: 'user_1',
+      organizationId: 'org_pinned',
+      memberships: [{ organizationId: 'org_pinned', role: { slug: 'member' } }],
+    } as never);
+    const app = new Hono();
+    mountFactoryAuth(app, { provider: wrap(workos) as unknown as IMastraAuthProvider });
+    app.get('/web/whoami', c => c.json(factoryAuthTenant(c)));
+    const claims = Buffer.from(JSON.stringify({ sub: 'user_1', org_id: 'org_other' })).toString('base64url');
+    const whoami = (headers: Record<string, string> = {}) =>
+      app.request('/web/whoami', {
+        headers: { Accept: 'application/json', Authorization: `Bearer h.${claims}.s`, ...headers },
+      });
+
+    const res = await whoami();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ orgId: 'org_pinned', userId: 'user_1' });
+    // Asking for another organization outright is still refused.
+    expect((await whoami({ 'X-Mastra-Organization-Id': 'org_other' })).status).toBe(403);
   });
 
   it('gates protected routes through provider.authenticateToken and stashes the tenant', async () => {

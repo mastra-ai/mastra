@@ -121,6 +121,17 @@ export interface MastraAuthWorkosOptions {
   clientOptions?: Omit<WorkOSOptions, 'apiKey' | 'clientId'>;
   /** OAuth redirect URI (defaults to WORKOS_REDIRECT_URI env var) */
   redirectUri?: string;
+  /**
+   * Restrict sign-in to active members of one WorkOS organization
+   * (defaults to WORKOS_ORGANIZATION_ID env var).
+   *
+   * Memberships are looked up even when `fetchMemberships` is `false`, and
+   * cached for 60 seconds. With `trustJwtClaims`, a bearer token that carries an
+   * organization claim is accepted only if the claim matches.
+   *
+   * When unset, any user in the WorkOS project can sign in.
+   */
+  organizationId?: string;
   /** SSO configuration */
   sso?: WorkOSSSOConfig;
   /** Session configuration */
