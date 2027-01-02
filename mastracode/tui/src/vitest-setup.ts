@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, vi } from 'vitest';
+import { withLocalCodexCatalog } from './tui/__tests__/local-codex-catalog.js';
 
 // Settings, auth and the database resolve from MASTRA_APP_DATA_DIR. Point it at a
 // fresh temp folder so a test whose mocks don't apply can never write the real
@@ -9,6 +10,9 @@ import { afterAll, vi } from 'vitest';
 const testAppDataDir = mkdtempSync(join(tmpdir(), 'mastracode-test-app-data-'));
 process.env.MASTRA_APP_DATA_DIR = testAppDataDir;
 afterAll(() => rmSync(testAppDataDir, { recursive: true, force: true }));
+
+// A test with a ChatGPT sign-in must never reach the real Codex model catalog; one that needs a catalog serves its own.
+globalThis.fetch = withLocalCodexCatalog(globalThis.fetch);
 
 // Global mock for @mastra/github-signals — the package resolves to dist/ which
 // is unavailable during unit tests.  Every test file that transitively imports
