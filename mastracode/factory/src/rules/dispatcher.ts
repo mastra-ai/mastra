@@ -1649,12 +1649,6 @@ export class FactoryDecisionDispatcher {
     }
   }
 
-  /**
-   * An earlier attempt's kickoff already landed, so this attempt only has to
-   * see that run end before a review's status can be finalized. The open-run
-   * wait covers runs in the ledger; a run that landed but died before
-   * registering there can still be live in this process, so wait it out too.
-   */
   async #endReservedResume(kickoffId: string): Promise<void> {
     try {
       await this.#openRuns?.end(kickoffId, { reason: 'aborted', endedAt: Date.now() });
@@ -1663,10 +1657,18 @@ export class FactoryDecisionDispatcher {
     }
   }
 
+  /**
+   * An earlier attempt's kickoff already landed, so this attempt only has to
+   * see that run end before a review's status can be finalized. The open-run
+   * wait covers runs in the ledger; a run that landed but died before
+   * registering there can still be live in this process, so wait it out too.
+   * Without a verdict the review never happened, so the decision fails and runs again.
+   */
   async #replayLanded(
     record: FactoryDeferredDecisionRecord,
     decision: unknown,
     session: Pick<DispatcherSession, 'subscribe' | 'respondToToolSuspension'>,
+    binding: FactoryRunBindingRecord,
     runStillActive: () => boolean,
   ): Promise<void> {
     if (!(await this.#isReviewRun(record, decision))) return;
@@ -1681,6 +1683,20 @@ export class FactoryDecisionDispatcher {
       } finally {
         run.close();
       }
+    }
+    // The verdict's tool result can persist after agent_end.
+    await this.#reconcileRunBinding?.(binding);
+    const { role } = decision as { role: string };
+    if (!(await this.#reviewedSince(record, decision)) && !(await this.#roleSuperseded(record, role))) {
+      if (await this.#runStopRequested(record.orgId, binding.id)) throw new FactoryRunStopped();
+      // The landed run is over, so a retry may speak over its status.
+      this.#reviewQueued.add(record);
+      // Always retryable: whether this wait or an earlier one saw the run end must not decide it.
+      // The retry sends a new kickoff and counts toward the usual attempt limit.
+      throw new FactoryDispatchError(
+        'session_unavailable',
+        'Factory review run was lost or ended before recording a verdict.',
+      );
     }
     this.#reviewReplayed.add(record);
   }
@@ -1810,8 +1826,21 @@ export class FactoryDecisionDispatcher {
    * asking for another pass on the same commit still gets one.
    */
   async #headReviewedSince(record: FactoryDeferredDecisionRecord, decision: unknown): Promise<Date | undefined> {
-    if (!record.workItemId || (decision as { resume?: unknown }).resume !== true) return undefined;
+    if ((decision as { resume?: unknown }).resume !== true) return undefined;
     if (!(await this.#isReviewRun(record, decision))) return undefined;
+    const reviewed = await this.#reviewedSince(record, decision);
+    return reviewed?.onHead ? reviewed.at : undefined;
+  }
+
+  /**
+   * The verdict recorded since this decision was queued, unless it is for another commit than the
+   * card's head. `onHead` is false when the card names no head to compare it with.
+   */
+  async #reviewedSince(
+    record: FactoryDeferredDecisionRecord,
+    decision: unknown,
+  ): Promise<{ at: Date; onHead: boolean } | undefined> {
+    if (!record.workItemId) return undefined;
     const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
     if (!item) return undefined;
     // Only a pass of this decision's skill on the pull request it reviews covers it: a self-review
@@ -1827,10 +1856,11 @@ export class FactoryDecisionDispatcher {
       reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) }),
       phases,
     );
-    if (typeof head !== 'string' || review?.headSha === undefined || review.at === undefined) return undefined;
-    if (head.toLowerCase() !== review.headSha.toLowerCase()) return undefined;
+    if (review?.at === undefined) return undefined;
+    const onHead = typeof head === 'string';
+    if (onHead && head.toLowerCase() !== review.headSha?.toLowerCase()) return undefined;
     const at = new Date(review.at);
-    return at.getTime() >= record.createdAt.getTime() ? at : undefined;
+    return at.getTime() >= record.createdAt.getTime() ? { at, onHead } : undefined;
   }
 
   async #reviewQueuedOnce(record: FactoryDeferredDecisionRecord, decision: unknown): Promise<void> {
@@ -2127,7 +2157,7 @@ export class FactoryDecisionDispatcher {
           }
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
-            return this.#replayLanded(record, decision, session, runStillActive);
+            return this.#replayLanded(record, decision, session, binding, runStillActive);
           }
           if (await kickoffStale()) throw new FactoryDecisionSuperseded();
           const resuming = deliveryId !== kickoffId;
@@ -2174,7 +2204,7 @@ export class FactoryDecisionDispatcher {
           // The description read is async storage I/O; the card can move while it runs.
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
-            return this.#replayLanded(record, decision, session, runStillActive);
+            return this.#replayLanded(record, decision, session, binding, runStillActive);
           }
           if (await kickoffStale()) throw new FactoryDecisionSuperseded();
           if (!resuming) await this.#reviewQueuedOnce(record, decision);
