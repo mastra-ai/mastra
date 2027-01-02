@@ -1,8 +1,8 @@
 /** Plain agents that are started with a `runId` of the caller, on a thread that storage holds. */
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { createStep, createWorkflow } from '../../workflows';
-import { Conversation, instances, memory, readAll, SOON, stopServers } from './plain-conversation';
+import { askToPay, Conversation, instances, memory, readAll, SOON, stopServers } from './plain-conversation';
 
 afterEach(stopServers);
 
@@ -41,6 +41,57 @@ it('a workflow step can pass its run id to the agent it calls', async () => {
   expect(result).toMatchObject({ status: 'success', result: { text: 'reply to first' } });
   expect(await chat.savedTexts()).toEqual(['first', 'reply to first']);
   expect(await readAll(await agent.stream('next', { memory }))).toBe('reply to next');
+});
+
+describe('an approval inside the workflow whose id the reply has', () => {
+  /** A step that asks the agent, and approves its tool in the same call or once the workflow is resumed. */
+  async function askingWorkflow(suspends: boolean) {
+    const chat = new Conversation();
+    const agent = chat.server('A');
+    const pay = createStep({
+      id: 'pay',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ text: z.string() }),
+      resumeSchema: z.object({ approved: z.boolean() }),
+      execute: async ({ runId, resumeData, suspend }) => {
+        if (!resumeData) await readAll(await agent.stream('pay', { runId, memory }));
+        if (!resumeData && suspends) return suspend({});
+        return { text: await readAll(await agent.approveToolCall({ runId, toolCallId: 'call-pay', memory })) };
+      },
+    });
+    const schemas = { inputSchema: z.object({}), outputSchema: z.object({ text: z.string() }) };
+    const workflow = createWorkflow({ id: 'flow', ...schemas })
+      .then(pay)
+      .commit();
+    instances[0]!.addWorkflow(workflow);
+    return { chat, agent, run: await instances[0]!.getWorkflow('flow').createRun({ runId }) };
+  }
+
+  it.each(['the same step', 'its resume'] as const)('works in %s', async place => {
+    const suspends = place === 'its resume';
+    const { chat, agent, run } = await askingWorkflow(suspends);
+
+    let result = await within(run.start({ inputData: {} }));
+    if (suspends) {
+      expect(result.status).toBe('suspended');
+      result = await within(run.resume({ step: 'pay', resumeData: { approved: true } }));
+    }
+
+    expect(result).toMatchObject({ status: 'success', result: { text: 'reply to pay' } });
+    expect(await chat.savedTexts()).toContain('reply to pay');
+    expect(await readAll(await agent.stream('next', { memory }))).toBe('reply to next');
+  });
+
+  it("still asks for the claim when the id is the reply's own", async () => {
+    const chat = new Conversation();
+    const agent = chat.server('A');
+    const parked = await askToPay(agent);
+    const claims = vi.spyOn(chat.storage.stores.workflows!, 'claimRunOwnership');
+
+    await readAll(await agent.approveToolCall(parked));
+
+    expect(claims.mock.calls.map(([{ runId }]) => runId)).toContain(parked.runId);
+  });
 });
 
 it('two agents can run with one id at the same time', async () => {

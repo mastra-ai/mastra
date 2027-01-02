@@ -391,6 +391,7 @@ import {
   getSnapshotConsumedSignalIds,
   getSnapshotReturnScorerData,
   getSnapshotScopes,
+  getSnapshotSharesRunId,
   getSuspendedToolCalls,
   getSuspendedToolInfo,
 } from './suspended-run-snapshot';
@@ -622,10 +623,16 @@ interface PlainRunThread {
   memory?: MastraMemory;
 }
 
+interface ClaimedPlainRun {
+  stored?: StoredPlainRun;
+  /** A workflow or another agent uses the run's id, so the run takes the lease, also when it is resumed. */
+  sharesRunId?: boolean;
+}
+
 /** What a plain run's start and its execution share. `stored` is set once the run is claimed. */
 type PlainRunInternals = {
   _threadStreamPubSub?: PubSub;
-  _plainRun?: { stored?: StoredPlainRun; isInsideThreadRun?: boolean };
+  _plainRun?: ClaimedPlainRun & { isInsideThreadRun?: boolean };
 };
 
 export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
@@ -9750,10 +9757,11 @@ export class Agent<
 
     const memory = await this.getMemory({ requestContext });
     if (_plainRun && !isResume) {
-      _plainRun.stored = await this.#claimStoredRun(
+      const claimed = await this.#claimStoredRun(
         { runId, threadId: threadFromArgs?.id, resourceId, requestContext, memory },
         { messages: options.messages, abortSignal: options.abortSignal, needsThread: !_plainRun.isInsideThreadRun },
       );
+      Object.assign(_plainRun, claimed);
     }
     const storedRun = _plainRun?.stored;
 
@@ -9915,6 +9923,7 @@ export class Agent<
       subscribePendingSignals: (runId, listener) =>
         agentThreadStreamRuntime.subscribePendingSignals(runId, listener, threadStreamPubSub),
       storedRun,
+      sharesRunId: _plainRun?.sharesRunId,
     });
 
     // Register Mastra (if any) on the workflow for storage/observability access.
@@ -13175,7 +13184,7 @@ export class Agent<
         // Use agent's maxProcessorRetries as default, allow options to override
         maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
         _threadStreamPubSub: threadStreamPubSub,
-        _plainRun: { stored: storedRun },
+        _plainRun: { stored: storedRun, sharesRunId: getSnapshotSharesRunId(resumeSnapshot) },
       } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals);
 
       if (result.status !== 'success') {
@@ -13461,7 +13470,7 @@ export class Agent<
         methodType: 'generate',
         // Use agent's maxProcessorRetries as default, allow options to override
         maxProcessorRetries: mergedOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-        _plainRun: { stored: storedRun },
+        _plainRun: { stored: storedRun, sharesRunId: getSnapshotSharesRunId(resumeSnapshot) },
       } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals);
 
       if (result.status !== 'success') {
@@ -15909,22 +15918,23 @@ export class Agent<
   async #claimStoredRun(
     { runId, requestContext, memory, ...thread }: PlainRunThread,
     start: { messages: MessageListInput; abortSignal?: AbortSignal; needsThread: boolean },
-  ): Promise<StoredPlainRun | undefined> {
+  ): Promise<ClaimedPlainRun> {
     const { messages, abortSignal } = start;
     const hold = await this.#findStoredHold({ requestContext, memory, ...thread });
-    if (!hold) return undefined;
+    if (!hold) return {};
 
     const needsThread = start.needsThread && !(await this.#isInsideOwnRunOn(hold));
     const storedInput = agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub());
     const fence = await this.#claimRunId(runId, thread.resourceId, hold, storedInput !== undefined);
-    if (!fence) return undefined;
+    if (!fence) return { sharesRunId: true };
 
-    return this.#createStoredRun(hold, fence, {
+    const stored = await this.#createStoredRun(hold, fence, {
       abortSignal,
       storedInput,
       wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
       needsThread,
     });
+    return { stored };
   }
 
   /** Resolves `undefined` when a workflow or another agent uses the id. The run then takes the lease. */
@@ -15982,6 +15992,8 @@ export class Agent<
     },
   ): Promise<{ storedRun?: StoredPlainRun; snapshot: WorkflowRunState; thread?: AgentThreadIdentityOptions }> {
     const { method, checkAnswer, toolCallId, abortSignal, memoryConfig } = resume;
+    if (getSnapshotSharesRunId(resume.snapshot)) return { snapshot: resume.snapshot };
+
     const saved = getSnapshotMemoryInfo(resume.snapshot);
     const { threadId, resourceId } = saved?.threadId ? saved : callerThread;
     const memory = await this.getMemory({ requestContext });

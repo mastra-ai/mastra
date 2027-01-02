@@ -78,6 +78,8 @@ interface CreatePrepareStreamWorkflowOptions<OUTPUT = undefined> {
   subscribePendingSignals?: (runId: string, listener: PendingSignalListener) => () => void;
   /** Set when storage can hold the run's thread. */
   storedRun?: StoredPlainRun;
+  /** Set when a workflow or another agent uses the run's id. */
+  sharesRunId?: boolean;
 }
 
 export function createPrepareStreamWorkflow<OUTPUT = undefined>({
@@ -115,6 +117,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
   drainPendingSignals,
   subscribePendingSignals,
   storedRun,
+  sharesRunId,
 }: CreatePrepareStreamWorkflowOptions<OUTPUT>) {
   // Per-run scope shared between prepare-stream steps. Class instances
   // (MessageList, Tools), Maps, and closures live here instead of step
@@ -246,6 +249,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     saveQueueManager,
     authorizeMemory,
     storedRun,
+    sharesRunId,
     runScope,
     resumedUsage: resumedRunHookUsage(findSuspendedStreamState(resumeContext?.snapshot)?.streamState),
   });

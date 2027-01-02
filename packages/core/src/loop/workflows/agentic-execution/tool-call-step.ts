@@ -139,9 +139,12 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
 }: OuterLLMRun<Tools, OUTPUT>) {
   // Shared by every suspension of the run, so parallel suspends verify recalled messages once.
   const memoryMessageRefs = new MemoryMessageRefs();
-  const readSignalIds = () => {
+  const readPlainRunState = () => {
     const ids = options?.consumedSignalIds?.() ?? [];
-    return ids.length > 0 ? { __consumedSignalIds: ids } : {};
+    return {
+      ...(ids.length > 0 ? { __consumedSignalIds: ids } : {}),
+      ...(options?.sharesRunId ? { __sharesRunId: true } : {}),
+    };
   };
   return createStep({
     id: 'toolCallStep',
@@ -822,7 +825,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // Persisted unconditionally — [] included — so absence marks a pre-upgrade snapshot,
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
-                ...readSignalIds(),
+                ...readPlainRunState(),
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
                 // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
                 ...(autoResumeSuspendedTools !== undefined
@@ -890,7 +893,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               // Persisted unconditionally — [] included — so absence marks a pre-upgrade snapshot,
               // whose resume adopts the supplied scopes instead of rejecting them.
               __resolvedScopes: resolvedScopes ?? [],
-              ...readSignalIds(),
+              ...readPlainRunState(),
               ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
               // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
               ...(autoResumeSuspendedTools !== undefined
@@ -1021,7 +1024,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // Persisted unconditionally — [] included — so absence marks a pre-upgrade snapshot,
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
-                ...readSignalIds(),
+                ...readPlainRunState(),
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
                 // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
                 ...(autoResumeSuspendedTools !== undefined

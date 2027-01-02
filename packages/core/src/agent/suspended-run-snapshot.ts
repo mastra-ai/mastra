@@ -181,17 +181,25 @@ export function getSuspendedAt(snapshot: WorkflowRunState): number | undefined {
   return steps.find(step => step?.status === 'suspended')?.suspendedAt;
 }
 
-/** The stored messages a parked plain run had read. */
-export function getSnapshotConsumedSignalIds(snapshot: WorkflowRunState | null | undefined): string[] {
+function getSuspendPayloads(snapshot: WorkflowRunState | null | undefined): Record<string, any>[] {
   const steps = Object.values((snapshot?.context ?? {}) as Record<string, any>);
-  const payloads = steps
+  return steps
     .filter(step => step?.status === 'suspended' && step.suspendPayload)
     .flatMap(({ suspendPayload }) => [
       suspendPayload,
       // Several tool calls can be parked, each since another moment.
       ...getSuspendedForeachIterations(suspendPayload).map(iteration => iteration.suspendPayload),
     ]);
-  return [...new Set(payloads.flatMap(payload => payload.__consumedSignalIds ?? []))];
+}
+
+/** The stored messages a parked plain run had read. */
+export function getSnapshotConsumedSignalIds(snapshot: WorkflowRunState | null | undefined): string[] {
+  return [...new Set(getSuspendPayloads(snapshot).flatMap(payload => payload.__consumedSignalIds ?? []))];
+}
+
+/** Whether a parked plain run takes the lease because a workflow or another agent uses its id. */
+export function getSnapshotSharesRunId(snapshot: WorkflowRunState | null | undefined): boolean {
+  return getSuspendPayloads(snapshot).some(payload => payload.__sharesRunId === true);
 }
 
 /** The run-level `returnScorerData` a suspended run started with, persisted beside its stream state. */

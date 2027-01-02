@@ -70,6 +70,7 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
   storedRun?: StoredPlainRun;
+  sharesRunId?: boolean;
   runScope: PrepareStreamRunScope<OUTPUT>;
   /** The usage a resumed run had counted before it suspended, from its saved stream state. */
   resumedUsage?: RunHookUsage;
@@ -92,6 +93,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
   saveQueueManager,
   authorizeMemory,
   storedRun,
+  sharesRunId,
   runScope,
   resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
@@ -731,6 +733,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
           agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, () =>
             storedRun ? storedRun.whileSavingReply(save) : save(),
           ),
+        sharesRunId,
         ...(storedRun && {
           releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome),
           consumedSignalIds: () => storedRun.consumedSignalIds,
