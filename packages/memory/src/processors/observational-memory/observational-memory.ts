@@ -2459,6 +2459,7 @@ export class ObservationalMemory {
         ? {
             tokenCounter: this.tokenCounter,
             windowTokens: this.getHistoryWindowTokens(record),
+            liveSince: record.createdAt,
             skip: (msg: MastraDBMessage) => msg.role === 'system' || isWorkingMemoryStateSignal(msg),
           }
         : undefined;
@@ -3490,6 +3491,7 @@ ${formattedMessages}
           : await readThreadWindow(this.storage, thread.id, undefined, {
               tokenCounter: this.tokenCounter,
               windowTokens: this.getHistoryWindowTokens(record),
+              liveSince: record.createdAt,
               skip: message => message.role === 'system' || isWorkingMemoryStateSignal(message),
             });
 

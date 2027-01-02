@@ -156,6 +156,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const historyWindow = {
         tokenCounter: this.tokenCounter,
         windowTokens: this.deps.historyWindowTokens(record),
+        liveSince: record.createdAt,
         skip: (msg: MastraDBMessage) => msg.role === 'system',
       };
       const threadMessages: MastraDBMessage[] = [];
