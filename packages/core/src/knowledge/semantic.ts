@@ -61,7 +61,7 @@ function inputFailure(error: unknown) {
 function pageInput(page: KnowledgePage) {
   const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
   const room = Math.max(KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1, KNOWLEDGE_EMBED_CHUNK_TOKENS / 2);
-  const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+  const allChunks = page.body ? knowledgeBodyChunks(page.body, room, undefined, KNOWLEDGE_MAX_PAGE_CHUNKS + 1) : [''];
   return { head, allChunks };
 }
 
@@ -529,7 +529,7 @@ export class KnowledgeSemanticIndex {
   }
 
   /**
-   * Returns how many chunks the body made before the {@link KNOWLEDGE_MAX_PAGE_CHUNKS} cap (0 when
+   * Returns the chunk count up to one beyond the {@link KNOWLEDGE_MAX_PAGE_CHUNKS} cap (0 when
    * removed). `fromChunk` skips chunks an earlier call already stored. When an embed fails after
    * retrying, the chunks before it are stored anyway and the error carries how many are in
    * (`knowledgeStoredChunks`), so a caller resuming after a rate limit doesn't embed them again.

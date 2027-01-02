@@ -295,57 +295,58 @@ export function knowledgeBodyChunks(
   body: string,
   maxTokens = KNOWLEDGE_EMBED_CHUNK_TOKENS,
   overlapTokens = KNOWLEDGE_EMBED_CHUNK_OVERLAP_TOKENS,
+  limit = Infinity,
 ): string[] {
-  if (estimateTokenCount(body) <= maxTokens) return [body];
+  // Estimate and slice bounded prefixes. Grow only for sparse text such as long runs of spaces.
+  function prefix(text: string, budget: number) {
+    let end = Math.max(1, budget * 8);
+    while (end < text.length) {
+      const window = text.slice(0, end);
+      if (estimateTokenCount(window) > budget) return window;
+      end *= 2;
+    }
+    return text;
+  }
+  const first = prefix(body, maxTokens);
+  if (first === body && estimateTokenCount(body) <= maxTokens) return [body];
   const room = maxTokens - overlapTokens;
   if (room < 1) throw new RangeError('knowledgeBodyChunks: maxTokens must be larger than overlapTokens.');
 
-  // Paragraphs and fenced blocks, with a break before each heading.
-  const blocks: Array<{ text: string; heading: boolean }> = [];
-  let lines: string[] = [];
-  let heading = false;
-  let fence: string | undefined;
-  const flush = () => {
-    if (lines.some(line => line.trim())) blocks.push({ text: lines.join('\n'), heading });
-    lines = [];
-    heading = false;
-  };
-  for (const line of body.split('\n')) {
-    const fenced = FENCE.test(line);
-    if (fence === undefined && !fenced && !line.trim()) {
-      flush();
-      continue;
-    }
-    if (fence === undefined && !fenced && HEADING.test(line)) {
-      flush();
-      heading = true;
-    }
-    fence = nextFence(fence, line);
-    lines.push(line);
-  }
-  flush();
-
-  // A block too big for one chunk is cut by tokens.
-  const pieces = blocks.flatMap(block => {
-    if (estimateTokenCount(block.text) <= room) return [block];
-    const cut: Array<{ text: string; heading: boolean }> = [];
-    for (let rest = block.text, first = true; rest; first = false) {
-      // tokenx splits its whole argument even when only the first chunk is requested.
-      // Grow the window only for sparse text, such as long runs of whitespace.
-      let end = room * 8;
-      while (end < rest.length && estimateTokenCount(rest.slice(0, end)) <= room) end *= 2;
-      const window = rest.slice(0, end);
-      const piece = end < rest.length || estimateTokenCount(window) > room ? sliceByTokens(window, 0, room) : window;
+  function* pieces(text: string, heading: boolean) {
+    if (!text.trim()) return;
+    while (text) {
+      const window = prefix(text, room);
+      const piece =
+        window.length === text.length && estimateTokenCount(window) <= room ? window : sliceByTokens(window, 0, room);
       let size = piece.length || 1;
-      // Keep both halves of a supplementary character on the same side of a cut.
-      if (/^[\uDC00-\uDFFF]$/.test(rest.charAt(size)) && /[\uD800-\uDBFF]/.test(rest.charAt(size - 1))) {
+      if (/^[\uDC00-\uDFFF]$/.test(text.charAt(size)) && /[\uD800-\uDBFF]/.test(text.charAt(size - 1))) {
         size = size === 1 ? 2 : size - 1;
       }
-      cut.push({ text: rest.slice(0, size), heading: first && block.heading });
-      rest = rest.slice(size);
+      yield { text: text.slice(0, size), heading };
+      heading = false;
+      text = text.slice(size);
     }
-    return cut;
-  });
+  }
+
+  // Yield one Markdown block at a time so a capped search never splits later blocks.
+  function* blocks() {
+    let start = 0;
+    let heading = false;
+    let fence: string | undefined;
+    for (let pos = 0; pos < body.length;) {
+      const newline = body.indexOf('\n', pos);
+      const end = newline < 0 ? body.length : newline;
+      const line = body.slice(pos, end);
+      if (fence === undefined && !FENCE.test(line) && (!line.trim() || HEADING.test(line))) {
+        if (pos > start) yield* pieces(body.slice(start, pos - 1), heading);
+        heading = !!line.trim();
+        start = heading ? pos : end + 1;
+      }
+      fence = nextFence(fence, line);
+      pos = end + 1;
+    }
+    yield* pieces(body.slice(start), heading);
+  }
 
   const chunks: string[] = [];
   let current: string[] = [];
@@ -359,11 +360,12 @@ export function knowledgeBodyChunks(
     tokens = estimateTokenCount(tail);
   };
   let fresh = true;
-  for (const piece of pieces) {
+  for (const piece of blocks()) {
     const size = estimateTokenCount(piece.text);
     // Start a new chunk when this one is full, or at a heading once it's half full.
     if (!fresh && (tokens + size > maxTokens || (piece.heading && tokens > maxTokens / 2))) {
       close();
+      if (chunks.length >= limit) return chunks;
       fresh = true;
     }
     current.push(piece.text);

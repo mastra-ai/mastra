@@ -28,7 +28,7 @@ export interface KnowledgeReembedResult {
   embedded: { pages: number; notes: number; items: number };
   /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than pauses); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
   failed: Array<{ kind: 'page' | 'note' | 'item'; id: string; error: string }>;
-  /** Pages longer than the chunk cap: embedded up to it, the rest is found by keyword search only. */
+  /** Pages longer than the chunk cap (`chunks` is a lower bound, one beyond the cap): embedded up to it, the rest is found by keyword search only. */
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
