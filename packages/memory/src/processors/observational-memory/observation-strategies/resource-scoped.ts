@@ -29,7 +29,7 @@ import {
   sortThreadsByOldestMessage,
 } from '../message-utils';
 import type { ObservationGroup } from '../observation-groups';
-import { buildMessageRange } from '../observational-memory';
+import { buildMessageRange, isOMOwnedStateSignal } from '../observational-memory';
 import { formatMessagesForObserver } from '../observer-agent';
 import { getLineageHead } from '../record-lineage';
 import { getMaxThreshold } from '../thresholds';
@@ -144,7 +144,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         perPage: false,
         orderBy: { field: 'createdAt', direction: 'ASC' },
       });
-      const messages = result.messages.filter(msg => msg.role !== 'system');
+      const messages = result.messages.filter(msg => msg.role !== 'system' && !isOMOwnedStateSignal(msg));
       if (messages.length > 0) this.messagesByThread.set(currentThreadId, messages);
     } else {
       // Equal-timestamp messages are only separated from the cursor by their IDs; with no IDs
@@ -156,7 +156,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const historyWindow = {
         tokenCounter: this.tokenCounter,
         windowTokens: this.deps.historyWindowTokens(record),
-        skip: (msg: MastraDBMessage) => msg.role === 'system',
+        skip: (msg: MastraDBMessage) => msg.role === 'system' || isOMOwnedStateSignal(msg),
       };
       const threadMessages: MastraDBMessage[] = [];
       const threadOf = new Map<MastraDBMessage, string>();
@@ -186,7 +186,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
               })
             ).messages;
         for (const msg of messages) {
-          if (msg.role === 'system') continue;
+          if (msg.role === 'system' || isOMOwnedStateSignal(msg)) continue;
           if (startDate && boundaryCursor && isMessageAtOrBeforeCursor(msg, boundaryCursor)) continue;
           threadMessages.push(msg);
           threadOf.set(msg, thread.id);

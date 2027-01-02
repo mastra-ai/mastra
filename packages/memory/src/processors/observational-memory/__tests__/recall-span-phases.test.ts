@@ -12,7 +12,7 @@ import { MessageList } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
 import { createObservabilityContext } from '@mastra/core/observability';
 import { InMemoryStore } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Memory } from '../../../index';
 import { ObservationalMemoryProcessor } from '../processor';
@@ -68,6 +68,56 @@ function message(id: string, role: 'user' | 'assistant', text: string): MastraDB
 }
 
 describe('observational memory recall span', () => {
+  it('links the buffered save from Memory’s own processor to the recall span', async () => {
+    const memory = new Memory({
+      storage: new InMemoryStore(),
+      options: {
+        observationalMemory: {
+          scope: 'thread',
+          observation: { model: new MockLanguageModelV2(), messageTokens: 50_000, bufferTokens: 200 },
+          reflection: { model: new MockLanguageModelV2(), observationTokens: 50_000 },
+        },
+      },
+    });
+    await memory.saveThread({
+      thread: { id: threadId, resourceId, title: 'Recall span', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const engine = await memory.omEngine;
+    const processor = (await memory.getInputProcessors()).find(p => p instanceof ObservationalMemoryProcessor)!;
+    const buffer = vi
+      .spyOn(engine!, 'buffer')
+      .mockImplementation(async ({ record }) => ({ buffered: false, record: record! }));
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: threadId }, resourceId });
+
+    const messageList = new MessageList({ threadId, resourceId });
+    messageList.add(message('user-1', 'user', 'What is the weather? '.repeat(300)), 'input');
+    const state: Record<string, unknown> = {};
+    // What the processor runner passes: its own span around the call is the current span.
+    const step = (stepNumber: number, recall: RecordedSpan) =>
+      processor.processInputStep({
+        messageList,
+        messages: messageList.get.all.db(),
+        requestContext,
+        stepNumber,
+        state,
+        steps: [],
+        systemMessages: [],
+        model: new MockLanguageModelV2() as any,
+        retryCount: 0,
+        abort: ((reason?: string) => {
+          throw new Error(reason);
+        }) as any,
+        abortSignal: new AbortController().signal,
+        ...createObservabilityContext({ currentSpan: recall as any }),
+      } as any);
+
+    const firstRecall = new RecordedSpan({ name: 'memory: recall' });
+    await step(0, firstRecall);
+    expect(buffer).toHaveBeenCalledOnce();
+    expect(firstRecall.children.map(child => child.name)).toContain('memory: save');
+  });
+
   it("shows the step's save as a `memory: save` child and the time of each recall phase", async () => {
     const memory = new Memory({
       storage: new InMemoryStore(),

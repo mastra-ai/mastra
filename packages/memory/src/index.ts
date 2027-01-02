@@ -185,6 +185,7 @@ type MemoryObservationalMemoryOptions = Omit<ObservationalMemoryOptions, 'model'
   activateAfterIdle?: ObservationalMemoryConfig['activateAfterIdle'];
   activateOnProviderChange?: ObservationalMemoryConfig['activateOnProviderChange'];
   temporalMarkers?: boolean;
+  stateSignals?: ObservationalMemoryConfig['stateSignals'];
   onDebugEvent?: ObservationalMemoryConfig['onDebugEvent'];
   hooks?: ObservationalMemoryConfig['hooks'];
   autoModels?: ObservationalMemoryConfig['autoModels'];
@@ -3734,6 +3735,8 @@ ${workingMemory}`;
    * ```
    */
   public async getContext(opts: {
+    /** @internal Keep OM's stored extracted-values snapshot, so the OM processor does not send it again. */
+    keepStateSnapshot?: boolean;
     threadId: string;
     resourceId?: string;
     memoryConfig?: MemoryConfigInternal;
@@ -3752,7 +3755,7 @@ ${workingMemory}`;
     /** Formatted context blocks from other threads (resource scope only). */
     otherThreadsContext: string | undefined;
   }> {
-    const { threadId, resourceId, memoryConfig, runState } = opts;
+    const { threadId, resourceId, memoryConfig, runState, keepStateSnapshot = false } = opts;
     const config = this.getMergedThreadConfig(memoryConfig);
     const memoryStore = await this.getMemoryStore();
 
@@ -3832,13 +3835,16 @@ ${workingMemory}`;
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
       const record = omRecord;
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record });
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record, keepStateSnapshot });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`
           : `thread:${threadId}`;
       messages = runState
-        ? await runState.load(`observational-memory:messages:${scopeKey}:${boundary}`, loadMessages)
+        ? await runState.load(
+            `observational-memory:messages:${scopeKey}:${boundary}:${keepStateSnapshot ? 'snapshot' : 'context'}`,
+            loadMessages,
+          )
         : await loadMessages();
     } else {
       // No OM: load recent messages
@@ -3998,6 +4004,7 @@ ${workingMemory}`;
       liveDateHints: omConfig.liveDateHints,
       scope: omConfig.scope,
       retrieval: omConfig.retrieval,
+      stateSignals: omConfig.stateSignals,
       activateAfterIdle: omConfig.activateAfterIdle,
       activateOnProviderChange: omConfig.activateOnProviderChange,
       shareTokenBudget: omConfig.shareTokenBudget,
@@ -5898,6 +5905,9 @@ Notes:
     if (om) {
       processors.push(om);
     }
+    // With `stateSignals`, the OM processor leaves extracted values out of its context, so a state processor
+    // must deliver them whether Memory added the OM processor or the user configured it.
+    await this.attachOMStateDelivery(om, configuredProcessors, processors);
 
     const wm = await this.createWorkingMemoryStateProcessor(configuredProcessors, context);
     if (wm) {
@@ -5951,6 +5961,48 @@ Notes:
     }
 
     return processors;
+  }
+
+  /**
+   * Adds a state processor for the engine of the OM processor that uses `stateSignals`: the one Memory added, or one
+   * the user configured directly in the list. A user-configured state processor is left to cover it. The OM processor
+   * checks at run time that a state processor for its engine ran ahead of it in the same chain, so an OM processor
+   * inside a processor workflow, whose engine Memory cannot read, refuses to run rather than drop the extracted values.
+   */
+  private async attachOMStateDelivery(
+    om: InputProcessor | null,
+    configuredProcessors: InputProcessorOrWorkflow[],
+    processors: InputProcessor[],
+  ): Promise<void> {
+    const engine = om
+      ? await this.omEngine
+      : (configuredProcessors.find(
+          (p): p is InputProcessor & { engine: ObservationalMemory } =>
+            !isProcessorWorkflow(p) && p.id === 'observational-memory' && 'engine' in p,
+        )?.engine ?? null);
+    if (!engine?.stateSignals) return;
+
+    const stateDelivery = await import('./processors/observational-memory/state-processor');
+    const configured = hasConfiguredProcessorId(
+      configuredProcessors,
+      stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID,
+    );
+    // A matching ID alone does not prove a workflow or another engine delivers this run's state.
+    if (
+      configured &&
+      !configuredProcessors.some(
+        p => p instanceof stateDelivery.ObservationalMemoryStateProcessor && p.engine === engine,
+      )
+    )
+      return;
+
+    if (om) {
+      // Memory's OM processor runs before its state processor, so record the delivery ahead of it.
+      processors.splice(processors.indexOf(om), 0, new stateDelivery.ObservationalMemoryStatePairing(engine));
+    }
+    if (configured) return;
+    // Memory's processors run before the user's, so this also runs ahead of a configured OM processor.
+    processors.push(new stateDelivery.ObservationalMemoryStateProcessor(engine));
   }
 
   /**

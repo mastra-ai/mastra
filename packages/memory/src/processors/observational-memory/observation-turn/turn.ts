@@ -10,6 +10,7 @@ import { getObservableMessages } from '../message-utils';
 import type { ObservationalMemory } from '../observational-memory';
 import type { MemoryContextProvider } from '../processor';
 import { idsMarkedForResave, withMessagesMarkedForResave } from '../resave-counted-messages';
+import { hasOMStateDelivery } from '../state-processor';
 import type { ObservationModelContext } from '../types';
 
 import { loadMemoryContextMessages } from './load-memory-context';
@@ -181,6 +182,7 @@ export class ObservationTurn {
         threadId: this.threadId,
         resourceId: this.resourceId,
         runState,
+        keepStateSnapshot: this.om.stateSignals && hasOMStateDelivery(this.messageList, this.om),
       });
 
       this._context = {

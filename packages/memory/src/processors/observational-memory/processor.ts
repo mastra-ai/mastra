@@ -26,6 +26,7 @@ import { getPartKeys } from './observation-turn/step';
 import type { ObservationalMemory } from './observational-memory';
 import { isOmReproCaptureEnabled, safeCaptureJson, writeProcessInputStepReproCapture } from './repro-capture';
 import { idsMarkedForResave, resaveCountedMessagesFor, withMessagesMarkedForResave } from './resave-counted-messages';
+import { hasOMStateDelivery } from './state-processor';
 import { insertTemporalGapMarkers } from './temporal-markers';
 import type { TokenCounterModelContext } from './token-counter';
 import { timePhase } from './tracing';
@@ -47,7 +48,13 @@ function asLiveTurn(value: unknown): ObservationTurn | undefined {
 
 /** Subset of Memory that the processor needs — avoids circular imports. */
 export interface MemoryContextProvider {
-  getContext(opts: { threadId: string; resourceId?: string; runState?: MemoryRunState }): Promise<{
+  getContext(opts: {
+    threadId: string;
+    resourceId?: string;
+    runState?: MemoryRunState;
+    /** @internal Keep OM's stored extracted-values snapshot. */
+    keepStateSnapshot?: boolean;
+  }): Promise<{
     systemMessage: string | undefined;
     messages: MastraDBMessage[];
     hasObservations: boolean;
@@ -358,6 +365,7 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
               threadId,
               resourceId,
               runState,
+              omitStateSnapshot: true,
             }),
           );
           // Recall guidance is useful even with no record; null preserves read-only behavior.
@@ -380,6 +388,16 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           });
 
           return messageList;
+        }
+        // With `stateSignals`, this processor leaves extracted values out of its context. Unless a state processor
+        // for this engine runs in this chain they would never reach the model, so refuse instead of dropping them.
+        if (this.engine.stateSignals && !hasOMStateDelivery(messageList, this.engine)) {
+          throw new Error(
+            'Observational Memory `stateSignals` needs Memory to deliver the extracted values, but no state processor ' +
+              'for this ObservationalMemoryProcessor runs ahead of it in this chain. Memory cannot read the engine of ' +
+              'an OM processor inside a processor workflow: configure the ObservationalMemoryProcessor directly in ' +
+              'inputProcessors, or turn `stateSignals` off for its engine.',
+          );
         }
 
         // ── Create turn on first step (or when state is reset) ──

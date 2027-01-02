@@ -1236,6 +1236,22 @@ export interface ObservationalMemoryConfig {
   temporalMarkers?: boolean;
 
   /**
+   * Deliver the current task, suggested response and custom extractor values to the agent as a
+   * state signal in the conversation, instead of as sections at the end of the system prompt.
+   *
+   * The Observer updates these values when it observes, and custom extractor values also when it buffers.
+   * As system-prompt sections, each update changes the system prompt. As a state signal, an update leaves
+   * the system prompt unchanged; it still changes when the observation log changes. Turn this on
+   * when you use prompt caching. It becomes the only behavior in the next major version.
+   *
+   * Needs a memory thread. A state signal is saved to the thread, so read-only calls keep the values as
+   * system-prompt sections and write nothing. `Memory.getContext()` also keeps returning them as sections.
+   *
+   * @default false
+   */
+  stateSignals?: boolean;
+
+  /**
    * Time before buffered observations are force-activated after inactivity.
    * Accepts milliseconds as a number, a duration string like `"5m"` or `"1hr"`, `"auto"`,
    * or an object of per-provider TTLs like `{ default: 'auto', anthropic: '1h' }`.
