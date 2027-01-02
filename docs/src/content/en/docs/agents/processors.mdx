@@ -513,6 +513,29 @@ new ToolCallFilter({
 
 See the [`ToolCallFilter` reference](/reference/processors/tool-call-filter) for configuration options and the [Memory Processors](/docs/memory/memory-processors#manual-control-and-deduplication) page for pre-memory filtering.
 
+### `ToolResultTruncationProcessor`
+
+Keeps large tool results out of the prompt. When a tool returns a result over the token budget, the processor saves a numbered preview that the model receives instead, and the model reads the rest with a `readToolResult` tool: a page at a time, all at once, or by searching for a term. The preview is made once and sent again unchanged on every later request, which keeps the prompt cache valid. Stored history and the stream keep the full result.
+
+Add one instance to both `inputProcessors` and `outputProcessors`:
+
+```typescript
+const truncation = new ToolResultTruncationProcessor({
+  maxTokens: 2000,
+  previewLines: 20,
+})
+
+const agent = new Agent({
+  // ...
+  inputProcessors: [truncation],
+  outputProcessors: [truncation],
+})
+```
+
+The model reads the rest of a result from the conversation history by default. Set `storage: 'workspace'` to write large results to a file in the agent's workspace instead. The model reads the file with its workspace file tools, and no extra tool is added. A file is written only when the workspace can write to the results directory and the model can call the workspace read tool.
+
+See the [`ToolResultTruncationProcessor` reference](/reference/processors/tool-result-truncation-processor) for configuration options and the `readToolResult` input.
+
 ### `ToolSearchProcessor`
 
 Enables runtime tool discovery for agents with large tool libraries. Instead of providing all tools upfront, the processor gives the agent `search_tools` and `load_tool` meta-tools to find and load tools by keyword on demand, reducing context token usage.

@@ -171,7 +171,8 @@ export function latestProcessedModelOutput(messageList: MessageList, toolCallId:
  * Processors rewrite a tool result by committing a `result`-state part through
  * `messageList.updateToolInvocation`. That part may carry a replacement
  * `providerMetadata.mastra.modelOutput` (e.g. resized or removed images); it
- * then replaces the mapped output. A processor that only replaces the raw
+ * then replaces the mapped output, and any other `mastra` key the processor
+ * committed with it is kept beside it. A processor that only replaces the raw
  * `result` gets it re-mapped through `toModelOutput`, so the model never sees
  * the mapping of the value the processor replaced. Without either, the output
  * mapped before the hook stands and `toModelOutput` is not called again. A
@@ -219,7 +220,10 @@ export async function resolveModelOutputAfterToolResultProcessors(deps: {
       delete processorMastra.modelOutput;
       return Object.keys(withoutModelOutput).length ? withoutModelOutput : undefined;
     }
-    return { ...withoutModelOutput, mastra: { ...mastraWithoutModelOutput, modelOutput } };
+    // Everything else the processor committed under `mastra` goes along with its output: the
+    // returned metadata is what the stream chunk and a serialized step output carry, and an
+    // engine that commits from those would otherwise drop it.
+    return { ...withoutModelOutput, mastra: { ...mastraWithoutModelOutput, ...processorMastra, modelOutput } };
   }
 
   // Without a committed part, a processor can only have edited the result in place.

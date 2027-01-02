@@ -98,6 +98,11 @@ export {
   type RegexRedactionDetail,
 } from './regex-filter';
 export { ToolCallFilter } from './tool-call-filter';
+export {
+  ToolResultTruncationProcessor,
+  READ_TOOL_RESULT_TOOL_NAME,
+  type ToolResultTruncationProcessorOptions,
+} from './tool-result-truncation';
 
 export { AgentsMDInjector, type ToolResultReminderOptions, type ReminderFileReader } from '../tool-result-reminder';
 

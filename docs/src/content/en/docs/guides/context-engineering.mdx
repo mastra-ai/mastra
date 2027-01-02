@@ -299,6 +299,7 @@ Mastra includes several controls for common sources of context bloat:
 
 - [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model): Replace a verbose tool result with a smaller model-facing representation.
 - [`ToolCallFilter`](/reference/processors/tool-call-filter): Remove old tool calls and results from model input while retaining them in memory and the UI.
+- [`ToolResultTruncationProcessor`](/reference/processors/tool-result-truncation-processor): Replace a large tool result with a preview the model can page through and search.
 - [`ToolSearchProcessor`](/reference/processors/tool-search-processor): Replace a large tool catalog with search and load tools.
 - [`TokenLimiter`](/reference/processors/token-limiter-processor): Prune non-system messages until the prompt fits a token budget.
 
