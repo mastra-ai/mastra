@@ -3,17 +3,40 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@mastra/playgr
 import { SettingsRow } from '@mastra/playground-ui/new/settings';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useParams } from 'react-router';
 import { useIntakeBindingsQuery, useSaveIntakeBindingMutation } from '../../../../hooks/useIntakeConfig';
 import type { IntakeSourceBinding } from '../../factory/services/intake';
 import { SourcePicker, sourcePickerItemText } from './IntakeSourcePicker';
 import type { SourcePickerItem, SourcePickerProps } from './IntakeSourcePicker';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
+import { useEffect, useState } from 'react';
 
 const UNROUTED = '__unrouted__';
 
 interface Factory {
   id: string;
   name: string;
+}
+
+/** The factory a newly added source routes to: the only factory, else the one whose settings are open. */
+export function useDefaultIntakeFactoryId(factories: { id: string }[]): string | undefined {
+  const { factoryId } = useParams<{ factoryId: string }>();
+  if (factories.length === 1) return factories[0].id;
+  return factories.some(factory => factory.id === factoryId) ? factoryId : undefined;
+}
+
+/**
+ * Holds sources added before routes and the default factory are known, and passes each to `route` once they are.
+ * Returns the function that queues a source.
+ */
+export function usePendingAutoRoutes(ready: boolean, route: (sourceId: string) => void) {
+  const [pending, setPending] = useState<string[]>([]);
+  useEffect(() => {
+    if (!ready || pending.length === 0) return;
+    setPending([]);
+    pending.forEach(route);
+  }, [ready, pending, route]);
+  return (sourceId: string) => setPending(current => (current.includes(sourceId) ? current : [...current, sourceId]));
 }
 
 export function RoutedSourcePicker({
@@ -31,11 +54,27 @@ export function RoutedSourcePicker({
   const bindingBySource = new Map(
     bindings?.filter(binding => binding.integrationId === integrationId).map(binding => [binding.sourceId, binding]),
   );
+  const defaultFactoryId = useDefaultIntakeFactoryId(factories);
+  const routeNewSource = (sourceId: string) => {
+    if (!defaultFactoryId) return;
+    if (factories.some(factory => factory.id === bindingBySource.get(sourceId)?.factoryProjectId)) return;
+    saveBinding.mutate({ integrationId, sourceId, factoryProjectId: defaultFactoryId });
+  };
+  const queueRoute = usePendingAutoRoutes(Boolean(bindings && defaultFactoryId), sourceId => {
+    if ((picker.selectedIds ?? []).includes(sourceId)) routeNewSource(sourceId);
+  });
 
   return (
     <>
       <SourcePicker
         {...picker}
+        onToggleItem={sourceId => {
+          const adding = !(picker.selectedIds ?? []).includes(sourceId);
+          picker.onToggleItem(sourceId);
+          if (!adding) return;
+          if (bindings && defaultFactoryId) routeNewSource(sourceId);
+          else queueRoute(sourceId);
+        }}
         itemDescription={sourceId => {
           if (!bindings) return undefined;
           const binding = bindingBySource.get(sourceId);
