@@ -643,6 +643,27 @@ describe('Elysia Server Adapter', () => {
     },
   });
 
+  describe('Optional path params', () => {
+    it('decodes encoded slashes whether an optional param is present or left out', async () => {
+      const context = await createDefaultTestContext();
+      const app = new Elysia();
+      const adapter = new MastraServer({ app, mastra: context.mastra });
+      const testRoute: ServerRoute<any, any, any> = {
+        method: 'GET',
+        path: '/test/items/:id/:detail?',
+        responseType: 'json',
+        handler: async ({ id, detail }: any) => ({ id, detail: detail ?? null }),
+      };
+
+      app.derive(adapter.createContextMiddleware());
+      await adapter.registerRoute(app, testRoute, { prefix: '' });
+
+      const get = async (path: string) => (await app.fetch(new Request(`http://localhost${path}`))).json();
+      expect(await get('/test/items/a%2Fb')).toEqual({ id: 'a/b', detail: null });
+      expect(await get('/test/items/a%2Fb/c%2Fd')).toEqual({ id: 'a/b', detail: 'c/d' });
+    });
+  });
+
   describe('OpenAPI Spec', () => {
     let server: Server | null = null;
 
