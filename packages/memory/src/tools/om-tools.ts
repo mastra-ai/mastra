@@ -1726,9 +1726,7 @@ export const recallTool = (
   const searchEnabled = options?.searchEnabled ?? true;
   const getOMEngine = options?.getOMEngine;
 
-  const description = isResourceScope
-    ? `Browse conversation history. Use mode="threads" to list all threads for the current user. Use mode="messages" (default) to browse messages in the current thread or pass threadId to browse another thread in the active resource. When mode="messages" has no cursor or threadId, it defaults to the current thread and says so at the top of the result. If you pass only a cursor, it must belong to the current thread.${searchEnabled ? ' Use mode="search" to find messages by content across all threads; results come back oldest-first with markers where observation groups were skipped. Use mode="observations" with a groupId from a search result to page chronologically through the observation groups around it.' : ''}`
-    : `Browse conversation history in the current thread. Use mode="messages" (default) to page through messages near a cursor.${searchEnabled ? ' Use mode="search" to find messages by content in this thread; results come back oldest-first with markers where observation groups were skipped. Use mode="observations" with a groupId from a search result to page chronologically through the observation groups around it.' : ''} Use mode="threads" to get the current thread's ID and title.`;
+  const description = `Browse conversation history${isResourceScope ? ' across all your threads in the active resource' : ' in this thread'}.${searchEnabled ? ' In mode="search", matches appear oldest-first by observation date, with markers for skipped groups.' : ''}`;
 
   const modeEnum = searchEnabled ? ['messages', 'threads', 'search', 'observations'] : ['messages', 'threads'];
 
@@ -1739,123 +1737,113 @@ export const recallTool = (
       $schema: 'http://json-schema.org/draft-07/schema#',
       type: 'object',
       properties: {
+        mode: {
+          type: 'string',
+          enum: modeEnum,
+          description: `"messages" (default) pages history; "threads" ${isResourceScope ? 'lists all your threads' : 'shows this thread’s metadata'}.${searchEnabled ? ' "observations" pages groups chronologically around a search hit.' : ''}`,
+        },
         ...(isResourceScope
           ? {
-              mode: {
-                type: 'string',
-                enum: modeEnum,
-                description: `What to retrieve. "messages" (default) pages through message history. "threads" lists all threads for the current user.${searchEnabled ? ' "search" finds messages by semantic similarity across all threads. "observations" pages observation groups chronologically around a groupId from a search result.' : ''}`,
-              },
               threadId: {
                 type: 'string',
-                description:
-                  'Browse a different thread, or "current" for the active thread. Use mode="threads" first to discover thread IDs.',
+                description: 'Another thread ID (discover via "threads" first), or "current" for the active thread.',
               },
               before: {
                 type: 'string',
-                description: `Only show results before this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").`,
+                description: `Only before this date: thread creation in "threads"${searchEnabled ? ', observation date in mode="search"' : ''}. ISO 8601 or natural date, e.g. "2026-03-15" or "2026-03-10T00:00:00Z".`,
               },
               after: {
                 type: 'string',
-                description: `Only show results after this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").`,
+                description: `Only after this date (thread creation${searchEnabled ? ' or search observation date' : ''}; formats as before), e.g. "2026-03-01".`,
               },
             }
-          : {
-              mode: {
-                type: 'string',
-                enum: modeEnum,
-                description: `What to retrieve. "messages" (default) pages through message history. "threads" returns info about the current thread.${searchEnabled ? ' "search" finds messages by semantic similarity in this thread. "observations" pages observation groups chronologically around a groupId from a search result.' : ''}`,
-              },
-            }),
+          : {}),
         ...(searchEnabled
           ? {
               ...(!isResourceScope
                 ? {
                     before: {
                       type: 'string',
-                      description: 'For mode="search": only show observations dated before this ISO 8601 date.',
+                      description: 'For search: observations dated before this ISO 8601 date.',
                     },
                     after: {
                       type: 'string',
-                      description: 'For mode="search": only show observations dated after this ISO 8601 date.',
+                      description: 'For search: observations dated after this ISO 8601 date.',
                     },
                   }
                 : {}),
               query: {
                 type: 'string',
-                description: 'Search query for mode="search". Finds messages semantically similar to this text.',
+                description: 'Search for messages by semantic similarity to this text.',
               },
               groupId: {
                 type: 'string',
-                description:
-                  'Observation group ID to page around, for mode="observations". Copy it exactly from the "observation group:" line of a search result or a continuation call.',
+                description: 'Observations: ID from a search hit’s "observation group:" line or continuation call.',
               },
               direction: {
                 type: 'string',
                 enum: ['before', 'after'],
                 description:
-                  'For mode="observations": page strictly before or after the groupId. Omit to read the full anchor group and following groups.',
+                  'Observations: strictly before/after groupId. Omit for the full anchor and following groups.',
               },
             }
           : {}),
         cursor: {
           type: 'string',
-          description:
-            'A message ID to use as the pagination cursor. For mode="messages", omit both cursor and threadId to browse the current thread. If only cursor is provided, it must belong to the current thread. Extract it from the start or end of an observation group range.',
+          description: isResourceScope
+            ? 'Messages: a message ID from a group range. Without threadId it must belong to the current thread. Omit both to browse the current thread (noted atop results).'
+            : 'Messages: a current thread message ID. Omit to browse without a cursor.',
         },
         anchor: {
           type: 'string',
           enum: ['start', 'end'],
-          description:
-            'For mode="messages" without a cursor, page from the start (oldest-first) or end (newest-first) of the thread. Defaults to "start".',
+          description: 'Messages without cursor: start (default, oldest first) or end (newest first).',
         },
         page: {
           type: 'integer',
           minimum: -50,
           maximum: 50,
           description:
-            'Pagination offset. For messages: positive pages move forward from cursor, negative move backward. For threads: page number (0-indexed). 0 is treated as 1 for messages.',
+            'Messages: positive offsets forward from cursor, negative backward; 0 means 1. Threads: zero-based page.',
         },
         limit: {
           type: 'integer',
           minimum: 1,
           maximum: 20,
           description: searchEnabled
-            ? 'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.'
-            : 'Maximum items per page: defaults to 20 for messages.',
+            ? 'Page size (messages: 20 by default). For search, target 10 excerpts by default plus compact references to visible evidence; bounded backfill may return fewer.'
+            : 'Page size (messages: 20 by default).',
         },
         detail: {
           type: 'string',
           enum: ['low', 'high'],
           description:
-            'Detail level for messages. "low" (default) returns truncated text and tool names. "high" returns full content with tool args/results.',
+            'Messages: low (default) shows truncated text and tool names; high shows one full part including tool arguments/results.',
         },
         partType: {
           type: 'string',
           enum: ['text', 'tool-call', 'tool-result', 'image', 'file'],
-          description: 'Filter results to only include parts of this type. Only applies to mode="messages".',
+          description: 'Messages: only parts of this type.',
         },
         toolName: {
           type: 'string',
-          description:
-            'Filter results to only include tool-call and tool-result parts matching this tool name. Only applies to mode="messages".',
+          description: 'Messages: only tool-call and tool-result parts matching this name.',
         },
         partIndex: {
           type: 'integer',
           minimum: 0,
-          description:
-            'Fetch a single part from the cursor message by its positional index. When provided, returns only that part at high detail. Indices are shown as [p0], [p1], etc. in recall results.',
+          description: 'Return only this cursor part ([p0], [p1], …) at high detail.',
         },
         charOffset: {
           type: 'integer',
           minimum: 0,
           description:
-            'Continue reading a truncated single part from this position. Pass the exact nextCharOffset value returned by a previous call; do not compute it yourself. Only applies with cursor and partIndex in mode="messages".',
+            'Continue at the exact returned nextCharOffset; never compute it. Messages only, with cursor and partIndex.',
         },
         viewAttachment: {
           type: 'boolean',
           description:
-            'Show the actual attachment instead of just describing it. Requires cursor and partIndex, and only applies when that part is an image or file. Use it after recall shows you an attachment you need to look at.',
+            'Show the actual image or file when needed after seeing its description. Requires cursor and partIndex.',
         },
       },
     } satisfies JSONSchema7,

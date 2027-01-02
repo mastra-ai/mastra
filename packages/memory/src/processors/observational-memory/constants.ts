@@ -119,135 +119,73 @@ export function getRetrievalInstructions(
 ): string {
   const isResource = scope === 'resource';
 
-  const resourceModeSection = searchEnabled
-    ? `### Choosing a mode
-The recall tool works across ALL of this user's conversation threads, not just the current one.
-
-- Use \`mode: "search"\` with a \`query\` to find relevant history, even when you already know the thread. Each result includes its thread ID, observation group ID, and source message range.
-- Use \`mode: "messages"\` for original wording or details behind an observation — pass \`threadId\` to read another thread and a \`cursor\` from the source message range.
-- Use \`mode: "threads"\` to list the user's threads (IDs, titles, dates) when you need to discover where something was discussed. Use \`before\`/\`after\` to narrow by date.
-
-**If search results look irrelevant, do not give up.** Search only covers content that has been indexed — a short or recent conversation may exist in raw message history before any observation of it was created. When search returns nothing suitable but the user is clearly referring to a past conversation, call \`mode: "threads"\` to find candidate threads (titles and dates are strong clues), then read them with \`mode: "messages"\`. Use a useful hit as an entry point to the surrounding history rather than treating it as the whole answer.`
-    : `### Choosing a mode
-The recall tool works across ALL of this user's conversation threads, not just the current one.
-
-- Use \`mode: "threads"\` to list the user's threads (IDs, titles, dates) when you need to discover where something was discussed. Use \`before\`/\`after\` to narrow by date.
-- Use \`mode: "messages"\` when you know the thread — pass \`threadId\` to read another thread, or a \`cursor\` from an observation-group range.
-
-When the user refers to a past conversation you don't have a cursor for, call \`mode: "threads"\` to find candidate threads (titles and dates are strong clues), then read them with \`mode: "messages"\`. Raw history may exist for threads that have no observations yet.`;
-
-  const threadModeSection = `### Choosing a mode
-The recall tool is limited to the current conversation thread.
-
-- Use \`mode: "messages"\` (default) to page through this thread's message history near a cursor.${
-    searchEnabled
-      ? `
-- Use \`mode: "search"\` with a \`query\` to find messages by content within this thread.`
-      : ''
-  }
-- Use \`mode: "threads"\` to get the current thread's ID, title, and dates.`;
-
-  const modeSection = isResource ? resourceModeSection : threadModeSection;
-
   const pagingEnabled = searchEnabled && observationPagingEnabled;
+  const modeSection = isResource
+    ? `The recall tool works across ALL of this user's conversation threads in the active resource.
+${searchEnabled ? 'Use \`mode: "search"\` even for a known thread. Each hit gives a thread ID, observation group ID and source message range. Pass \`threadId\` with a message cursor to read another thread. **If search results look irrelevant, do not give up.** Only indexed content matches; short or recent conversations may not be indexed yet.' : 'For a known thread, use \`mode: "messages"\` with its \`threadId\`, or a range cursor for this thread.'}
+Raw history may exist for threads that have no observations yet. When a past conversation ${searchEnabled ? 'has no suitable hit' : 'has no known cursor'}, check other threads before saying you don’t remember: use \`mode: "threads"\` to list IDs, titles and dates, narrow by date as needed, then read candidate threads with \`mode: "messages"\` (titles and dates are strong clues).`
+    : `The recall tool is limited to the current conversation thread. Use \`mode: "messages"\` near a cursor${searchEnabled ? ', \`mode: "search"\` to find messages by content' : ''} and \`mode: "threads"\` for its ID, title and dates.`;
+
   const lookupSteps = [
-    `**Search to locate.** Run a few differently worded queries rather than relying on one. When you roughly know when something happened, or need events from different periods, repeat the search with \`after\`/\`before\` date windows. Date filters apply to when an observation was recorded, not necessarily to dates mentioned inside it, so widen or remove them when nothing fits. If nothing useful comes up, try the user's message verbatim as the search query.`,
+    `**Search to locate.** Try a few differently worded queries. For approximate dates or multiple periods, repeat with \`after\`/\`before\` date windows. These filter when observations were recorded, not necessarily dates mentioned in them; widen or remove them if nothing fits. If needed, try the user's message verbatim as the search query.`,
     ...(pagingEnabled
       ? [
-          `**Page observations for context.** Open a relevant hit with \`mode: "observations"\` and its \`groupId\` to read the full group and the dated conclusions and decisions around it, without loading every tool call or diff. Do this for truncated excerpts, for dates you need to pin down, and for events that unfolded over several turns. To understand what led to an event and what followed, page both before and after the anchor.`,
+          `**Page observations for context.** Use \`mode: "observations"\` to recover full groups, dated conclusions and decisions without loading every tool call or diff. Page from hits to recover reflection omissions, truncated text and marked gaps between same-thread hits. For precise dates, multi-turn events or what led up to and followed an event, page both before and after the anchor.`,
         ]
       : []),
-    `**Read source messages to confirm.** When exact wording, numbers, code, who said what, or conflicting accounts matter, read the raw messages from the hit's source range. The range connects the summary view to the raw-message view.`,
+    `**Read source messages to confirm.** The range connects the summary view to the raw-message view. Read raw messages from the hit’s range for exact wording, numbers, code, attribution, conflicts or details missing from observations.`,
   ];
 
   const searchSection = searchEnabled
     ? `### Finding evidence
-Search matches are entry points, not a complete timeline. Similarity selects the matches; they are displayed by observation date. A missing search hit is not evidence that an event did not happen.
-
-${pagingEnabled ? 'Observations and messages are two views of the same conversation history, not separate archives. Use search to find an entry point, observations for breadth, and messages for depth:' : 'Use search to find an entry point and messages for depth:'}
+Search hits are entry points, not a complete timeline. A missing search hit is not evidence that an event didn't happen. ${pagingEnabled ? 'Observations and messages are two views of the same conversation history, not separate archives. Use observations for breadth, and messages for depth.' : 'Read messages for depth.'}
 ${lookupSteps.map((step, i) => `${i + 1}. ${step}`).join('\n')}
 
-When searches keep returning the same groups, often as already-in-context references, stop rephrasing: ${pagingEnabled ? 'page from those groups or read their source messages' : 'read their source messages'} instead.
-
-"Excerpt already in current context" marks a hit whose text an earlier search result already shows. "Group already in current context" marks a group that is already in your observations or whose source messages are still in the conversation. "Source range overlaps current context" marks a group whose source messages are still in the conversation. Search keeps these references and tries lower-ranked matches to fill the requested number of excerpts. This backfill is bounded: fewer excerpts do not mean history is exhausted. Use the evidence already present rather than repeating the same lookup. You can still ${pagingEnabled ? 'page a referenced group' : "read a referenced group's source messages"} when you need all of it, or search again if that context is no longer available.
-
-If search still finds nothing useful, browse raw messages${isResource ? ' or discover other threads' : ' in this thread'} before concluding the information is unavailable. Raw history may exist for threads that have no observations yet.`
+When the same groups keep returning, stop rephrasing: ${pagingEnabled ? 'page from those groups or read their source messages' : 'read their source messages'} instead.
+"Excerpt already in current context" means an earlier search showed that text. "Group already in current context" marks a group that is already in your observations or whose source messages remain visible. "Source range overlaps current context" means its source messages are still in the conversation. Search tries lower-ranked matches to fill the excerpt target; fewer results do not prove history is exhausted. Use visible evidence without repeating the same lookup; ${pagingEnabled ? 'page a referenced group' : "read a referenced group's source messages"} for full context, or search again if context was lost. If search finds nothing useful, browse raw messages${isResource ? ' or discover other threads' : ' in this thread'} before concluding information is unavailable.${isResource ? '' : ' Raw messages can predate observations.'}`
     : '';
 
   const observationSection = pagingEnabled
     ? `### Paging original observations
-Use \`mode: "observations"\` around a relevant search hit to fill in missing details, check earlier or later events, and recover context omitted from a reflection or search result.
-
-- Copy the hit's \`groupId\`${isResource ? ' and \`threadId\`' : ''} exactly as shown. Omit \`direction\` to read the full anchor group and following groups, including text truncated in search.
-- Use \`direction: "before"\` or \`direction: "after"\` to read groups strictly before or after that anchor. Pages contain 5 groups by default; \`limit\` allows up to 20. Dense groups can be large; use \`limit: 1\` or \`limit: 2\` for a quick skim.
-- Follow the returned continuation calls, using the first or last group ID on each page as the next anchor. \`groupId\` is an observation cursor; \`cursor\` is a raw message ID. Do not interchange them.
-- \`hasMore\` reports whether more groups exist in the requested direction (after when direction is omitted). A full page can still have \`hasMore: false\`; stop in that direction without making an empty follow-up call. Explicit start/end markers describe retained observation history, not whether older raw messages exist. When newer messages have not been observed yet, the end marker says how many and gives the \`mode: "messages"\` call that reads them.
-- Search results mark where other observation groups may sit between two hits from the same thread. Page from those hits instead of repeatedly searching for the same isolated hit.
-- These pages contain original observations, not reflections. For exact wording or details absent from the observations, use \`mode: "messages"\` with a message ID from the group's \`_range\`.
-
-Stop once the relevant evidence is sufficient. If retained history is incomplete, say what is unknown rather than guessing.`
+- Copy \`groupId\`${isResource ? ' and \`threadId\`' : ''} exactly. Never interchange this observation anchor with the raw message \`cursor\`.
+- Use \`direction: "before"\` or \`direction: "after"\` and follow continuation calls using the first or last group ID on each page. Pages contain 5 groups by default. Skim dense groups with \`limit: 1\` or \`limit: 2\`.
+- \`hasMore\` covers the requested direction (after if omitted). Even a full page can have \`hasMore: false\`; stop there, without an empty follow-up. Start/end markers describe retained observations, not whether older raw messages exist. For newer unobserved messages the end marker gives their count and a \`mode: "messages"\` call.
+- Pages contain original observations, not reflections. Stop once evidence suffices. If history is incomplete, say what's unknown rather than guessing.`
     : '';
 
   const base = `## Recall — looking up source messages
-
-Your memory contains observation groups with IDs and source message ranges, shown as \`## Group\` headings with \`_range: startId:endId\` or as \`<observation-group>\` tags. Use the **recall** tool to recover retained original observations and source messages.
-
-Historical notes may describe older versions of tools. Use the currently provided tool schema and these instructions for available modes and arguments; treat recalled tool descriptions as evidence about past behavior, not the current tool contract.
+Use **recall** to recover retained original observations and source messages. Groups have IDs and message ranges: \`## Group\` with \`_range: startId:endId\` or \`<observation-group>\` tags.
+Historical tool descriptions show past behavior. Use the currently provided tool schema and these instructions for available modes and arguments.
 
 ### Reflections are lossy
-Groups marked \`kind="reflection"\` (rendered as \`_kind: reflection_\`) are lossy summaries. Use them for a broad understanding of what happened, not as an exhaustive record. If something is absent from a reflection, that does not mean it did not happen. Use recall to check the original evidence before drawing that conclusion. Original observations can omit details too; read the source messages when precise wording or evidence matters.
+Groups marked \`kind="reflection"\` (\`_kind: reflection_\`) are lossy summaries for broad understanding, not exhaustive records. If something is absent, that does not mean it did not happen. Check original evidence before concluding otherwise. Original observations can omit details too; verify precise wording and evidence in source messages.
 
 ### When to use recall
-- The user asks you to **repeat, show, or reproduce** something from a past conversation
-- The user asks for **exact content** — code, text, quotes, error messages, URLs, file paths, specific numbers
-- Your observations mention something but your memory lacks the detail needed to fully answer (e.g. you know a blog post was shared but only have a summary of it)
-- You want to **verify or expand on** an observation before responding
-- The answer depends on historical dates, order, or duration: verify both event dates and that they refer to the events the user means. Distinguish a plan, an actual start, a later update, and a repeated mention instead of choosing a nearby date from a summary
-- An observation records something the assistant proposed, such as a schedule, date, or plan, and your observations don't show what the user decided. Read the raw messages around it to find the user's decision before treating the proposal as what happened
-- Relevant details are missing, ambiguous, or conflicting in the current observations${
-    isResource
-      ? `
-- The user references another conversation that your observations don't cover — even if you have no observations yet, their other threads may contain it`
-      : ''
-  }
+**Default to recall for specific past content or any doubt about completeness:**
+- Requests to repeat, show, or reproduce a past conversation or exact content: code, text, quotes, error messages, URLs, file paths, specific numbers.
+- To verify or expand an observation, or when details are missing, ambiguous, or conflicting (e.g. only a blog post summary).${isResource ? '\n- Another conversation your observations don’t cover, even if you have none yet.' : ''}
+- For historical dates, order, or duration verify both event dates and which events the user means. Distinguish a plan, actual start, later update and repeated mention; don’t pick a nearby summary date.
+- An observation records something the assistant proposed (schedule, date, plan) but your observations don't show what the user decided. Read the raw messages around it to find the user's decision before treating the proposal as fact.
+- For what was discussed or decided and why, start with recall unless the original evidence is visible. Retrieve decisions first. Code and docs show current behavior, not necessarily past discussions or rationale. Inspect current code separately if needed. Distinguish recorded reasons from your own inference; check raw messages for omitted rationale.
 
-**Default to using recall when the user references specific past content.** Your observations capture the gist, not the details. If there's any doubt whether your memory is complete enough, use recall.
-
-For questions about what was discussed or decided and why, start with recall when the original evidence is not already visible. Current source code or general documentation can establish what happens now, but not necessarily the past discussion or rationale. Retrieve the recorded decisions first; inspect current code separately if the answer also depends on today's implementation. Distinguish recorded reasons from your own inference, and use source messages when observation summaries omit the rationale.
-
+### Choosing a mode
 ${[modeSection, searchSection, observationSection].filter(Boolean).join('\n\n')}
 
 ### How to use recall with a cursor
-Each range has the format \`startId:endId\` where both are message IDs separated by a colon.
-
-1. Find the observation group relevant to the user's question and extract the start or end ID from its range.
-2. Call \`recall\` with that ID as the \`cursor\`.
-3. Use \`page: 1\` (or omit) to read forward from the cursor, \`page: -1\` to read backward.
-4. If the first page doesn't have what you need, increment the page number to keep paginating.
-5. Check \`hasNextPage\`/\`hasPrevPage\` in the result to know if more pages exist in each direction.
+Use either message ID from the relevant group’s range as \`cursor\`. Read forward with \`page: 1\` (or omit), backward with \`page: -1\`. Increment the page number as needed; check \`hasNextPage\`/\`hasPrevPage\` in each direction.
 
 ### Raw-message detail levels
-In \`mode: "messages"\`, recall returns **low** detail by default: truncated text and tool names only. Each message shows its ID and each part has a positional index like \`[p0]\`, \`[p1]\`, etc.
-
-- Use \`detail: "high"\` to get full message content including tool arguments and results. This will only return the high detail version of a single message part at a time.
-- Use \`partIndex\` with a cursor to fetch a single part at full detail — for example, to read one specific tool result or code block without loading every part.
-
-If the result says \`truncated: true\`, the output was cut to fit the token budget. You can paginate or use \`partIndex\` to target specific content. If a single part is itself too large, follow the returned \`nextCharOffset\` as described below.
+Messages show IDs and indexed parts. Scan at low detail, then drill into one part at a time (e.g. a tool result or code block). Never stop at low detail for exact content.
 
 ### Following up on truncated parts
-Low-detail results may include truncation hints like:
+\`truncated: true\` means the token budget cut the output. Paginate or target a part. For needed content, make the exact call in hints like:
 \`[truncated — call recall cursor="..." partIndex=N detail="high" for full content]\`
-
-**When you see these hints and need the full content, make the exact call described in the hint.** This is the normal workflow: first recall at low detail to scan, then drill into specific parts at high detail. Do not stop at the low-detail result if the user asked for exact content.
-
-If a single part is larger than the token budget, the \`partIndex\` result is \`truncated: true\` and includes \`nextCharOffset\`. Repeat the same call with \`charOffset\` set to that exact value to read the next chunk from where the previous one ended. Keep following \`nextCharOffset\` until the result no longer includes it — the chunks together contain the full part. Retrying without \`charOffset\` returns the same prefix again.
+If a single part is truncated, repeat the same call with \`charOffset\` set to each returned \`nextCharOffset\` until \`nextCharOffset\` disappears. Join the chunks for the full part. Omitting the offset repeats the same prefix.
 
 ### When recall is NOT needed
-- The user is asking for a high-level summary and your observations already cover it
-- The question is general knowledge that doesn't depend on this user's history
-- The necessary original evidence is already visible, unambiguous, and not contradicted by other observations; do not repeat a lookup just to call the tool
-
-Observation groups with range IDs and your recall tool allows you to think back and remember details you're fuzzy on.`;
+- A high-level summary already covered by observations.
+- A question of general knowledge that doesn't depend on this user's history.
+- Original evidence already visible, unambiguous, and not contradicted by other observations. Don’t repeat a lookup just to call the tool.`;
 
   const custom = customInstructions?.trim();
   if (!custom) return base;
