@@ -50,6 +50,15 @@ describe('PlatformAlertsIntegration connect', () => {
   });
 });
 
+describe('PlatformAlertsIntegration intake', () => {
+  it("lets several projects take slices of the org's alerts by label", () => {
+    const integration = new PlatformAlertsIntegration({
+      connect: { baseUrl: 'https://api.example', accessToken: 'tok' },
+    });
+    expect(integration.intake.bindingLabelFilters).toBe(true);
+  });
+});
+
 describe('POST /web/mastra-alerts/connect', () => {
   afterEach(() => vi.unstubAllEnvs());
 

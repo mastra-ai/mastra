@@ -106,6 +106,8 @@ export function useIntakeHandlers({
     http.get(LINEAR_PROJECTS_URL, () => HttpResponse.json({ projects: linearProjects })),
     http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: linearTeams })),
     http.get(`${TEST_BASE_URL}/web/intake/bindings`, () => HttpResponse.json({ bindings: [] })),
+    // Not installed unless a test says otherwise: a failed status read keeps the source listed with a Retry.
+    http.get(`${TEST_BASE_URL}/web/mastra-alerts/status`, () => new HttpResponse(null, { status: 404 })),
     http.get(`${TEST_BASE_URL}/web/factory/projects/:id/boards`, () => HttpResponse.json({ boards: [] })),
   );
   return saved;
