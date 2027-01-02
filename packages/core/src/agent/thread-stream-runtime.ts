@@ -13025,7 +13025,7 @@ export class AgentThreadStreamRuntime {
           const watch = ({ action }: { action: string }) => {
             if (action !== 'deliver') return;
             const picked = this.#startHold(agent, heldKey, options, pubsub);
-            this.#answerIfRunCrashed(state, pubsub, heldKey, agent, picked, heldRunId, options);
+            this.#answerIfRunCrashed(state, pubsub, heldKey, agent, picked, heldRunId, options ?? {});
           };
           void accepted.then(watch).catch(() => {});
           return { signal, accepted };
@@ -13295,7 +13295,7 @@ export class AgentThreadStreamRuntime {
 
         const { action } = answer.accepted;
         if (action === 'deliver') {
-          const options = target.ifIdle?.streamOptions;
+          const options = target.ifIdle?.streamOptions ?? {};
           this.#answerIfRunCrashed(state, pubsub, reservedKey, agent, hold, answer.holderRunId, options);
         }
         if (action === 'discard' || action === 'persist') keptFromRunId = answer.holderRunId;

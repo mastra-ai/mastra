@@ -135,30 +135,33 @@ describe('a server that waits to see whether a reply crashed', () => {
     20_000,
   );
 
-  it('answers a message with the request of who sent it, not of who sent one before', async () => {
-    const chat = new Conversation();
-    const seen: unknown[] = [];
-    const instructions = ({ requestContext }: { requestContext: RequestContext }) => {
-      seen.push(requestContext.get('user'));
-      return 'Answer.';
-    };
-    const agent = chat.server('A', { instructions });
-    await crashedReply(chat);
-    const as = (user: string) => ({
-      ...target,
-      ifIdle: { streamOptions: { requestContext: new RequestContext([['user', user]]) } },
-    });
-    await agent.sendMessage('from Ann', as('Ann')).accepted;
-    // The reply read it before its server crashed.
-    const store = chat.storage.stores.memory!;
-    const [row] = await store.listPendingSignals({ threadId: target.threadId });
-    await store.cancelPendingSignals({ threadId: target.threadId, ids: [row!.id] });
-    await agent.sendMessage('from Bob', as('Bob')).accepted;
+  it.each(['Bob', undefined])(
+    'answers a message with the request of who sent it, not of who sent one before: %s',
+    async user => {
+      const chat = new Conversation();
+      const seen: unknown[] = [];
+      const instructions = ({ requestContext }: { requestContext: RequestContext }) => {
+        seen.push(requestContext.get('user'));
+        return 'Answer.';
+      };
+      const agent = chat.server('A', { instructions });
+      await crashedReply(chat);
+      const as = (user: string) => ({
+        ...target,
+        ifIdle: { streamOptions: { requestContext: new RequestContext([['user', user]]) } },
+      });
+      await agent.sendMessage('from Ann', as('Ann')).accepted;
+      // The reply read it before its server crashed.
+      const store = chat.storage.stores.memory!;
+      const [row] = await store.listPendingSignals({ threadId: target.threadId });
+      await store.cancelPendingSignals({ threadId: target.threadId, ids: [row!.id] });
+      await agent.sendMessage('from Bob', user ? as(user) : target).accepted;
 
-    await chat.waitUntilAsked('A: from Bob');
+      await chat.waitUntilAsked('A: from Bob');
 
-    expect([...new Set(seen)]).toEqual(['Bob']);
-  });
+      expect([...new Set(seen)]).toEqual([user]);
+    },
+  );
 });
 
 describe('a message from another server to a reply that is alive', () => {
