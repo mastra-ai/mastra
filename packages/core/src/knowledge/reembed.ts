@@ -1,6 +1,6 @@
 import { encodeKnowledgeSequenceCursor, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge';
 import type { KnowledgeNote, KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { KnowledgeEmbeddingSizeError, pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -17,7 +17,14 @@ export interface KnowledgeReembedOptions {
   /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
   pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean;
   /** Accept a provider-rejected page or note as keyword-only instead of failing activation. Pauses take precedence. */
-  onRejectedInput?: (source: { kind: 'page' | 'note'; id: string; pageId?: string }) => void;
+  onRejectedInput?: (source: {
+    kind: 'page' | 'note';
+    id: string;
+    pageId?: string;
+    reason?: 'input_size';
+    revision?: number;
+    characters?: number;
+  }) => void;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -149,7 +156,15 @@ export async function reembedKnowledge(
         throw new Paused(reason);
       }
       if (failure.rejected && options.onRejectedInput) {
-        options.onRejectedInput({ kind, id: source.id, ...('text' in source ? { pageId: source.pageId } : {}) });
+        const error = failure.cause;
+        options.onRejectedInput({
+          kind,
+          id: source.id,
+          ...(error instanceof KnowledgeEmbeddingSizeError
+            ? { reason: error.reason, revision: error.revision, characters: error.characters }
+            : {}),
+          ...('text' in source ? { pageId: source.pageId } : {}),
+        });
         return;
       }
       result.failed.push({ kind, id: source.id, error: message(failure.cause) });

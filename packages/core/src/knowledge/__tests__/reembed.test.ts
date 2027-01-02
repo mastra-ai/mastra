@@ -1212,6 +1212,21 @@ describe('Knowledge reembed()', () => {
     expect(result.embedded.pages).toBe(5);
   });
 
+  it('reports a typed size rejection in a scan and during a live edit', async () => {
+    const model = embedder(state);
+    Reflect.set(model, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'), 128);
+    const index = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), vector, embedder: model });
+    await plain.upsertPage({ scope: 'org:globex', path: 'blank', name: 'Huge', body: ' '.repeat(4096) });
+    const page = (await pageIds('org:globex')).find(p => p.name === 'Huge')!;
+    const onRejectedInput = vi.fn();
+    await index.reembed({ scope: 'org:globex', onRejectedInput });
+    const details = { reason: 'input_size', characters: 4096, revision: page.version };
+    expect(onRejectedInput).toHaveBeenCalledWith({ kind: 'page', id: page.id, ...details });
+    await expect(
+      index.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => true }),
+    ).rejects.toMatchObject({ code: 'KNOWLEDGE_EMBEDDING_INPUT_SIZE', ...details });
+  });
+
   it.each(['source', 'pages'])('reconciles legacy page prefixes through %s', async method => {
     const store = await knowledge.getStorage();
     const namespace = createHash('sha256')

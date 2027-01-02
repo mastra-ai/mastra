@@ -58,6 +58,17 @@ function inputFailure(error: unknown) {
   if (status === 400 || status === 422) return 'isolate';
 }
 
+export class KnowledgeEmbeddingSizeError extends Error {
+  readonly code = 'KNOWLEDGE_EMBEDDING_INPUT_SIZE';
+  readonly reason = 'input_size';
+  constructor(
+    readonly revision: number,
+    readonly characters: number,
+  ) {
+    super('Embedding input exceeds the model limit');
+  }
+}
+
 // A late language change in an unbroken segment can move tokenx cuts. The old
 // splitter could also bisect a surrogate pair. Ordinary prose keeps its prefix.
 function pageRevision(page: KnowledgePage): Revision {
@@ -538,7 +549,11 @@ export class KnowledgeSemanticIndex {
           await flush();
         if (doc.failed) break;
         if (length > limits.bytes || cost > limits.tokens) {
-          await fail(doc, new Error('Embedding input exceeds the model limit'), true);
+          await fail(
+            doc,
+            new KnowledgeEmbeddingSizeError(source.version, note ? source.text.length : (source.body?.length ?? 0)),
+            true,
+          );
           break;
         }
         pending.push({ doc, text });
