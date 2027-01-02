@@ -102,6 +102,11 @@ export class PlatformVantaIntegration extends PlatformConnectIntegration {
     orgId: string,
     factoryProjects: ReadonlyArray<{ id: string; orgId: string }>,
   ): Promise<VantaVulnerability[] | null> {
+    const connections = await this.intakeConnections(orgId, factoryProjects);
+    return connections ? this.listVulnerabilities(connections) : null;
+  }
+
+  async intakeConnections(orgId: string, factoryProjects: ReadonlyArray<{ id: string; orgId: string }>) {
     // Fresh, so the unlinked check below compares against exactly what the sync reads.
     const connections = await this.listConnections({ fresh: true });
     const ownerByProject = new Map(factoryProjects.map(project => [project.id, project.orgId]));
@@ -135,7 +140,7 @@ export class PlatformVantaIntegration extends PlatformConnectIntegration {
       );
       return null;
     }
-    return this.listVulnerabilities(owned.filter(connection => connection.status === 'active'));
+    return owned.filter(connection => connection.status === 'active');
   }
 
   protected override reconcile(ctx: IntegrationContext): IssueReconciler | null {
