@@ -943,6 +943,9 @@ export const VAULT_GRANTS_SCHEMA: Record<string, StorageColumn> = {
   hosts: { type: 'jsonb', nullable: false },
   credential: { type: 'jsonb', nullable: false },
   delegateAgentId: { type: 'text', nullable: true },
+  approvedAgentIds: { type: 'jsonb', nullable: true },
+  // ISO text: adding a timestamp column to an existing Postgres table backfills its `Z` twin with now().
+  expiresAt: { type: 'text', nullable: true },
   secretCiphertext: { type: 'text', nullable: true },
   createdAt: { type: 'timestamp', nullable: false },
   revokedAt: { type: 'timestamp', nullable: true },

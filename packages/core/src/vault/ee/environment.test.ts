@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
@@ -6,9 +6,12 @@ import { Vault, HmacGrantSigner } from './index';
 import type { VaultPrincipal } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
+const approved = { environmentOwned: true as const, approvedAgentIds: ['marlow', 'sally'] };
 const request = { method: 'GET', url: new URL('https://api.example.com/user') };
 
-async function setup() {
+afterEach(() => vi.useRealTimers());
+
+async function setup(onResolve?: () => void) {
   const db = new InMemoryStore();
   await db.init();
   const storage = (await db.getStore('vault'))!;
@@ -24,12 +27,18 @@ async function setup() {
         id: 'src',
         hosts: ['api.example.com'],
         authorize: async () => true,
-        resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }),
+        resolve: async ({ grant }) => {
+          onResolve?.();
+          return { headers: { authorization: grant.label } };
+        },
       }),
     ],
   });
-  const create = (owner: { agentId: string } | { userId: string } | { environmentOwned: true }, label: string) =>
-    vault.grants.create({ ...scope, ...owner, label, credential: { type: 'source', source: 'src' } });
+  type Limits = { approvedAgentIds?: string[]; expiresAt?: Date };
+  const create = (
+    owner: ({ agentId: string } | { userId: string } | { environmentOwned: true }) & Limits,
+    label: string,
+  ) => vault.grants.create({ ...scope, ...owner, label, credential: { type: 'source', source: 'src' } });
   const check = async (principal: VaultPrincipal, s = scope) => {
     const token = await vault.startSession({ ...s, principal, target: { type: 'server', serverId: 'api' } });
     return vault.check({ token, request });
@@ -37,12 +46,13 @@ async function setup() {
   return { storage, vault, create, check };
 }
 
-it('lets every agent in the environment use an environment grant, and no one else', async () => {
+it('lets only approved agents in the environment use an environment grant', async () => {
   const { create, check } = await setup();
-  await create({ environmentOwned: true }, 'env');
+  await create(approved, 'env');
   expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, headers: { authorization: 'env' } });
   expect(await check({ agentId: 'sally', userId: 'alice' })).toMatchObject({ ok: true });
   expect(await check({ userId: 'alice' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+  expect(await check({ agentId: 'intruder' })).toMatchObject({ ok: false, rejection: 'no_credential' });
   expect(await check({ agentId: 'marlow' }, { ...scope, environmentId: 'staging' })).toMatchObject({ ok: false });
   expect(await check({ agentId: 'marlow' }, { ...scope, projectId: 'other' })).toMatchObject({ ok: false });
   expect(await check({ agentId: 'marlow' }, { ...scope, orgId: 'other' })).toMatchObject({ ok: false });
@@ -50,7 +60,7 @@ it('lets every agent in the environment use an environment grant, and no one els
 
 it("prefers the agent's own grant over the environment default", async () => {
   const { create, check } = await setup();
-  await create({ environmentOwned: true }, 'env');
+  await create(approved, 'env');
   await create({ agentId: 'marlow' }, 'marlow');
   expect(await check({ agentId: 'marlow' })).toMatchObject({ headers: { authorization: 'marlow' } });
   expect(await check({ agentId: 'sally' })).toMatchObject({ headers: { authorization: 'env' } });
@@ -58,7 +68,7 @@ it("prefers the agent's own grant over the environment default", async () => {
 
 it('lists and revokes environment grants only through the environment owner', async () => {
   const { vault, create, check } = await setup();
-  const env = await create({ environmentOwned: true }, 'env');
+  const env = await create(approved, 'env');
   expect(env.owner).toEqual({ kind: 'environment', id: 'prod' });
   expect(await vault.grants.list({ ...scope, environmentOwned: true })).toMatchObject([{ id: env.id }]);
   expect(await vault.grants.revoke({ ...scope, agentId: 'marlow', grantId: env.id })).toBe(false);
@@ -82,7 +92,7 @@ it('rejects malformed environment owners', async () => {
 
 it('lets a sandbox binding link an environment grant for its agent and fails closed after revoke', async () => {
   const { vault, create } = await setup();
-  const env = await create({ environmentOwned: true }, 'env');
+  const env = await create(approved, 'env');
   const binding = await vault.bind({
     ...scope,
     agentId: 'marlow',
@@ -103,7 +113,7 @@ it('keeps one live grant per owner and host, and frees the host once revoked', a
   await expect(create({ agentId: 'marlow' }, 'two')).rejects.toThrow(/already exists/);
   // Other owners are independent.
   await create({ agentId: 'sally' }, 'sally');
-  await create({ environmentOwned: true }, 'env');
+  await create(approved, 'env');
   await vault.grants.revoke({ ...scope, agentId: 'marlow', grantId: first.id });
   await expect(create({ agentId: 'marlow' }, 'two')).resolves.toMatchObject({ label: 'two' });
 });
@@ -150,7 +160,7 @@ it('withdraws its grant when the post-insert lookup fails, so a retry can succee
 
 it('prefers the agent grant over the environment grant regardless of storage order', async () => {
   const { create, check } = await setup();
-  await create({ environmentOwned: true }, 'env');
+  await create(approved, 'env');
   await create({ agentId: 'marlow' }, 'agent');
   expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, headers: { authorization: 'agent' } });
   expect(await check({ agentId: 'sally' })).toMatchObject({ ok: true, headers: { authorization: 'env' } });
@@ -178,4 +188,95 @@ it('refuses rather than guesses when one owner has two grants for a host', async
   ).toBe(true);
   await vault.grants.revoke({ ...scope, agentId: 'marlow', grantId: grant.id });
   expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it.each([undefined, []])('lets no agent use an environment grant with approvedAgentIds %j', async approvedAgentIds => {
+  const { create, check } = await setup();
+  await create({ environmentOwned: true, approvedAgentIds }, 'env');
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it('stops an environment grant at its end date, including through a sandbox, and frees the host', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { vault, create, check } = await setup();
+  const expiresAt = new Date(Date.now() + 60_000);
+  const env = await create({ ...approved, expiresAt }, 'env');
+  const bind = (agentId: string) =>
+    vault.bind({
+      ...scope,
+      agentId,
+      proxyUrl: 'https://vault.example.com',
+      delivery: { type: 'remote' },
+      target: { type: 'sandbox', sandboxId: 'sb' },
+    });
+  const link = { label: 'link', credential: { type: 'parent' as const, grantId: env.id } };
+  const binding = await bind('marlow');
+  await binding.grants.add(link);
+  await expect((await bind('intruder')).grants.add(link)).rejects.toThrow('not usable by this binding');
+  const token = binding.config.env.MASTRA_VAULT_TOKEN;
+
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, expiresAt });
+  expect(await vault.check({ token, request })).toMatchObject({ ok: true, expiresAt });
+  vi.setSystemTime(expiresAt);
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+  expect(await vault.check({ token, request })).toMatchObject({ ok: false, rejection: 'no_credential' });
+
+  await create(approved, 'next');
+  expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, headers: { authorization: 'next' } });
+});
+
+it('does not send a credential whose grant reaches its end date while it is being resolved', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  using upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
+  const expiresAt = new Date(Date.now() + 60_000);
+  let resolves = 0;
+  let expireOn = Infinity;
+  const { vault, create } = await setup(() => {
+    if (++resolves === expireOn) vi.setSystemTime(expiresAt);
+  });
+  await create({ ...approved, expiresAt }, 'env');
+  const token = await vault.startSession({
+    ...scope,
+    principal: { agentId: 'marlow' },
+    target: { type: 'server', serverId: 'api' },
+  });
+  const send = () => vault.fetch({ token, request: new Request(request.url) });
+
+  expect((await send()).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+
+  // The last resolve before dispatch: every authorization check has already passed.
+  expireOn = resolves * 2;
+  expect((await send()).status).toBe(403);
+  expect(resolves).toBe(expireOn);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('rejects limits it cannot enforce', async () => {
+  const { create } = await setup();
+  const future = new Date(Date.now() + 60_000);
+  await expect(create({ agentId: 'marlow', expiresAt: future }, 'x')).rejects.toThrow('Only environment-owned');
+  await expect(create({ userId: 'alice', approvedAgentIds: ['marlow'] }, 'x')).rejects.toThrow(
+    'Only environment-owned',
+  );
+  await expect(create({ environmentOwned: true, approvedAgentIds: [''] }, 'x')).rejects.toThrow('non-empty strings');
+  await expect(create({ ...approved, expiresAt: new Date(0) }, 'x')).rejects.toThrow('future Date');
+  await expect(create({ ...approved, expiresAt: new Date(NaN) }, 'x')).rejects.toThrow('future Date');
+});
+
+it('refuses a grant whose approved agents were edited in storage', async () => {
+  const { storage, create, check } = await setup();
+  await create(approved, 'env');
+  const list = storage.listActiveGrantsForOwners.bind(storage);
+  storage.listActiveGrantsForOwners = async input =>
+    (await list(input)).map(g => ({ ...g, approvedAgentIds: ['intruder'] }));
+  expect(await check({ agentId: 'intruder' })).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it('refuses to create a limited grant when an older storage package drops the limits', async () => {
+  const { storage, create } = await setup();
+  const insert = storage.insertGrant.bind(storage);
+  storage.insertGrant = async ({ approvedAgentIds: _agents, expiresAt: _end, ...old }) => insert(old);
+  await expect(create(approved, 'env')).rejects.toThrow('upgrade the storage package');
+  expect(await storage.listActiveGrants({ ...scope, ownerKind: 'environment', ownerId: 'prod' })).toEqual([]);
 });

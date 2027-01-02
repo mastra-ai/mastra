@@ -144,3 +144,40 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     }
   }
 });
+
+it('adds the grant limit columns to a table created before they existed', async () => {
+  const schemaName = `vault_${randomUUID().replaceAll('-', '')}`;
+  const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';
+  const pool = new Pool({ connectionString });
+  try {
+    const owner = { orgId: 'org', ownerKind: 'environment' as const, ownerId: 'prod' };
+    const base = {
+      ...owner,
+      label: 'env',
+      hosts: ['example.org'],
+      credential: { type: 'static' as const, header: 'authorization' },
+      createdAt: new Date(),
+      keyId: 'key',
+      mac: 'mac',
+    };
+    const limits = { approvedAgentIds: ['marlow'], expiresAt: new Date(Date.now() + 60_000) };
+    const vault = new VaultPG({ pool, schemaName });
+    await vault.init();
+    await vault.insertGrant({ ...base, id: 'old' });
+    await pool.query(
+      `ALTER TABLE "${schemaName}".mastra_vault_grants DROP COLUMN "approvedAgentIds", DROP COLUMN "expiresAt"`,
+    );
+
+    const upgraded = new VaultPG({ pool, schemaName });
+    await upgraded.init();
+    await upgraded.insertGrant({ ...base, id: 'new', ...limits });
+    const rows = await upgraded.listActiveGrants(owner);
+    expect(rows.find(g => g.id === 'old')).toMatchObject({ label: 'env' });
+    expect(rows.find(g => g.id === 'old')?.approvedAgentIds).toBeUndefined();
+    expect(rows.find(g => g.id === 'old')?.expiresAt).toBeUndefined();
+    expect(rows.find(g => g.id === 'new')).toMatchObject(limits);
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.end();
+  }
+});
