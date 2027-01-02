@@ -27,7 +27,7 @@
     "prepack": "tsx ../../scripts/generate-package-docs.ts",
     "build:watch": "tsdown --watch --silent --config tsdown.config.ts",
     "test": "vitest run",
-    "test:integration": "vitest run tool-args-integration.test.ts events-integration.test.ts",
+    "test:integration": "vitest run tool-args-integration.e2e.test.ts events-integration.e2e.test.ts",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."
   },

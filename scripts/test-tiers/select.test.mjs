@@ -36,6 +36,18 @@ test('keeps an out file the PR changes', () => {
   assert.deepEqual(result.kept, files);
 });
 
+test('keeps an out voice file the PR affects but does not change', () => {
+  const file = 'voice/deepgram/src/listen.test.ts';
+  const result = selectUnitTests({
+    ...base,
+    files: [file],
+    tiers: { ...tiers, files: { [file]: { tier: 'out' } } },
+    changedFiles: ['voice/deepgram/src/index.ts'],
+  });
+  assert.deepEqual(result.dropped, []);
+  assert.deepEqual(result.kept, [file]);
+});
+
 test('a change to the tier selection or its CI wiring keeps every file', () => {
   for (const file of [
     'scripts/test-tiers/select.mjs',

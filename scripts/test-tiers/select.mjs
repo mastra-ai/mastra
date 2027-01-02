@@ -62,10 +62,12 @@ export function selectUnitTests({ files, tiers, problem = null, changedFiles, fu
     return { kept: files, dropped: [], reason: 'tier selection changed, running every file' };
 
   const changed = new Set(changedFiles);
+  // Voice tests went `out` for never failing while no job ran them. They take seconds, so a PR runs every one it affects.
+  const neverDropped = file => changed.has(file) || file.startsWith('voice/');
   const kept = [];
   const dropped = [];
   for (const file of files) {
-    if (tiers.files[file]?.tier === 'out' && !changed.has(file)) dropped.push(file);
+    if (tiers.files[file]?.tier === 'out' && !neverDropped(file)) dropped.push(file);
     else kept.push(file);
   }
   return { kept, dropped, reason: 'tiers applied' };

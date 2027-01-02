@@ -58,6 +58,16 @@ describe('Prebuild test routing', () => {
     expect(result.flags.e2e_changed).toBe(true);
   });
 
+  test('runs voice tests with the unit tests, except the ones that call the real service', () => {
+    const result = route({
+      changedFiles: ['voice/deepgram/src/index.ts'],
+      affectedTests: ['voice/deepgram/src/listen.test.ts', 'voice/deepgram/src/index.e2e.test.ts'],
+    });
+
+    expect(result.unitTestFiles).toEqual(['voice/deepgram/src/listen.test.ts']);
+    expect(result.e2eTestFiles).toEqual([]);
+  });
+
   test('gives each affected-unit job about 300 unit test files, up to eight jobs', () => {
     const unitTests = (count: number) => Array.from({ length: count }, (_, i) => `packages/core/src/t${i}.test.ts`);
     const changedFiles = ['packages/core/src/index.ts'];

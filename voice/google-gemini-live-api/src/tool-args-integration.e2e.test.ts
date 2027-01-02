@@ -2,7 +2,7 @@
  * Integration test for GitHub Issue #10161
  * Tests tool arguments with REAL Gemini Live API
  *
- * Run with: npm test -- tool-args-integration.test.ts
+ * Run with: npm test -- tool-args-integration.e2e.test.ts
  *
  * Requirements:
  * - Set GOOGLE_API_KEY environment variable
