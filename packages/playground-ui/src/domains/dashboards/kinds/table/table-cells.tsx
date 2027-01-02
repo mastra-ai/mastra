@@ -1,11 +1,12 @@
 import { BreakdownFigure } from '../../../metrics/components/breakdown/breakdown-figure';
 import { BreakdownName } from '../../../metrics/components/breakdown/breakdown-name';
 import { BreakdownNotPriced } from '../../../metrics/components/breakdown/breakdown-not-priced';
-import { BreakdownEntityMark, BreakdownModelMark } from '../../../metrics/components/breakdown/breakdown-row-mark';
+import { BreakdownEntityMark } from '../../../metrics/components/breakdown/breakdown-row-mark';
 import { BreakdownText } from '../../../metrics/components/breakdown/breakdown-text';
 import { BreakdownTrendText } from '../../../metrics/components/breakdown/breakdown-trend-text';
 import { DASH, changeTrend, formatChange, formatValue } from '../../lib/table';
 import type { Change, TableColumnOptions, TableRow, ValueColumn } from '../../lib/table';
+import { ProviderMark } from '@/domains/llm';
 
 type NameOptions = Extract<TableColumnOptions, { type: 'name' }>;
 type DimensionOptions = Extract<TableColumnOptions, { type: 'dimension' }>;
@@ -13,7 +14,7 @@ type DimensionOptions = Extract<TableColumnOptions, { type: 'dimension' }>;
 function RowMark({ mark, row }: { mark: NameOptions['mark']; row: TableRow }) {
   if (!mark) return null;
   if ('icon' in mark) return <BreakdownEntityMark entity={mark.icon} />;
-  return <BreakdownModelMark provider={row.dimensions[mark.providerDimension]} />;
+  return <ProviderMark provider={row.dimensions[mark.providerDimension]} />;
 }
 
 /** The row's mark and name; with a provider mark, a model reads `openai › gpt-5-mini`. */
