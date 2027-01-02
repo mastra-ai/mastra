@@ -282,14 +282,10 @@ describe('compileKnowledgeScopes: validation', () => {
     ).toThrow(/declared twice/);
   });
 
-  it('refuses belongsTo, children or pages on a concrete address of a typed scope', () => {
-    for (const extra of [
-      { belongsTo: 'org:$orgId' },
-      { children: [{ name: 'x' }] },
-      { pages: [{ key: 'k', name: 'K' }] },
-    ]) {
+  it('refuses belongsTo or pages on a concrete address of a typed scope', () => {
+    for (const extra of [{ belongsTo: 'org:$orgId' }, { pages: [{ key: 'k', name: 'K' }] }]) {
       expect(() => compileKnowledgeScopes({ ...knowledgeMemoryScopes(), 'org:acme': extra })).toThrow(
-        /can only add displayLabel, description, access, itemTypeAccess, pinnedContext and pinnedContextPriority/,
+        /can only add displayLabel, description, access, itemTypeAccess, pinnedContext, pinnedContextPriority/,
       );
     }
     expect(() =>
@@ -298,6 +294,47 @@ describe('compileKnowledgeScopes: validation', () => {
         'org:acme': { description: 'Acme', pinnedContext: ['org:acme#p'] },
       }),
     ).not.toThrow();
+  });
+
+  it.each(['pages', 'children', 'unknown'])('rejects %s on a concrete child', field => {
+    const child = { name: 'releases', [field]: [] };
+    expect(() =>
+      compileKnowledgeScopes({
+        'org:$orgId': { children: [{ name: 'releases' }] },
+        'org:acme': { children: [child] },
+      }),
+    ).toThrow(`Knowledge child scope "org:acme/releases" cannot override ${field}`);
+  });
+
+  it('rejects a concrete child exclusion that would split a shared pattern grant', () => {
+    expect(() =>
+      compileKnowledgeScopes({
+        'agent:$id': {},
+        'org:$orgId': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'viewer' }] }] },
+        'org:acme': { children: [{ name: 'releases', access: [{ principal: 'agent:blocked', role: 'none' }] }] },
+      }),
+    ).toThrow(/org:acme\/releases.*would hide only part/);
+  });
+
+  it('only overlays existing children once and preserves parent exclusions', () => {
+    const pattern = { 'agent:$id': {}, 'org:$orgId': { children: [{ name: 'releases' }] } };
+    const child = { name: 'releases' };
+    expect(() => compileKnowledgeScopes({ ...pattern, 'org:acme': { children: [{ name: 'other' }] } })).toThrow(
+      /must be declared on/,
+    );
+    expect(() => compileKnowledgeScopes({ ...pattern, 'org:acme': { children: [child, child] } })).toThrow(
+      /declared twice/,
+    );
+    const compiled = compileKnowledgeScopes({
+      ...pattern,
+      'org:acme': {
+        access: [{ principal: 'agent:blocked', role: 'none' }],
+        children: [{ ...child, access: [{ principal: 'agent:publisher', role: 'editor' }] }],
+      },
+    });
+    expect(
+      knowledgeRoleOn(compiled, ['agent:publisher', 'agent:blocked'], { address: 'org:acme/releases' }),
+    ).toBeNull();
   });
 
   it('refuses an invalid key', () => {

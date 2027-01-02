@@ -240,3 +240,37 @@ describe('knowledgeRoleOn', () => {
     expect(knowledgeRoleOn(compiled, ['org:acme'], { address: 'nonsense:x' })).toBeNull();
   });
 });
+
+it('adds access to one concrete child without changing the pattern, siblings or parent', async () => {
+  const scopes = compileKnowledgeScopes({
+    'agent:$agentId': {},
+    'org:$orgId': {
+      children: [{ name: 'releases', access: [{ principal: 'agent:shared', role: 'viewer' }] }, { name: 'drafts' }],
+    },
+    'org:acme': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'editor' }] }] },
+  });
+  const store = (await new InMemoryStore().getStore('knowledge'))!;
+  await store.init();
+  for (const address of ['org:acme', 'org:other']) {
+    await store.materializeScope({
+      address,
+      declaration: 'org:$orgId',
+      name: address,
+      provenance: host,
+      children: ['releases', 'drafts'].map(name => ({
+        name,
+        address: `${address}/${name}`,
+        declaration: `org:$orgId/${name}`,
+      })),
+    });
+    expect(knowledgeRoleOn(scopes, ['agent:shared'], { address: `${address}/releases` })).toBe('viewer');
+  }
+  const principals = ['agent:publisher'];
+  const read = await knowledgeReadScopeFor(scopes, principals, addresses => store.getScopesByAddress(addresses));
+  for (const address of ['org:acme/releases', 'org:other/releases', 'org:acme/drafts', 'org:acme']) {
+    const granted = address === 'org:acme/releases';
+    expect(knowledgeRoleOn(scopes, principals, { address })).toBe(granted ? 'editor' : null);
+    const [scope] = await store.getScopesByAddress([address]);
+    expect(Boolean(await store.getPage({ id: scope!.id, read }))).toBe(granted);
+  }
+});
