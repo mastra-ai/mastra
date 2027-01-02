@@ -3084,6 +3084,7 @@ export class MessageList {
       latestMessageIsAfterSealedBoundary &&
       !hasSealedReplacementTarget &&
       !replacesEarlierMessage &&
+      !this.loadedPastOwnBoundary(latestMessage, messageV2, messageSource) &&
       MessageMerger.shouldMerge(latestMessage, messageV2, messageSource, isLatestFromMemory, this._agentNetworkAppend);
 
     if (shouldMerge && latestMessage) {
@@ -3214,6 +3215,19 @@ export class MessageList {
     this.sortMessages();
 
     return this;
+  }
+
+  // A resumed run can load another run's reply after rotating its own ID. Draining a save
+  // clears the unsaved response set, but the persisted set still identifies our boundary.
+  private loadedPastOwnBoundary(latest: MastraDBMessage | undefined, incoming: MastraDBMessage, source: MessageSource) {
+    if (source !== 'response' || !latest || latest.id === incoming.id) return false;
+    const isOwn = (m: MastraDBMessage) => this.newResponseMessages.has(m) || this.newResponseMessagesPersisted.has(m);
+    if (!this.memoryMessages.has(latest) || isOwn(latest)) return false;
+    return this.messages.some(
+      m =>
+        isOwn(m) &&
+        (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary,
+    );
   }
 
   private pushMessageToSource(messageV2: MastraDBMessage, messageSource: MessageSource) {

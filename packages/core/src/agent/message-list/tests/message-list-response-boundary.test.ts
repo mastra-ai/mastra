@@ -9,6 +9,25 @@ function assistant(id: string, parts: MastraDBMessage['content']['parts'], creat
 }
 
 describe('MessageList response boundary', () => {
+  it.each([false, true])('keeps a rotated reply separate from a later loaded message (restored: %s)', restored => {
+    const list = new MessageList({ threadId: 't' });
+    list.add(assistant('own', [{ type: 'text', text: 'before approval' }], new Date(1000)), 'response');
+    const next = list.rotateResponseMessageId('own');
+    list.drainUnsavedMessagesForSave();
+    const resumed = restored ? new MessageList().deserialize(JSON.parse(JSON.stringify(list.serialize()))) : list;
+    resumed.add(assistant('other', [{ type: 'text', text: 'other reply' }], new Date(2000)), 'memory');
+    resumed.add(assistant(next, [{ type: 'text', text: 'after approval' }], new Date(3000)), 'response');
+    expect(resumed.get.all.db().map(m => m.id)).toEqual(['own', 'other', next]);
+    expect(resumed.get.response.db().map(m => m.id)).toEqual([next]);
+  });
+
+  it.each(['loaded', 'new'])('still appends %s without a response boundary', id => {
+    const list = new MessageList({ threadId: 't' });
+    list.add(assistant('loaded', [{ type: 'text', text: 'start' }], new Date(1000)), 'memory');
+    list.add(assistant(id, [{ type: 'text', text: 'end' }], new Date(2000)), 'response');
+    expect(list.get.response.db().map(m => m.id)).toEqual(['loaded']);
+    expect(list.get.all.db()[0]?.content.parts).toHaveLength(2);
+  });
   it('folds late parts for a rotated message into that message instead of replacing it', () => {
     const list = new MessageList({ threadId: 't' });
     list.add({ role: 'user', content: 'Hello' }, 'input');
