@@ -127,6 +127,7 @@ import { SUBCONSCIOUS_REMOVED_MESSAGE } from './removed-subconscious';
 import { isSystemReminderMessage } from './system-reminders';
 import { recallTool } from './tools/om-tools';
 import { createWorkingMemoryTool, deepMergeWorkingMemory, parseWorkingMemoryJson } from './tools/working-memory';
+import { acquireWorkingMemoryLock } from './working-memory-lock';
 
 export { asUserTurn, escapeTurnMarkup, sealTurnMarkup } from '@mastra/core/memory';
 export type { TurnSpeaker } from '@mastra/core/memory';
@@ -2794,11 +2795,7 @@ export class Memory extends MastraMemory {
 
       // Use mutex to prevent race conditions when multiple concurrent calls update the same resource/thread
       const mutexKey = scope === 'resource' ? `resource-${resourceId}` : `thread-${threadId}`;
-      const mutex = this.updateWorkingMemoryMutexes.has(mutexKey)
-        ? this.updateWorkingMemoryMutexes.get(mutexKey)!
-        : new Mutex();
-      this.updateWorkingMemoryMutexes.set(mutexKey, mutex);
-      const release = await mutex.acquire();
+      const release = await acquireWorkingMemoryLock(mutexKey);
 
       try {
         const memoryStore = await this.getMemoryStore();
@@ -2914,7 +2911,6 @@ export class Memory extends MastraMemory {
     }
   }
 
-  private updateWorkingMemoryMutexes = new Map<string, Mutex>();
   /**
    * @warning experimental! can be removed or changed at any time
    */
@@ -2945,11 +2941,7 @@ export class Memory extends MastraMemory {
     // resource must share the lock even when the caller didn't pass a scope.
     const scope = config.workingMemory.scope || 'resource';
     const mutexKey = scope === 'resource' ? `resource-${resourceId}` : `thread-${threadId}`;
-    const mutex = this.updateWorkingMemoryMutexes.has(mutexKey)
-      ? this.updateWorkingMemoryMutexes.get(mutexKey)!
-      : new Mutex();
-    this.updateWorkingMemoryMutexes.set(mutexKey, mutex);
-    const release = await mutex.acquire();
+    const release = await acquireWorkingMemoryLock(mutexKey);
 
     try {
       const existingWorkingMemory = (await this.getWorkingMemory({ threadId, resourceId, memoryConfig })) || '';

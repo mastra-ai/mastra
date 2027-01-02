@@ -28,6 +28,7 @@ import type {
   ResolvedReflectionConfig,
 } from '../types';
 
+import { WorkingMemoryConflict } from '../working-memory-extractor';
 import type {
   ObservationIndexWrite,
   ObservationPersistOutcome,
@@ -176,19 +177,38 @@ export abstract class ObservationStrategy {
       await this.emitStartMarkers(cycleId);
       // The Observer sees the budgeted context; composition below still builds on the full text.
       const observerContext = this.deps.prepareObserverContext(existingObservations, contextRecord ?? record);
-      const output = await this.observe(observerContext.context ?? '', messages, observerContext.wasTruncated);
-      abortSignal?.throwIfAborted();
-      let processed = await this.process(output, existingObservations);
+      let output: ObserverOutput = { observations: '' };
+      let processed: ProcessedObservation | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          output = await this.observe(observerContext.context ?? '', messages, observerContext.wasTruncated);
+          abortSignal?.throwIfAborted();
+          processed = await this.process(output, existingObservations);
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkingMemoryConflict)) throw error;
+          // Multi-thread extraction provisionally marks these IDs before hooks run.
+          if (this.scope === 'resource') {
+            for (const message of messages) this.deps.observedMessageIds.delete(message.id);
+          }
+          abortSignal?.throwIfAborted();
+          if (this.retriesPerThread) break;
+        }
+      }
       abortSignal?.throwIfAborted();
       let committedRecord = record;
-      const outcome = await this.persist(processed);
+      // A second conflict leaves the source messages pending even under `abort`.
+      const outcome: ObservationPersistOutcome | void = processed
+        ? await this.persist(processed)
+        : { status: 'not-committed', reason: 'Working memory changed again during observation' };
       // A cycle another instance already covered wrote nothing, so there is nothing new to curate.
       this.settleObservationCommit(outcome?.status === 'committed' && !outcome.alreadyCovered);
-      if (outcome?.status === 'not-committed') {
+      if (!processed || outcome?.status === 'not-committed') {
+        const reason = outcome?.status === 'not-committed' ? outcome.reason : 'Missing observation';
         // Nothing landed on the head: no completion marker, no reflection, and the caller
         // keeps the source messages in context (`observed: false`).
-        omDebug(`[OM:observe] cycle ${cycleId} not committed: ${outcome.reason}`);
-        await this.emitFailedMarkers(cycleId, new Error(`Observation not committed: ${outcome.reason}`));
+        omDebug(`[OM:observe] cycle ${cycleId} not committed: ${reason}`);
+        await this.emitFailedMarkers(cycleId, new Error(`Observation not committed: ${reason}`));
         return { observed: false, usage: output.usage, providerMetadata: output.providerMetadata };
       }
       if (outcome?.status === 'committed') {
@@ -829,6 +849,8 @@ export abstract class ObservationStrategy {
     existingObservations: string;
     contextRecord?: ObservationalMemoryRecord | null;
   }>;
+  protected readonly retriesPerThread: boolean = false;
+
   /** `observerContext` is the previous observations after the `previousObserverTokens` budget. */
   abstract observe(
     observerContext: string,
