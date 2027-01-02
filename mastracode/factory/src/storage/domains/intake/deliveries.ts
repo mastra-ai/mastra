@@ -141,20 +141,22 @@ export class IntakeDeliveries {
   }
 
   async finish(id: string, revision: number | null, failed = false) {
-    await this.storage.withTransaction(
+    return this.storage.withTransaction(
       async ops => {
         const row = await ops.findOne<Receipt>(table, { id, status: 'ready' });
-        if (!row) return;
-        await ops.updateMany(
+        if (!row) return false;
+        const changed = await ops.updateMany(
           table,
           { id, status: 'ready' },
           { status: failed ? 'failed' : 'done', payload: failed ? row.payload : null, revision, available: Date.now() },
         );
+        if (!changed) return false;
         await ops.updateMany(
           table,
           { item: row.item, position: row.position + 1, status: 'queued' },
           { status: 'ready', revision },
         );
+        return true;
       },
       { isolationLevel: 'serializable' },
     );

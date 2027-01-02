@@ -25,6 +25,7 @@ import {
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
 } from '../../boards/work-routes.js';
+import { fakeRouteAuth } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
@@ -42,12 +43,15 @@ import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
 import { createIntakeWorkflow } from '../intake-workflow.js';
 import { KeptCards } from '../kept-cards.js';
+import { PlatformGithubIntegration } from '../platform/github/integration.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
-import { GithubIssueIntake } from './intake.js';
+import { GithubIntake } from './intake.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
+import { githubDiscovery } from './issue-reconciler.js';
 import {
+  attachGithubRules,
   createGithubPullRequestDiscovery,
   createGithubPullRequestReconciler,
   GithubRules,
@@ -99,6 +103,7 @@ async function setup(permission: string | undefined, rules?: Partial<GithubEvent
     getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue(permission),
   } as unknown as GithubIntegration;
   return {
+    seeded,
     storage: seeded.storage,
     sourceControl,
     integrationStorage,
@@ -832,18 +837,122 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
   });
 
+  it('uses the linked Platform repository ID after a rename during discovery and durable replay', async () => {
+    const env = await setup('write');
+    vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', 'https://platform.example.com');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'fixture');
+    const paths: string[] = [];
+    vi.stubGlobal('fetch', async (input: string) => {
+      const path = new URL(input).pathname;
+      paths.push(path);
+      if (path.endsWith('/installations/7/repositories')) return Response.json({ repositories: [{ id: 11, fullName: 'acme/repo' }, { id: 10, fullName: 'acme/renamed' }] });
+      if (path.endsWith('/acme/renamed/pulls/17')) return Response.json({ title: 'PR 17', state: 'open', head: { ref: 'feature' }, base: { ref: 'main' } });
+      return Response.json({ permission: 'write' });
+    });
+    try {
+      const github = new PlatformGithubIntegration();
+      github.versionControl.initialize({ storage: env.sourceControl });
+      const options = { ...env, github, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+      const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+      const fetchPull = github.fetchPullRequestState.bind(github);
+      const intake = new GithubIntake(options, receipts, async () => undefined, fetchPull);
+      const list = vi.fn(async () => []);
+      const source = githubDiscovery(options, intake, { open: 300000 }, fetchPull, list, async () => undefined, async () => []);
+      await source.scan('open', (await source.targets())[0]!, async () => {});
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ repository: 'acme/renamed' }));
+      await intake.accept(pullRequest('opened', 'renamed'), true);
+      const [id] = await receipts.claim(1);
+      const workflow = createIntakeWorkflow(receipts, (event, previous) => intake.evaluate(event, previous));
+      const run = await workflow.createRun({ runId: id! });
+      expect(await run.start({ inputData: { id: id! } })).toMatchObject({ status: 'success' });
+      expect(paths).toContain('/v1/server/github/repos/acme/renamed/pulls/17');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resolves linked repositories once for discovery and skips vanished repositories', async () => {
+    const env = await setup('read');
+    const options = { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+    const intake = new GithubIntake(options, new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption()), async () => undefined);
+    const list = vi.fn(async () => []);
+    const source = githubDiscovery(options, intake, {open: 300000}, async () => undefined, list, async () => undefined, async () => []);
+    const targets = await source.targets();
+    expect(targets).toHaveLength(1);
+    await source.scan('open', targets[0]!, async () => {});
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({installationId:7, repository:'acme/repo'}));
+    vi.spyOn(env.sourceControl.repositories,'get').mockResolvedValue(null);
+    await source.scan('open', targets[0]!, async () => {});
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'preserves PR references without storing bodies or trusting snapshots (snapshot: %s)',
+    async snapshot => {
+      const env = await setup('write');
+      const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+      const opened = pullRequest('opened', 'durable-pr');
+      const pr = opened.payload.pull_request;
+      const adapter = new GithubIntake(
+        { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+        receipts,
+        async () => undefined,
+        async () => ({
+          title: pr.title,
+          url: pr.html_url,
+          state: 'open',
+          author: 'contributor',
+          draft: false,
+          merged: false,
+          headBranch: 'feature',
+          baseBranch: 'main',
+          createdAt: pr.created_at,
+        }),
+      );
+      await adapter.accept(
+        {
+          ...opened,
+          payload: {
+            ...opened.payload,
+            pull_request: {
+              ...pr,
+              body: 'Closes #42. Private description',
+              head: { ...pr.head, repo: { id: 99 } },
+            },
+          },
+        },
+        snapshot,
+      );
+      const [id] = await receipts.claim(1);
+      const pending = await receipts.resolve(id!);
+      expect(pending?.event).toMatchObject({
+        kind: 'pull-request',
+        pullRequest: { closingIssues: [42], headRepositoryId: 99 },
+      });
+      expect(JSON.stringify(pending)).not.toContain('Private description');
+      expect((await adapter.evaluate(pending!.event, null)).status).toBe('committed');
+      expect((await adapter.evaluate(pending!.event, null)).status).toBe('replayed');
+      expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+        { actor: { trusted: !snapshot }, decision: { type: 'upsertLinkedWorkItem', title: 'PR 17' } },
+      ]);
+    },
+  );
+
   it('finishes a permanently missing snapshot without closing or blocking its successor', async () => {
     const env = await setup('write');
     const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
     const opened = issueOpened();
     let missing = true;
-    const adapter = new GithubIssueIntake(
+    const adapter = new GithubIntake(
       { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
       receipts,
       async () => missing ? null : { state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author: 'maintainer' },
     );
     const workflow = createIntakeWorkflow(receipts, (event, previous) => adapter.evaluate(event, previous));
-    await adapter.accept(opened, true);
+    await adapter.accept(opened, false, { orgIds: ['org-2'] });
+    expect(await receipts.claim(2)).toEqual([]);
+    await adapter.accept(opened, true, { orgIds: ['org-1'] });
     await adapter.accept({ ...opened, deliveryId: 'later' }, true);
     for (const result of ['ignored', 'committed']) {
       const ids = await receipts.claim(2);
@@ -865,7 +974,7 @@ describe('GithubRules', () => {
     });
     const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
     const opened = issueOpened();
-    const adapter = new GithubIssueIntake(
+    const adapter = new GithubIntake(
       { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
       receipts,
       async () => ({ state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author }),
@@ -899,7 +1008,7 @@ describe('GithubRules', () => {
       labels: ['new'],
       updatedAt: second,
     };
-    const adapter = new GithubIssueIntake(
+    const adapter = new GithubIntake(
       {
         ...env,
         storage: env.workItems,
@@ -945,7 +1054,7 @@ describe('GithubRules', () => {
     const card = await createLinkedIssue(env.workItems, env.project.id);
     const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
     const read = vi.fn<() => Promise<ReconcileIssueState>>();
-    const adapter = new GithubIssueIntake({
+    const adapter = new GithubIntake({
       ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
     }, receipts, read);
     const state: ReconcileIssueState = {
@@ -981,7 +1090,7 @@ describe('GithubRules', () => {
     const updatedAt = new Date(Date.now() - 10 * 86400_000).toISOString();
     const issue = { title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42' };
     const read = vi.fn<() => Promise<ReconcileIssueState>>().mockResolvedValue({ ...issue, state: 'closed', stateReason: 'completed', updatedAt });
-    const adapter = new GithubIssueIntake({
+    const adapter = new GithubIntake({
       ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
     }, receipts, read);
     async function deliver(key: string) {
@@ -3709,71 +3818,121 @@ describe('GithubRules', () => {
     expect(decisions[0]?.workItemId).not.toBe(work.item.id);
   });
 
-  it('stops recording a pull request that closes without merging and ignores a replayed opening', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('read');
-    const work = await workItems.upsert({
-      orgId: 'org-1',
-      userId: 'user-1',
-      factoryProjectId: project.id,
-      input: {
-        externalSource: {
-          integrationId: 'github',
-          type: 'issue',
-          externalId: 'github:10:issue:42',
-          url: 'https://github.com/acme/repo/issues/42',
+  it.each(['webhook', 'discovery'])(
+    'stops recording a pull request that closes without merging and ignores a replayed opening (%s)',
+    async mode => {
+      const { github, sourceControl, integrationStorage, workItems, projects, intake, project, storage } =
+        await setup('read');
+      const work = await workItems.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: project.id,
+        input: {
+          externalSource: {
+            integrationId: 'github',
+            type: 'issue',
+            externalId: 'github:10:issue:42',
+            url: 'https://github.com/acme/repo/issues/42',
+          },
+          title: 'Issue 42',
+          stages: ['execute'],
+          sessions: {},
+          metadata: {},
         },
-        title: 'Issue 42',
-        stages: ['execute'],
-        sessions: {},
-        metadata: {},
-      },
-    });
-    await integrationStorage.subscriptions.create({
-      orgId: 'org-1',
-      targetKey: 'factory-pr-provenance:10:17',
-      threadId: 'thread-1',
-      status: 'active',
-      data: { kind: 'factory-pr-provenance', factoryProjectId: project.id, workItemId: work.item.id },
-    });
-    const service = new GithubRules({
-      github,
-      sourceControl,
-      integrationStorage,
-      projects,
-      intake,
-      storage: workItems,
-      boards: createTriageWorkRegistry(),
-      configVersion: 'factory-config-v1',
-    });
-    const dispatcher = new FactoryDecisionDispatcher({
-      controller: { getSession: vi.fn(async () => undefined) } as never,
-      transitionService: new FactoryTransitionService({
+      });
+      await integrationStorage.subscriptions.create({
+        orgId: 'org-1',
+        targetKey: 'factory-pr-provenance:10:17',
+        threadId: 'thread-1',
+        status: 'active',
+        data: { kind: 'factory-pr-provenance', factoryProjectId: project.id, workItemId: work.item.id },
+      });
+      const service = new GithubRules({
+        github,
+        sourceControl,
+        integrationStorage,
+        projects,
+        intake,
         storage: workItems,
-        configVersion: 'factory-config-v1',
         boards: createTriageWorkRegistry(),
-      }),
-      storage: workItems,
-      boards: autoStartingBoards(createTriageWorkRegistry()),
-      ownerId: 'worker-1',
-    });
+        configVersion: 'factory-config-v1',
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: { getSession: vi.fn(async () => undefined) } as never,
+        transitionService: new FactoryTransitionService({
+          storage: workItems,
+          configVersion: 'factory-config-v1',
+          boards: createTriageWorkRegistry(),
+        }),
+        storage: workItems,
+        boards: autoStartingBoards(createTriageWorkRegistry()),
+        ownerId: 'worker-1',
+      });
 
-    await service.ingest(pullRequest('opened', 'delivery-open'));
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
-    const cards = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
-    // The pull request is filed on the card that authored it.
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.workItem.sources.map(source => source.sourceType)).toEqual(['issue', 'pull-request']);
-    expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBe(17);
-    await service.ingest(pullRequest('closed', 'delivery-close'));
-    // An abandoned pull request must not leave the Work item blocked for agents.
-    expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBeNull();
-    await service.ingest(pullRequest('opened', 'delivery-open'));
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:02Z'));
-    expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBeNull();
-    // The replayed opening attaches nothing twice.
-    expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.workItem.sources).toHaveLength(2);
-  });
+      await service.ingest(pullRequest('opened', 'delivery-open'));
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
+      const cards = await workItems.list({ orgId: 'org-1', factoryProjectId: project.id });
+      // The pull request is filed on the card that authored it.
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.workItem.sources.map(source => source.sourceType)).toEqual(['issue', 'pull-request']);
+      expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBe(17);
+      if (mode === 'webhook') await service.ingest(pullRequest('closed', 'delivery-close'));
+      else {
+        const options = {
+          github,
+          sourceControl,
+          integrationStorage,
+          projects,
+          intake,
+          storage: workItems,
+          boards: createTriageWorkRegistry(),
+          configVersion: 'factory-config-v1',
+        };
+        const receipts = new IntakeDeliveries(storage, createPlaintextFactorySecretEncryption());
+        const read = async (): Promise<ReconcilePullRequestState> => ({
+          title: 'PR 17',
+          url: 'https://github.com/acme/repo/pull/17',
+          state: 'closed',
+          draft: false,
+          merged: false,
+          headBranch: 'feature',
+          baseBranch: 'main',
+          updatedAt: '2030-01-02T00:00:00Z',
+        });
+        const adapter = new GithubIntake(options, receipts, async () => undefined, read);
+        const discovery = githubDiscovery(
+          options,
+          adapter,
+          { merge_close: 60000 },
+          read,
+          async () => [],
+          async () => undefined,
+          async () => [],
+        );
+        await discovery.scan('merge_close', (await discovery.targets())[0]!, async () => {});
+        const [id] = await receipts.claim(1);
+        const pending = await receipts.resolve(id!);
+        await adapter.evaluate(pending!.event, null);
+        await adapter.evaluate(pending!.event, null);
+        const routes = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
+          d =>
+            d.workItemId === work.item.id &&
+            d.decision.type === 'routeEvent' &&
+            d.decision.event.type === 'pull_request.closed',
+        );
+        expect(routes).toHaveLength(1);
+        expect(routes[0]?.actor).toMatchObject({ trusted: false });
+      }
+      // An abandoned pull request must not leave the Work item blocked for agents.
+      expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBeNull();
+      await service.ingest(pullRequest('opened', 'delivery-open'));
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:02Z'));
+      expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBeNull();
+      // The replayed opening attaches nothing twice.
+      expect((await workItems.get({ orgId: 'org-1', id: work.item.id }))?.workItem.sources).toHaveLength(2);
+    },
+  );
 
   it('leaves the authoring card untouched when a board poll replays the opening of the pull request it records', async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('read');
@@ -4399,8 +4558,9 @@ describe('GithubRules', () => {
     );
   });
 
-  it('evaluates the same delivery independently for every tenant project mapped to the repository', async () => {
-    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+  async function sharedRepository() {
+    const env = await setup('write');
+    const { projects, sourceControl, intake } = env;
     const second = await projects.create({
       orgId: 'org-2',
       userId: 'user-2',
@@ -4427,6 +4587,38 @@ describe('GithubRules', () => {
       repositoryId: repository.id,
     });
     await intake.saveConfig({ orgId: 'org-2', config: { github: { enabled: true, sourceIds: ['acme/repo'] } } });
+    return { ...env, second };
+  }
+
+  it('forwards Connect org scope through attached GitHub rules before accepting each copy', async () => {
+    const env = await sharedRepository();
+    const { github, seeded, sourceControl, workItems, storage } = env;
+    const runtime = { workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' };
+    const receipts = new IntakeDeliveries(storage, createPlaintextFactorySecretEncryption());
+    github.eventIntake = new GithubIntake({ ...env, ...runtime, storage: workItems }, receipts, async () => undefined);
+    const ingest = attachGithubRules(github, {
+      auth: fakeRouteAuth(),
+      runtime,
+      storage: {
+        ...seeded,
+        generic: seeded.integrations.forIntegration('github'),
+        sourceControl,
+        sourceControls: [sourceControl],
+        modelCredentials: seeded.credentials,
+      },
+    });
+    const event = issueOpened('connect-copy');
+    for (const orgId of ['org-2', 'org-1']) {
+      await ingest!(event, { orgIds: [orgId] });
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const receipt = await receipts.resolve(ids[0]!);
+      expect(receipt?.event.targets.map(target => target.orgId)).toEqual([orgId]);
+    }
+  });
+
+  it('evaluates the same delivery independently for every tenant project mapped to the repository', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project, second } = await sharedRepository();
     const service = new GithubRules({
       github,
       sourceControl,
@@ -5754,6 +5946,147 @@ describe('polledPullRequestEvent', () => {
 
 describe('createGithubPullRequestReconciler', () => {
   const repositoryTarget = { id: 10, fullName: 'acme/repo', installationId: 7 };
+
+  it('refreshes author permission without requiring a new PR revision', async () => {
+    const env = await setup('write');
+    const card = await createCard(env, { number: 17, metadata: { author: 'pr-author', state: 'open' } });
+    const options = {
+      ...env,
+      storage: env.workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'factory-config-v1',
+    };
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const read = async () => ({ ...openState(17, '2030-01-01T00:00:00Z'), updatedAt: '2030-01-02T00:00:00Z' });
+    const adapter = new GithubIntake(options, receipts, async () => undefined, read);
+    const discovery = githubDiscovery(
+      options,
+      adapter,
+      { merge_close: 60000 },
+      read,
+      async () => [],
+      async () => undefined,
+      async () => [],
+    );
+    const [target] = await discovery.targets();
+    for (const trusted of [true, false]) {
+      vi.mocked(env.github.getRepositoryCollaboratorPermission).mockResolvedValue(trusted ? 'write' : 'read');
+      await discovery.scan('merge_close', target!, async () => {});
+      const ids = await receipts.claim(5);
+      expect(ids).toHaveLength(1);
+      const pending = await receipts.resolve(ids[0]!);
+      const result = await adapter.evaluate(pending!.event, pending!.previousRevision);
+      await receipts.finish(ids[0]!, result.revision);
+      expect((await env.workItems.get({ orgId: 'org-1', id: card.item.id }))?.metadata?.authorTrusted).toBe(trusted);
+    }
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toEqual([]);
+  });
+
+  it.each([true, false])('discovers and settles a tracked PR and its associated issue (merged: %s)', async merged => {
+    const env = await setup('read');
+    const options = {
+      ...env,
+      storage: env.workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'factory-config-v1',
+    };
+    const work = await env.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: env.project.id,
+      input: {
+        externalSource: {
+          integrationId: 'github',
+          type: 'issue',
+          externalId: 'github:10:issue:42',
+          url: 'https://github.com/acme/repo/issues/42',
+        },
+        title: 'Issue 42',
+        stages: ['execute'],
+        sessions: {},
+        metadata: { openPullRequestNumber: 17, githubRepositoryId: 10 },
+      },
+    });
+    await env.integrationStorage.subscriptions.create({
+      orgId: 'org-1',
+      targetKey: 'factory-pr-provenance:10:17',
+      threadId: 'thread-1',
+      status: 'active',
+      data: { kind: 'factory-pr-provenance', factoryProjectId: env.project.id, workItemId: work.item.id },
+    });
+    const card = await createCard(env, {
+      number: 17,
+      metadata: { author: 'pr-author', authorTrusted: true, state: 'open' },
+    });
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const read = async () => ({ ...mergedState(17), merged, updatedAt: '2030-01-02T00:00:00Z' });
+    const adapter = new GithubIntake(options, receipts, async () => undefined, read);
+    const discovery = githubDiscovery(
+      options,
+      adapter,
+      { merge_close: 60000 },
+      read,
+      async () => [],
+      async () => undefined,
+      async () => [],
+    );
+    const [target] = await discovery.targets();
+    await discovery.scan('merge_close', target!, async () => {});
+    const ids = await receipts.claim(5);
+    expect(ids).toHaveLength(1);
+    const pending = await receipts.resolve(ids[0]!);
+    expect(pending?.event.reconciliation).toBe('merge_close');
+    await adapter.evaluate(pending!.event, null);
+    await adapter.evaluate(pending!.event, null);
+    const saved = await env.workItems.get({ orgId: 'org-1', id: card.item.id });
+    expect(saved?.workItem.metadata).toMatchObject({ merged, state: 'closed' });
+    expect(saved?.metadata).toMatchObject({
+      authorTrusted: false,
+      [FACTORY_PULL_REQUEST_RECONCILIATION_KEY]: merged ? 'merged' : 'closed',
+    });
+    expect((await env.workItems.get({ orgId: 'org-1', id: work.item.id }))?.metadata?.openPullRequestNumber).toBeNull();
+    const effects = (await env.workItems.listDeferredDecisions('org-1', env.project.id)).filter(
+      d => d.workItemId === work.item.id && d.decision.type === 'routeEvent',
+    );
+    // Abandoning a PR outside review only clears the association.
+    if (merged)
+      expect(effects).toMatchObject([
+        { actor: { trusted: false }, decision: { event: { type: 'pull_request.merged' } } },
+      ]);
+    else expect(effects).toEqual([]);
+  });
+
+  it('deduplicates import observations by link and revision, not trigger', async () => {
+    const env = await setup('read');
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const adapter = new GithubIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => undefined,
+    );
+    const send = async (trigger: string, importId: string, day: number) => {
+      const event = issueOpened(trigger);
+      await adapter.accept(
+        {
+          ...event,
+          payload: { ...event.payload, issue: { ...event.payload.issue, updated_at: `2030-01-0${day}T00:00:00Z` } },
+        },
+        true,
+        { linkId: env.projectRepository.id, orgId: 'org-1', importId },
+      );
+    };
+    await send('link', 'first', 1);
+    await send('selection', 'first', 1);
+    await send('selection', 'first', 2);
+    await send('selection', 'later', 2);
+    for (const day of [1, 2, 2]) {
+      const [id] = await receipts.claim(1);
+      const row = await receipts.resolve(id!);
+      expect(row?.event.revision).toBe(`2030-01-0${day}T00:00:00Z`);
+      await receipts.finish(id!, Date.parse(row!.event.revision!));
+    }
+    expect(await receipts.claim(1)).toEqual([]);
+  });
 
   function mergedState(number: number): ReconcilePullRequestState {
     return {

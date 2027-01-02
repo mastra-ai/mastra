@@ -809,6 +809,52 @@ describe('ProjectRoutes', () => {
     expect(selection).toEqual({ enabled: true, sourceIds: expected });
   });
 
+  it('rolls back the link and selected source when discovery cannot be persisted', async () => {
+    const seed = await createFactoryStorageForTests();
+    await seed.intake.saveConfig({ orgId: 'org-1', config: { github: { enabled: true, sourceIds: ['acme/web'] } } });
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Platform' } });
+    const github = seed.sourceControl.forIntegration('github');
+    const installation = await github.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: 'user-1',
+      externalId: 'gh-1',
+      accountName: 'acme',
+    });
+    const repository = await github.repositories.upsert({
+      orgId: 'org-1',
+      input: { installationId: installation.id, externalId: 'repo-1', slug: 'acme/api', defaultBranch: 'main' },
+    });
+    const app = new Hono();
+    app.use('*', async (context, next) => {
+      context.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    const persistLink = vi.fn().mockRejectedValueOnce(new Error('unavailable'));
+    mountApiRoutes(
+      app as never,
+      projectRoutes(seed, ['github'], undefined, undefined, { intake: seed.intake, persistLink }),
+    );
+    const connectResponse = await app.request(`/web/factory/projects/${project.id}/source-control-connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ integrationId: 'github', installationId: installation.id }),
+    });
+    const { connection } = (await connectResponse.json()) as { connection: { id: string } };
+
+    const link = () =>
+      app.request(`/web/factory/projects/${project.id}/source-control-connections/${connection.id}/repositories`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ repositoryId: repository.id, branch: 'main' }),
+      });
+
+    expect((await link()).status).toBe(500);
+    expect(await github.projectRepositories.list({ orgId: 'org-1', connectionId: connection.id })).toEqual([]);
+    expect((await seed.intake.getConfig({ orgId: 'org-1' })).github?.sourceIds).toEqual(['acme/web']);
+    expect((await link()).status).toBe(201);
+    expect(persistLink).toHaveBeenCalledTimes(2);
+  });
+
   it('does not 500 when a linked GitHub installation was pruned (uninstalled)', async () => {
     const seed = await createFactoryStorageForTests();
     const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Platform' } });

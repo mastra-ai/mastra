@@ -8,12 +8,8 @@ import type { IntegrationStorageHandle } from '../../../storage/domains/integrat
 import type { ExternalRepositoryProjectTarget } from '../../../storage/domains/source-control/base.js';
 import { DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS } from '../../dependabot/sync.js';
 import type { DependabotSync } from '../../dependabot/sync.js';
-import type { GithubIssueReconciler } from '../../github/issue-reconciler.js';
-import { DEFAULT_GITHUB_PR_DISCOVERY_INTERVAL_MS } from '../../github/reconcile-worker.js';
 import type { GithubReconcileRepositorySource } from '../../github/reconcile-worker.js';
 import type {
-  GithubPullRequestDiscovery,
-  GithubPullRequestReconciler,
   ReconcileRepository,
 } from '../../github/rules.js';
 import { platformErrorStatus, platformRetryDelayMs } from '../platform-connect.js';
@@ -22,9 +18,6 @@ import type { LegacyGithubEvent } from './legacy-events.js';
 
 const API_PREFIX = '/v1/server/github-app';
 const DEFAULT_POLL_INTERVAL_MS = 20_000;
-// Event polling is the primary sync; the sweeps only catch drift (missed
-// events, cards ingested before polling was linked), so they run hourly.
-const DEFAULT_RECONCILE_INTERVAL_MS = 60 * 60_000;
 const EVENT_PAGE_SIZE = 500;
 const MIN_LEASE_TTL_MS = 30_000;
 const CURSOR_ORG_ID = '__platform_github_event_worker__';
@@ -89,22 +82,13 @@ export interface PlatformGithubEventWorkerConfig {
    * worker then re-reads the set on every poll. Defaults to true.
    */
   repositoryChangesShared?: () => boolean;
-  reconcileFactoryState?: GithubPullRequestReconciler;
-  reconcileIssuesFactoryState?: GithubIssueReconciler;
-  discoverPullRequests?: GithubPullRequestDiscovery;
   /** Files Dependabot alerts on linked repositories as cards. */
   syncDependabotAlerts?: DependabotSync;
   /** Defaults to fifteen minutes. */
   dependabotSyncIntervalMs?: number;
-  /** When false the worker skips event tailing and only runs enabled reconciliation sweeps. */
+  /** When false the worker skips event tailing and only syncs Dependabot alerts. */
   pollEventsEnabled?: boolean;
   intervalMs?: number;
-  /** Legacy shared reconciliation cadence. */
-  reconcileIntervalMs?: number;
-  pullRequestReconcileIntervalMs?: number;
-  issueReconcileIntervalMs?: number;
-  /** Defaults to five minutes, or the pull request interval when that is shorter. */
-  pullRequestDiscoveryIntervalMs?: number;
   now?: () => number;
 }
 
@@ -115,16 +99,10 @@ export class PlatformGithubEventWorker extends MastraWorker {
   readonly #handle: PlatformGithubEventWorkerConfig['handle'];
   readonly #refreshNames: PlatformGithubEventWorkerConfig['refreshRepositoryNames'];
   readonly #storage: PlatformGithubEventStorage;
-  readonly #reconcileFactoryState: GithubPullRequestReconciler | undefined;
-  readonly #reconcileIssuesFactoryState: GithubIssueReconciler | undefined;
-  readonly #discoverPullRequests: GithubPullRequestDiscovery | undefined;
   readonly #syncDependabotAlerts: DependabotSync | undefined;
   readonly #dependabotSyncIntervalMs: number;
   #lastDependabotSyncAt = Number.NEGATIVE_INFINITY;
   readonly #pollEventsEnabled: boolean;
-  readonly #pullRequestReconcileIntervalMs: number;
-  readonly #issueReconcileIntervalMs: number;
-  readonly #pullRequestDiscoveryIntervalMs: number;
   readonly #intervalMs: number;
   readonly #now: () => number;
   readonly #sourceControl: GithubReconcileRepositorySource;
@@ -140,10 +118,6 @@ export class PlatformGithubEventWorker extends MastraWorker {
   #leaseTtlMs: number;
   #hasLease = false;
   #startedAt = 0;
-  // Negative infinity so the first tick always sweeps, whatever the clock reads.
-  #lastPullRequestReconcileAt = Number.NEGATIVE_INFINITY;
-  #lastIssueReconcileAt = Number.NEGATIVE_INFINITY;
-  #lastPullRequestDiscoveryAt = Number.NEGATIVE_INFINITY;
   #settings: PlatformGithubEventWorkerSettings = { version: 1, repositories: {} };
   #unsubscribeRepositoryChanges: (() => void) | undefined;
   #repositories: Repository[] | undefined;
@@ -155,39 +129,16 @@ export class PlatformGithubEventWorker extends MastraWorker {
     this.#handle = config.handle;
     this.#refreshNames = config.refreshRepositoryNames;
     this.#storage = config.storage;
-    this.#reconcileFactoryState = config.reconcileFactoryState;
-    this.#reconcileIssuesFactoryState = config.reconcileIssuesFactoryState;
-    this.#discoverPullRequests = config.discoverPullRequests;
     this.#syncDependabotAlerts = config.syncDependabotAlerts;
     this.#dependabotSyncIntervalMs = config.dependabotSyncIntervalMs ?? DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS;
     this.#pollEventsEnabled = config.pollEventsEnabled ?? true;
-    const legacyReconcileIntervalMs = config.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS;
-    this.#pullRequestReconcileIntervalMs = config.pullRequestReconcileIntervalMs ?? legacyReconcileIntervalMs;
-    this.#issueReconcileIntervalMs = config.issueReconcileIntervalMs ?? legacyReconcileIntervalMs;
-    this.#pullRequestDiscoveryIntervalMs =
-      config.pullRequestDiscoveryIntervalMs ??
-      Math.min(DEFAULT_GITHUB_PR_DISCOVERY_INTERVAL_MS, this.#pullRequestReconcileIntervalMs);
     this.#intervalMs = config.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     if (!Number.isFinite(this.#intervalMs) || this.#intervalMs <= 0) {
       throw new Error('Platform GitHub event polling interval must be a positive number.');
     }
-    if (!Number.isFinite(this.#pullRequestReconcileIntervalMs) || this.#pullRequestReconcileIntervalMs <= 0) {
-      throw new Error('Platform GitHub pull request reconcile interval must be a positive number.');
-    }
-    if (!Number.isFinite(this.#issueReconcileIntervalMs) || this.#issueReconcileIntervalMs <= 0) {
-      throw new Error('Platform GitHub issue reconcile interval must be a positive number.');
-    }
-    if (!Number.isFinite(this.#pullRequestDiscoveryIntervalMs) || this.#pullRequestDiscoveryIntervalMs <= 0) {
-      throw new Error('Platform GitHub pull request discovery interval must be a positive number.');
-    }
     this.#leaseTtlMs = Math.max(
       MIN_LEASE_TTL_MS,
-      Math.min(
-        this.#intervalMs,
-        this.#pullRequestReconcileIntervalMs,
-        this.#issueReconcileIntervalMs,
-        this.#pullRequestDiscoveryIntervalMs,
-      ) * 3,
+      this.#intervalMs * 3,
     );
     this.#now = config.now ?? Date.now;
     this.#sourceControl = config.sourceControl;
@@ -310,7 +261,7 @@ export class PlatformGithubEventWorker extends MastraWorker {
 
   async #poll(): Promise<number> {
     const repositories = await this.#linkedRepositories();
-    let retryInMs = this.#pollEventsEnabled ? this.#intervalMs : this.#reconcileCadence();
+    let retryInMs = this.#pollEventsEnabled ? this.#intervalMs : this.#dependabotSyncIntervalMs;
 
     if (this.#pollEventsEnabled) {
       for (const repository of repositories) {
@@ -330,41 +281,19 @@ export class PlatformGithubEventWorker extends MastraWorker {
       }
     }
 
-    await this.#maybeReconcile(repositories);
+    await this.#maybeSyncDependabot(repositories);
     return retryInMs;
   }
 
-  #reconcileCadence(): number {
-    const cadences = [
-      this.#reconcileFactoryState ? this.#pullRequestReconcileIntervalMs : undefined,
-      this.#reconcileIssuesFactoryState ? this.#issueReconcileIntervalMs : undefined,
-      this.#discoverPullRequests ? this.#pullRequestDiscoveryIntervalMs : undefined,
-      this.#syncDependabotAlerts ? this.#dependabotSyncIntervalMs : undefined,
-    ].filter((interval): interval is number => interval !== undefined);
-    return cadences.length > 0 ? Math.min(...cadences) : this.#intervalMs;
-  }
-
-  async #maybeReconcile(repositories: Repository[]): Promise<void> {
+  async #maybeSyncDependabot(repositories: Repository[]): Promise<void> {
     if (!this.#running || !this.#hasLease) return;
     const now = this.#now();
-    const reconcilePullRequests = Boolean(
-      this.#reconcileFactoryState && now - this.#lastPullRequestReconcileAt >= this.#pullRequestReconcileIntervalMs,
-    );
-    const reconcileIssues = Boolean(
-      this.#reconcileIssuesFactoryState && now - this.#lastIssueReconcileAt >= this.#issueReconcileIntervalMs,
-    );
-    const discoverPullRequests = Boolean(
-      this.#discoverPullRequests && now - this.#lastPullRequestDiscoveryAt >= this.#pullRequestDiscoveryIntervalMs,
-    );
     const syncDependabot = Boolean(
       this.#syncDependabotAlerts && now - this.#lastDependabotSyncAt >= this.#dependabotSyncIntervalMs,
     );
-    if (!reconcilePullRequests && !reconcileIssues && !discoverPullRequests && !syncDependabot) return;
-    if (syncDependabot) this.#lastDependabotSyncAt = now;
-    if (reconcilePullRequests) this.#lastPullRequestReconcileAt = now;
-    if (reconcileIssues) this.#lastIssueReconcileAt = now;
-    if (discoverPullRequests) this.#lastPullRequestDiscoveryAt = now;
-    if (reconcilePullRequests || reconcileIssues) await this.#refreshRepositoryNames(repositories);
+    if (!syncDependabot) return;
+    this.#lastDependabotSyncAt = now;
+    await this.#refreshRepositoryNames(repositories);
 
     const targets: ReconcileRepository[] = repositories.flatMap(repository =>
       repository.fullName
@@ -376,7 +305,7 @@ export class PlatformGithubEventWorker extends MastraWorker {
       return;
     }
 
-    if (syncDependabot && this.#syncDependabotAlerts && this.#hasLease) {
+    if (this.#syncDependabotAlerts && this.#hasLease) {
       const startedAt = Date.now();
       try {
         const { errors, ...counts } = await this.#syncDependabotAlerts(targets);
@@ -388,86 +317,6 @@ export class PlatformGithubEventWorker extends MastraWorker {
         }
       } catch (error) {
         this.deps?.logger.error('Platform GitHub Dependabot sync failed', {
-          repositories: targets.length,
-          durationMs: Date.now() - startedAt,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (reconcilePullRequests && this.#reconcileFactoryState) {
-      const startedAt = Date.now();
-      try {
-        const { errors, ...counts } = await this.#reconcileFactoryState(targets);
-        const context = { ...counts, candidateRepositories: targets.length, durationMs: Date.now() - startedAt };
-        if (counts.failed > 0) {
-          this.deps?.logger.warn('Platform GitHub pull request reconcile sweep completed with failures', {
-            ...context,
-            errors,
-          });
-        } else if (counts.merged > 0 || counts.closed > 0) {
-          this.deps?.logger.info('Platform GitHub pull request reconcile replayed missed merges/closes', context);
-        } else {
-          this.deps?.logger.info('Platform GitHub pull request reconcile sweep completed', context);
-        }
-      } catch (error) {
-        this.deps?.logger.error('Platform GitHub pull request reconcile failed', {
-          repositories: targets.length,
-          durationMs: Date.now() - startedAt,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (discoverPullRequests && this.#discoverPullRequests && this.#hasLease) {
-      const startedAt = Date.now();
-      try {
-        // With the projects it already read, so discovery doesn't read the links again.
-        const linked = new Map(repositories.map(repository => [repository.id, repository.projects]));
-        const { errors, ...counts } = await this.#discoverPullRequests(
-          targets.map(target => ({ ...target, projects: linked.get(target.id) ?? [] })),
-        );
-        const context = { ...counts, candidateRepositories: targets.length, durationMs: Date.now() - startedAt };
-        if (counts.failed > 0) {
-          this.deps?.logger.warn('Platform GitHub pull request discovery completed with failures', {
-            ...context,
-            errors,
-          });
-        } else if (counts.created > 0 || counts.repaired > 0) {
-          this.deps?.logger.info('Platform GitHub pull request discovery replayed missed opens', context);
-        } else {
-          this.deps?.logger.debug('Platform GitHub pull request discovery completed', context);
-        }
-      } catch (error) {
-        this.deps?.logger.error('Platform GitHub pull request discovery failed', {
-          repositories: targets.length,
-          durationMs: Date.now() - startedAt,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (reconcileIssues && this.#reconcileIssuesFactoryState && this.#hasLease) {
-      const startedAt = Date.now();
-      try {
-        const { errors, ...counts } = await this.#reconcileIssuesFactoryState(targets);
-        const context = { ...counts, candidateRepositories: targets.length, durationMs: Date.now() - startedAt };
-        if (counts.failed > 0) {
-          this.deps?.logger.warn('Platform GitHub issue reconcile sweep completed with failures', {
-            ...context,
-            errors,
-          });
-        } else if (counts.created > 0) {
-          this.deps?.logger.info('Platform GitHub issue reconcile replayed missed opens', context);
-        } else if (counts.closed > 0) {
-          this.deps?.logger.info('Platform GitHub issue reconcile replayed closed work items', context);
-        } else if (counts.updated > 0) {
-          this.deps?.logger.info('Platform GitHub issue reconcile patched stale metadata', context);
-        } else {
-          this.deps?.logger.debug('Platform GitHub issue reconcile sweep completed', context);
-        }
-      } catch (error) {
-        this.deps?.logger.error('Platform GitHub issue reconcile failed', {
           repositories: targets.length,
           durationMs: Date.now() - startedAt,
           error: error instanceof Error ? error.message : String(error),
@@ -487,7 +336,12 @@ export class PlatformGithubEventWorker extends MastraWorker {
     return repositories;
   }
 
-  /** Runs with the hourly sweeps, so they address renamed repositories by their current name. */
+  /**
+   * Takes each repository's current name from the platform. A rename is not a
+   * Factory write, so nothing announces it; the stored slug only catches up
+   * when someone lists the installation's repositories again. Runs with the
+   * alert sync, one platform call per installation and no storage reads.
+   */
   async #refreshRepositoryNames(repositories: Repository[]): Promise<void> {
     const targets = repositories.flatMap(repository =>
       repository.fullName

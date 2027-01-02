@@ -1,5 +1,6 @@
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
+import type { FactoryStorageOps } from '@mastra/core/storage';
 import { z } from 'zod';
 
 import { operationRoute, requestCaller } from '../api/http.js';
@@ -27,6 +28,8 @@ interface AggregatedIntakeItem extends Omit<IntakeItem, 'source'> {
   };
 }
 
+type Selection = { orgId: string; integrationId: string; sourceIds: string[] };
+
 export interface IntakeRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
   /** Intake selection domain handle. */
@@ -35,7 +38,8 @@ export interface IntakeRoutesDeps extends RouteDependencies {
   projects?: { get(input: { orgId: string; id: string }): Promise<unknown | null> };
   integrations?: IntakeIntegration[];
   /** Sources newly selected by a config save, so their existing items can be brought in. */
-  onSourcesSelected?: (args: { orgId: string; integrationId: string; sourceIds: string[] }) => void;
+  persistSelection?: (ops: FactoryStorageOps, selection: Selection) => Promise<void>;
+  onSourcesSelected?: (args: Selection) => void;
 }
 
 /** One integration that failed while the rest of the aggregation succeeded. */
@@ -320,15 +324,19 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
           }
 
           await intake.ensureReady();
-          const before = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
-          await intake.mergeConfig({ orgId: tenant.orgId, config: registeredConfig });
-          const after = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
-          for (const integrationId of Object.keys(registeredConfig)) {
-            const synced = new Set(syncedSourceIds(before[integrationId]));
-            const added = syncedSourceIds(after[integrationId]).filter(sourceId => !synced.has(sourceId));
-            if (added.length > 0)
-              this.deps.onSourcesSelected?.({ orgId: tenant.orgId, integrationId, sourceIds: added });
-          }
+          const selections: Selection[] = [];
+          await intake.mergeConfig({ orgId: tenant.orgId, config: registeredConfig }, async (ops, before, after) => {
+            selections.length = 0;
+            for (const integrationId of Object.keys(registeredConfig)) {
+              const synced = new Set(syncedSourceIds(before[integrationId]));
+              const sourceIds = syncedSourceIds(after[integrationId]).filter(id => !synced.has(id));
+              if (!sourceIds.length) continue;
+              const selection = { orgId: tenant.orgId, integrationId, sourceIds };
+              await this.deps.persistSelection?.(ops, selection);
+              selections.push(selection);
+            }
+          });
+          for (const selection of selections) this.deps.onSourcesSelected?.(selection);
           await ctx.audit(audit, {
             action: 'factory.intake.config_updated',
             targets: [{ type: 'intake_config', id: tenant.orgId }],
