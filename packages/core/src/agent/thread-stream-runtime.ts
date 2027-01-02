@@ -1293,7 +1293,7 @@ type AgentThreadStreamRuntimeEvent =
   | { type: 'user-message-delivered'; signalId: string }
   // The owner admitted a forwarded message on admittedRunId. Unlike the presentation, it carries no runId of its own, so
   // the run's trim keeps it for a forwarder that reads the thread after that run ended.
-  | { type: 'user-message-admitted'; signalId: string; admittedRunId: string }
+  | { type: 'user-message-admitted'; signalId: string; admittedRunId: string; persisted?: true }
   | { type: 'run-aborted'; runId: string; streamId?: string; superseded?: boolean }
   | { type: 'run-failed'; runId: string; streamId?: string; error: string }
   | {
@@ -2011,6 +2011,7 @@ export class AgentThreadStreamRuntime {
     const state = this.#statesByPubSub.get(resolved);
     if (!state) return;
     const { provider, isFallback } = this.#resolveLeaseProvider(resolved);
+    state.storedSignals.rejectPendingPersistence(owner);
     const records = [...state.threadRunsById.values()].filter(
       record => record.agent.getMastraInstance?.() === owner && !state.shutdownStreams.has(record.streamId),
     );
@@ -3280,6 +3281,18 @@ export class AgentThreadStreamRuntime {
     if (subscription.observers) return;
     state.threadControlSubscriptions.delete(key);
     subscription.unsubscribe();
+  }
+
+  waitForSignalPersistence(id: string, finished: Promise<void>, agent: Agent): Promise<void> {
+    return this.#getState(agent.getPubSub()).storedSignals.waitForSignalPersistence(
+      id,
+      agent.getMastraInstance(),
+      finished,
+    );
+  }
+
+  confirmSignalPersistence(id: string, pubsub?: PubSub): void {
+    this.#getState(pubsub).storedSignals.confirmSignalPersistence(id);
   }
 
   #getState(pubsub?: PubSub): AgentThreadRuntimeState {
@@ -6479,7 +6492,12 @@ export class AgentThreadStreamRuntime {
       this.#publishSignalAvailable(run.agent, runId, signal.id);
     }
     if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
-      this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
+      this.#publish(pubsub, key, {
+        type: 'user-message-admitted',
+        signalId: signal.id,
+        admittedRunId: runId,
+        persisted: true,
+      });
     }
     this.#publishPendingUserMessage(pubsub, key, runId, signal, 'pending');
     this.#notifyPendingSignals(state, key, signal, runId);
@@ -6891,6 +6909,7 @@ export class AgentThreadStreamRuntime {
       // makes pending when that run ends, so a crash of the owner does not lose it.
       return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, queued, undefined, turn);
     }
+    state.storedSignals.expectRemotePersistence(signal.id, AGENT_THREAD_OWNER_ACCEPTANCE_TIMEOUT_MS);
     const published = this.#publishAndWait(pubsub, key, {
       type: 'signal-enqueued',
       runId: ownerRunId,
@@ -7035,7 +7054,10 @@ export class AgentThreadStreamRuntime {
         `Thread ${store.threadId} of resource ${store.resourceId} was not found in the memory storage of agent ${to?.agent.id}, so the signal was not stored`,
       );
     }
-    if (written === 'accepted') recordAccepted();
+    if (written === 'accepted') {
+      recordAccepted();
+      state.storedSignals.confirmSignalPersistence(message.id);
+    }
     return written;
   }
 
@@ -10350,7 +10372,12 @@ export class AgentThreadStreamRuntime {
       if (!options.withRunStatus) return;
       statuses.push({
         streamId,
-        chunk: { type: 'thread-run-status', runId, from: ChunkFrom.AGENT, payload: { status } },
+        chunk: {
+          type: 'thread-run-status',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: { status, ...(failure ? { failure } : {}) },
+        },
         ...(failure ? { failure: { ...(failure as object), runId } } : {}),
       });
       wake();
@@ -10830,6 +10857,10 @@ export class AgentThreadStreamRuntime {
       if (!data) return;
       if (data.type === 'user-message-presentation') {
         enqueuePresentation(data.chunk);
+        return;
+      }
+      if (data.type === 'user-message-admitted' && data.persisted) {
+        state.storedSignals.confirmSignalPersistence(data.signalId);
         return;
       }
       if (data.type === 'user-message-delivered') {
@@ -12833,6 +12864,7 @@ export class AgentThreadStreamRuntime {
               const answer = asking && (await asking);
               if (answer) return answer.accepted;
 
+              state.storedSignals.expectRemotePersistence(signal.id, AGENT_THREAD_OWNER_ACCEPTANCE_TIMEOUT_MS);
               await this.#publishAndWait(pubsub, pendingKey, {
                 type: 'signal-enqueued',
                 runId: admission.runId,
@@ -12897,6 +12929,8 @@ export class AgentThreadStreamRuntime {
           this.#publishPendingUserMessage(pubsub, key, runId, signal, 'pending');
           this.#notifyPendingSignals(state, key, signal);
         }
+        if (!isLocalReservedRun)
+          state.storedSignals.expectRemotePersistence(signal.id, AGENT_THREAD_OWNER_ACCEPTANCE_TIMEOUT_MS);
         this.#publish(pubsub, key, {
           type: 'signal-enqueued',
           runId,

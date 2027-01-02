@@ -1252,6 +1252,66 @@ describe('agent-controller routes', () => {
       );
     });
 
+    it.each([undefined, 'false', 'true'])(
+      'streams run status only on opt-in (withRunStatus=%s)',
+      async withRunStatus => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const sessionId = `status-${withRunStatus}`;
+        const session = await controller.createSession({ id: sessionId, resourceId: sessionId, ownerId: 'code' });
+        const query = STREAM_AGENT_CONTROLLER_SESSION_ROUTE.queryParamSchema.parse({
+          displayState: 'false',
+          withRunStatus,
+        });
+        const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+          mastra,
+          controllerId: 'code',
+          sessionId,
+          ...query,
+          abortSignal: new AbortController().signal,
+        } as any)) as ReadableStream<unknown>;
+        const reader = stream.getReader();
+        const status = { type: 'run_status', runId: 'order-1', status: 'success' } as const;
+        session.emit(status);
+        session.emit({ type: 'agent_start' });
+        const first = await reader.read();
+        await reader.cancel();
+        expect(first.value).toEqual(withRunStatus === 'true' ? status : { type: 'agent_start' });
+      },
+    );
+
+    it('streams failed run status without private provider metadata', async () => {
+      const controller = mastra.getAgentController('code')!;
+      await controller.init();
+      const sessionId = 'failed-status';
+      const session = await controller.createSession({ id: sessionId, resourceId: sessionId, ownerId: 'code' });
+      const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId,
+        displayState: false,
+        withRunStatus: true,
+        abortSignal: new AbortController().signal,
+      } as any)) as ReadableStream<unknown>;
+      const reader = stream.getReader();
+      const status = { type: 'run_status', runId: 'order-1', status: 'failed' } as const;
+      const identity = { name: 'AI_APICallError', message: 'Bad Request', statusCode: 400 };
+      const error = {
+        ...identity,
+        requestBodyValues: { messages: ['private prompt'] },
+        responseHeaders: { 'x-request-id': 'req_123', 'set-cookie': 'private cookie' },
+        stack: 'internal stack',
+        cause: { message: 'internal cause' },
+      };
+      session.emit({ ...status, failure: { type: 'error', runId: status.runId, payload: { error } } });
+      const { value } = await reader.read();
+      await reader.cancel();
+      expect(JSON.parse(JSON.stringify(value))).toEqual({
+        ...status,
+        failure: { type: 'error', runId: status.runId, payload: { error: { ...identity, requestId: 'req_123' } } },
+      });
+    });
+
     it('omits display state snapshots when displayState=false but preserves other events', async () => {
       const controller = mastra.getAgentController('code')!;
       await controller.init();

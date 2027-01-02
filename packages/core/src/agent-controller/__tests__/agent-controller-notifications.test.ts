@@ -65,6 +65,7 @@ describe('AgentController notification signals', () => {
       resourceId: 'resource-1',
       threadId,
       withInitialHistory: true,
+      withRunStatus: true,
       requestContext: expect.anything(),
     });
     expect(agent.sendNotificationSignal).toHaveBeenCalledTimes(1);

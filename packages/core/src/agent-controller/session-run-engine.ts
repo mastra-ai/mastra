@@ -1766,7 +1766,7 @@ export class SessionRunEngine {
     this.#session.run.reset();
   }
 
-  async processSubscribedThreadStream(subscription: AgentThreadSubscription<StreamChunk, true>): Promise<void> {
+  async processSubscribedThreadStream(subscription: AgentThreadSubscription<StreamChunk, true, true>): Promise<void> {
     const binding = this.#session.stream.getBinding({ subscription });
     if (!binding) return;
     const { resourceId, threadId } = binding;
@@ -1784,6 +1784,16 @@ export class SessionRunEngine {
         }
 
         if (chunk.type === 'thread-history') continue;
+
+        if (chunk.type === 'thread-run-status') {
+          this.#session.emit({
+            type: 'run_status',
+            runId: chunk.runId,
+            status: chunk.payload.status,
+            ...(chunk.payload.failure !== undefined ? { failure: chunk.payload.failure } : {}),
+          });
+          continue;
+        }
 
         const runId = ('runId' in chunk ? chunk.runId : undefined) ?? subscription.activeRunId();
         const abortedRunId = this.#session.stream.abortedRunId({ subscription });
@@ -1804,6 +1814,7 @@ export class SessionRunEngine {
           });
           if (!this.#session.stream.isCurrent({ subscription })) break;
           this.#session.emit({ type: 'agent_start' });
+          if (runId) this.#session.emit({ type: 'run_status', runId, status: 'running' });
         }
 
         if (chunk.type === 'start') {

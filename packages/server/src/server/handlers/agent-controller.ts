@@ -963,21 +963,33 @@ function toWireEvent(event: AgentControllerEvent): JsonReadyAgentControllerEvent
   if ('displayState' in event) {
     return toWireDisplayEvent(event);
   }
+  if (event.type === 'run_status' && event.failure !== undefined) {
+    const { failure, runId } = event;
+    const payload = failure && typeof failure === 'object' && 'payload' in failure ? failure.payload : undefined;
+    const error = payload && typeof payload === 'object' && 'error' in payload ? payload.error : failure;
+    return {
+      ...event,
+      failure: { type: 'error', runId, payload: { error: toPersistedErrorIdentity(error) } },
+    };
+  }
   if (carriesError(event)) {
     return { ...event, error: toPersistedErrorIdentity(event.error) };
   }
   return event;
 }
 
+const optionalStreamBoolean = z.preprocess(value => {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+}, z.boolean().optional());
+
 export const STREAM_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
   method: 'GET',
   path: '/agent-controller/:controllerId/sessions/:sessionId/stream',
   queryParamSchema: sessionQuerySchema.extend({
-    displayState: z.preprocess(value => {
-      if (value === 'true') return true;
-      if (value === 'false') return false;
-      return value;
-    }, z.boolean().optional()),
+    displayState: optionalStreamBoolean,
+    withRunStatus: optionalStreamBoolean,
   }),
   responseType: 'stream' as const,
   streamFormat: 'sse' as const,
@@ -988,7 +1000,7 @@ export const STREAM_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
   tags: ['AgentController', 'Streaming'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
-  handler: async ({ mastra, controllerId, sessionId, displayState, abortSignal, requestContext }) => {
+  handler: async ({ mastra, controllerId, sessionId, displayState, withRunStatus, abortSignal, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getExistingSession(controller, sessionId, requestContext);
@@ -1118,18 +1130,21 @@ export const STREAM_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
               push(toWireEvent({ type: 'display_state_changed', displayState: session.displayState.get() }));
             }
 
-            unsubscribe = session.subscribe(event => {
-              if (cleanedUp || (displayState === false && event.type === 'display_state_changed')) return;
-              try {
-                // Queue the raw event object. The server adapter is responsible
-                // for SSE framing (`data: <json>\n\n`); queuing a pre-framed
-                // string here would double-encode it.
-                push(toWireEvent(event));
-                scheduleHeartbeat();
-              } catch {
-                cleanup();
-              }
-            });
+            unsubscribe = session.subscribe(
+              event => {
+                if (cleanedUp || (displayState === false && event.type === 'display_state_changed')) return;
+                try {
+                  // Queue the raw event object. The server adapter is responsible
+                  // for SSE framing (`data: <json>\n\n`); queuing a pre-framed
+                  // string here would double-encode it.
+                  push(toWireEvent(event));
+                  scheduleHeartbeat();
+                } catch {
+                  cleanup();
+                }
+              },
+              { withRunStatus },
+            );
 
             const abortCleanup = () => cleanup(true);
             if (abortSignal?.aborted) {
