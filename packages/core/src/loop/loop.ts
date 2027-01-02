@@ -179,6 +179,10 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
   // Build observability context from modelSpanTracker if tracing context is available
   const observabilityContext = createObservabilityContext(rest.modelSpanTracker?.getTracingContext());
 
+  // Readers following the run on its topic see it end only once this output has finished,
+  // after the agent's final memory save.
+  const streamPublisher = rest.streamPublisher;
+  streamPublisher?.holdFinish();
   modelOutput = new MastraModelOutput({
     model: {
       modelId: firstModel.model.modelId,
@@ -215,6 +219,7 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
     onFinishComplete: async () => {
       await finalizeRun?.();
     },
+    onFinishSettled: error => streamPublisher?.releaseFinish(error),
   });
 
   return createDestructurableOutput(modelOutput);

@@ -62,6 +62,13 @@ export interface AgentStreamPublisher {
   close(): Promise<void>;
   /** The loop's stream errored. */
   fail(reason: unknown): Promise<void>;
+  /**
+   * Hold the run's `finish` event until `releaseFinish()`, so readers see the run end only
+   * after its caller's output has finished (e.g. saved the answer to memory).
+   */
+  holdFinish(): void;
+  /** Publish the held `finish` event, or `error` when the output failed to finish. */
+  releaseFinish(error?: unknown): void;
 }
 
 export interface CreateAgentStreamPublisherOptions {
@@ -359,6 +366,10 @@ function createOwnerHandle(
   publications.initialize(writeRecord('running')());
   const enqueue = publications.enqueue;
   let finished = false;
+  /** A held `finish`, and whether the loop already ended and left its release and cleanup to it. */
+  let finishHold: { data?: ReturnType<typeof toStreamFinish>; ended?: boolean } | undefined;
+  /** The released `finish` (or `error`) still publishing; the run stays claimed until it settles. */
+  let heldTerminal: Promise<void> | undefined;
   /** Tool calls of the step in progress, which the run's messages need to tell its content apart. */
   let stepToolCallIds: string[] = [];
   /**
@@ -478,7 +489,15 @@ function createOwnerHandle(
     if (runningRetryTimer) clearTimeout(runningRetryTimer);
     runningRetryTimer = undefined;
     void stopAbortListener();
-    onEnd?.();
+    // An aborted run may skip its output's finish lifecycle, so nothing would release the hold.
+    // Its `finish` is published now, possibly before the final memory save.
+    if (finishHold && controller.signal.aborted) releaseHeldFinish();
+    // A held or still-publishing `finish` keeps the run claimed until it is published, so a
+    // run reusing the id can't clear the topic and receive it. A hold released from now on
+    // ends the run itself.
+    const holding = finished ? finishHold : undefined;
+    if (holding) holding.ended = true;
+    else if (!heldTerminal) onEnd?.();
     if (!finished) {
       if (suspended) {
         const data = suspended;
@@ -492,12 +511,44 @@ function createOwnerHandle(
       await enqueue(() => emitErrorEvent(pubsub, runId, error));
     }
     await enqueue(writeRecord('finished'));
-    scheduleCleanup();
+    if (holding) return;
+    if (heldTerminal) {
+      await heldTerminal;
+      endHeldRun();
+    } else scheduleCleanup();
   };
 
   const initialized = Promise.all([ready, publications.flush()]).then(() => {});
   // Chunk producers need not await readiness; subscription failures are logged above.
   void initialized.catch(() => {});
+
+  function releaseHeldFinish(error?: unknown) {
+    const hold = finishHold;
+    finishHold = undefined;
+    const data = hold?.data;
+    if (!data) return;
+    const reason = error === undefined ? undefined : toError(error);
+    const published = enqueue(
+      () => (reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data)),
+      true,
+    ).catch(error => {
+      logger?.warn?.(`[AgentStream:${runId}] failed to publish the held terminal event`, { error });
+    });
+    heldTerminal = published;
+    // The loop already ended while `finish` was held and left ending the run to this release.
+    if (hold.ended) void published.then(endHeldRun);
+  }
+
+  /** Ends a run whose held terminal publish settled. Cleanup is scheduled even if `onEnd` throws. */
+  function endHeldRun() {
+    try {
+      onEnd?.();
+    } catch (error) {
+      logger?.warn?.(`[AgentStream:${runId}] failed to end the run`, { error });
+    } finally {
+      scheduleCleanup();
+    }
+  }
 
   return {
     runId,
@@ -563,7 +614,8 @@ function createOwnerHandle(
         case 'finish': {
           finished = true;
           const data = toStreamFinish(chunk.payload);
-          void enqueue(() => emitFinishEvent(pubsub, runId, data));
+          if (finishHold) finishHold.data = data;
+          else void enqueue(() => emitFinishEvent(pubsub, runId, data));
           return;
         }
         case 'tool-call-approval':
@@ -592,6 +644,10 @@ function createOwnerHandle(
       suspended = undefined;
       return end(() => reason);
     },
+    holdFinish() {
+      if (!finished) finishHold ??= {};
+    },
+    releaseFinish: releaseHeldFinish,
   };
 }
 
