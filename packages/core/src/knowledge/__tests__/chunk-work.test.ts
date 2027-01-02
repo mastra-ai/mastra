@@ -23,3 +23,10 @@ it('bounds the text passed to token counting and slicing for one long block', ()
   expect(chunks.join('')).toBe(body);
   expect(work.characters).toBeLessThan(body.length * 24);
 });
+
+it('keeps long whitespace and whole characters at a window boundary', () => {
+  const body = `start${' '.repeat(40_000)}${'😀漢'.repeat(10_000)}`;
+  const chunks = knowledgeBodyChunks(body, 501, 0);
+  expect(chunks.join('')).toBe(body);
+  for (const chunk of chunks) expect(chunk).not.toMatch(/[\uD800-\uDFFF]/u);
+});

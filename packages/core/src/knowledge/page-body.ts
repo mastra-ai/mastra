@@ -330,8 +330,17 @@ export function knowledgeBodyChunks(
     if (estimateTokenCount(block.text) <= room) return [block];
     const cut: Array<{ text: string; heading: boolean }> = [];
     for (let rest = block.text, first = true; rest; first = false) {
-      const piece = estimateTokenCount(rest) > room ? sliceByTokens(rest, 0, room) : rest;
-      const size = piece.length || 1;
+      // tokenx splits its whole argument even when only the first chunk is requested.
+      // Grow the window only for sparse text, such as long runs of whitespace.
+      let end = room * 8;
+      while (end < rest.length && estimateTokenCount(rest.slice(0, end)) <= room) end *= 2;
+      const window = rest.slice(0, end);
+      const piece = end < rest.length || estimateTokenCount(window) > room ? sliceByTokens(window, 0, room) : window;
+      let size = piece.length || 1;
+      // Keep both halves of a supplementary character on the same side of a cut.
+      if (/^[\uDC00-\uDFFF]$/.test(rest.charAt(size)) && /[\uD800-\uDBFF]/.test(rest.charAt(size - 1))) {
+        size = size === 1 ? 2 : size - 1;
+      }
       cut.push({ text: rest.slice(0, size), heading: first && block.heading });
       rest = rest.slice(size);
     }
