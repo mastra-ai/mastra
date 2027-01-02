@@ -16,6 +16,7 @@ Mastra uses a dual-license model with the Apache License 2.0 for the majority of
   - `@mastra/core/auth/ee`
   - `@mastra/core/agent-builder/ee`
   - `@mastra/core/identity/ee`
+  - `@mastra/core/vault/ee`
   - `@mastra/editor/ee`
 
   is licensed under the license defined in [`ee/LICENSE`](https://github.com/mastra-ai/mastra/blob/main/ee/LICENSE).
@@ -37,12 +38,13 @@ Whether you need a Mastra Enterprise Edition (EE) license depends on which featu
 | Fine-grained authorization (FGA) with `server.fga` or `studio.fga` | Yes |
 | Agent Builder | Yes |
 | Agent identity (`Mastra({ identity })`, `AgentIdentityAuth`, or agent auth discovery routes) | Yes |
+| Vault (`Mastra({ vault })`, `new Vault()`, or Vault bindings) | Yes |
 
 ### Without a license in production
 
 Set your license key in the `MASTRA_LICENSE_KEY` environment variable. Mastra also reads the older `MASTRA_EE_LICENSE` variable. Without a valid key in production:
 
-- **RBAC, FGA, Agent Builder, or agent identity**: The server doesn't start, or constructing the identity provider throws, and the error names the feature that needs a license.
+- **RBAC, FGA, Agent Builder, agent identity, or Vault**: The server doesn't start, constructing the identity provider or Vault broker throws, or the operation fails, and the error names the feature that needs a license.
 - **Studio sign-in screen with a third-party provider**: Studio hides the sign-in screen. Authentication on API routes keeps working.
 
 ### Distributing Mastra in your product
