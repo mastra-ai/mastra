@@ -35,7 +35,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:^",
     "@mastra/mcp-legacy": "npm:@mastra/mcp@^1.18.0",
-    "local-pkg": "^1.2.1",
+    "local-pkg": "^2.0.0",
     "zod": "catalog:"
   },
   "devDependencies": {
