@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../../boards/index.js';
+import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
+import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
 import { INCIDENTIO_FOLLOW_UPS_SOURCE_ID, INCIDENTIO_INCIDENTS_SOURCE_ID } from '../../incidentio/intake.js';
-import { attachIncidentioIssueReconciler } from '../../incidentio/issue-reconciler.js';
+import { attachIncidentioIssueReconciler, incidentioIntake } from '../../incidentio/issue-reconciler.js';
 import { decodeScopedSourceId, encodeScopedSourceId, PlatformIncidentioIntegration } from './integration.js';
 
 const incident = {
@@ -456,62 +458,75 @@ describe('PlatformIncidentioIntegration', () => {
     ).rejects.toThrow(/identify a connection/);
   });
 
-  it('files a connection-scoped follow-up on the sweep without listing the incidents bound beside it', async () => {
-    const seeded = await createFactoryStorageForTests();
-    const followUp = {
-      id: 'follow-up-1',
-      incident_id: 'incident-1',
-      title: 'Add database failover alert',
-      status: 'outstanding',
-      creator: { user: { id: 'user-1', name: 'Ada Lovelace' } },
-      created_at: '2026-09-02T10:00:00Z',
-      updated_at: '2026-09-02T12:00:00Z',
-    };
-    const fetchImpl = fetchRouter([
-      {
-        match: url => url.includes('/v2/projects/proj_factory/connections'),
-        respond: () => json({ connections: [connection('connection-a', 'acme')] }),
-      },
-      {
-        match: url => url.includes('/connection-a/proxy/v3/follow_ups'),
-        respond: () => json({ follow_ups: [followUp] }),
-      },
-    ]);
-    const integration = new PlatformIncidentioIntegration({
-      connect: {
-        baseUrl: 'https://integrations.example.com',
-        projectId: 'proj_factory',
-        accessToken: 'platform-secret',
-        fetch: fetchImpl,
-      },
-    });
-    const sourceIds = [INCIDENTIO_INCIDENTS_SOURCE_ID, INCIDENTIO_FOLLOW_UPS_SOURCE_ID].map(sourceId =>
-      encodeScopedSourceId('connection-a', sourceId),
-    );
-    const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
-    await seeded.intake.saveConfig({ orgId: 'org-1', config: { incidentio: { enabled: true, sourceIds } } });
-    for (const sourceId of sourceIds) {
-      await seeded.intake.setSharedBinding({
-        orgId: 'org-1',
-        integrationId: 'incidentio',
-        sourceId,
-        factoryProjectId: project.id,
-        labels: null,
+  it.each([false, true])(
+    'files a connection-scoped follow-up on the sweep without listing the incidents bound beside it (durable: %s)',
+    async durable => {
+      const seeded = await createFactoryStorageForTests();
+      const followUp = {
+        id: 'follow-up-1',
+        incident_id: 'incident-1',
+        title: 'Add database failover alert',
+        status: 'outstanding',
+        creator: { user: { id: 'user-1', name: 'Ada Lovelace' } },
+        created_at: '2026-09-02T10:00:00Z',
+        updated_at: '2026-09-02T12:00:00Z',
+      };
+      const fetchImpl = fetchRouter([
+        {
+          match: url => url.includes('/v2/projects/proj_factory/connections'),
+          respond: () => json({ connections: [connection('connection-a', 'acme')] }),
+        },
+        {
+          match: url => url.includes('/connection-a/proxy/v3/follow_ups'),
+          respond: () => json({ follow_ups: [followUp] }),
+        },
+      ]);
+      const integration = new PlatformIncidentioIntegration({
+        connect: {
+          baseUrl: 'https://integrations.example.com',
+          projectId: 'proj_factory',
+          accessToken: 'platform-secret',
+          fetch: fetchImpl,
+        },
       });
-    }
-    const sweep = attachIncidentioIssueReconciler(integration, {
-      storage: { projects: seeded.projects, intake: seeded.intake },
-      runtime: { configVersion: 'test-v1', workItems: seeded.workItems, boards: createBoardRegistry() },
-    } as unknown as IntegrationContext);
+      const sourceIds = [INCIDENTIO_INCIDENTS_SOURCE_ID, INCIDENTIO_FOLLOW_UPS_SOURCE_ID].map(sourceId =>
+        encodeScopedSourceId('connection-a', sourceId),
+      );
+      const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+      await seeded.intake.saveConfig({ orgId: 'org-1', config: { incidentio: { enabled: true, sourceIds } } });
+      for (const sourceId of sourceIds) {
+        await seeded.intake.setSharedBinding({
+          orgId: 'org-1',
+          integrationId: 'incidentio',
+          sourceId,
+          factoryProjectId: project.id,
+          labels: null,
+        });
+      }
+      const context = {
+        storage: { projects: seeded.projects, intake: seeded.intake },
+        runtime: { configVersion: 'test-v1', workItems: seeded.workItems, boards: createBoardRegistry() },
+      } as unknown as IntegrationContext;
+      const sweep = attachIncidentioIssueReconciler(integration, context);
 
-    // The router throws on any unlisted request, so an incidents listing would fail the sweep.
-    await expect(sweep?.()).resolves.toMatchObject({ observed: 1, failed: 0 });
-    expect(
-      (await seeded.workItems.listDeferredDecisions('org-1', project.id)).map(
-        entry => (entry.decision as { sourceKey?: string }).sourceKey,
-      ),
-    ).toEqual(['incidentio:follow-up:follow-up-1']);
-  });
+      // The router throws on any unlisted request, so an incidents listing would fail the sweep.
+      if (durable) {
+        const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+        const adapter = incidentioIntake(integration, context, receipts, 300000)!;
+        for (const target of await adapter.source.targets())
+          await adapter.source.scan('issues', target, async () => {}, 'test');
+        const ids = await receipts.claim(3);
+        expect(ids).toHaveLength(1);
+        const pending = await receipts.resolve(ids[0]!);
+        expect((await adapter.evaluate(pending!.event, null)).status).toBe('committed');
+      } else await expect(sweep?.()).resolves.toMatchObject({ observed: 1, failed: 0 });
+      expect(
+        (await seeded.workItems.listDeferredDecisions('org-1', project.id)).map(
+          entry => (entry.decision as { sourceKey?: string }).sourceKey,
+        ),
+      ).toEqual(['incidentio:follow-up:follow-up-1']);
+    },
+  );
 
   it('does not require a deploy-time connection ID', () => {
     vi.stubEnv('MASTRA_SHARED_API_URL', 'https://platform.example.com/v1');
