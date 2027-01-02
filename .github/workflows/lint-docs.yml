@@ -17,21 +17,30 @@ jobs:
     runs-on: starsling-ubuntu-26.04
     permissions:
       contents: read
+      # Mounts the StarSling git mirror.
+      id-token: write
     outputs:
       docs: ${{ steps.filter.outputs.docs }}
     steps:
+      # The PR merge commit and its parents is all the diff needs. Keep the inputs plain so the
+      # StarSling git mirror below applies.
       - name: Checkout repository
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: 2
 
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      # The merge commit's first parent is the PR's base branch, so this is what the PR changes.
       - name: Check for docs changes
         id: filter
         run: |
-          if git diff --name-only ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} | grep -qE '^docs/|^\.github/scripts/(check-deleted-pages|validate-redirects)\.js$|^\.github/workflows/lint-docs\.yml$|^\.github/docs-sync\.json$'; then
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^docs/|^\.github/scripts/(check-deleted-pages|validate-redirects)\.js$|^\.github/workflows/lint-docs\.yml$|^\.github/docs-sync\.json$'; then
             echo "docs=true" >> $GITHUB_OUTPUT
           else
             echo "docs=false" >> $GITHUB_OUTPUT
