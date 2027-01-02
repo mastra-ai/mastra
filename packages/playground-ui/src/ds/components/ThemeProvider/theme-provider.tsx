@@ -27,9 +27,24 @@ const subscribeSystemTheme = (callback: () => void): (() => void) => {
   return () => query.removeEventListener('change', callback);
 };
 
+const NO_TRANSITIONS_CSS = '*,*::before,*::after{transition:none!important}';
+
 const applyThemeClass = (target: HTMLElement, resolved: ResolvedTheme) => {
-  target.classList.remove(resolved === 'dark' ? 'light' : 'dark');
-  target.classList.add(resolved);
+  const previous = resolved === 'dark' ? 'light' : 'dark';
+  if (!target.classList.contains(previous)) {
+    target.classList.add(resolved);
+    return;
+  }
+
+  const doc = target.ownerDocument;
+  const noTransitions = doc.createElement('style');
+  noTransitions.textContent = NO_TRANSITIONS_CSS;
+  doc.head.appendChild(noTransitions);
+
+  target.classList.replace(previous, resolved);
+
+  void doc.body.offsetHeight;
+  noTransitions.remove();
 };
 
 export const ThemeProvider = ({ children, defaultTheme = 'system', storageKey, target }: ThemeProviderProps) => {
@@ -70,6 +85,7 @@ export const ThemeProvider = ({ children, defaultTheme = 'system', storageKey, t
 
 const noop = () => {};
 
+// eslint-disable-next-line react-refresh/only-export-components -- provider and its hook intentionally share this module
 export const useTheme = (): ThemeContextValue => {
   const ctx = useContext(ThemeContext);
   const systemTheme = useSyncExternalStore(subscribeSystemTheme, getSystemTheme, () => 'dark' as const);

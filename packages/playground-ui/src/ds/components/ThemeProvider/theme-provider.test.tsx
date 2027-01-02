@@ -141,6 +141,38 @@ describe('ThemeProvider — the class it puts on the page', () => {
     expect(document.documentElement.classList.contains('light')).toBe(false);
   });
 
+  it('turns transitions off only for the swap, never on the first paint', () => {
+    mockMatchMedia(false);
+    const appended = vi.spyOn(document.head, 'appendChild');
+    const { result } = renderHook(() => useTheme(), { wrapper: wrapperFor({ defaultTheme: 'dark' }) });
+    expect(appended).not.toHaveBeenCalled();
+
+    const atFlush: { theme: string; suppressed: boolean }[] = [];
+    Object.defineProperty(document.body, 'offsetHeight', {
+      configurable: true,
+      get: () => {
+        atFlush.push({
+          theme: document.documentElement.className,
+          suppressed: [...document.head.querySelectorAll('style')].some(s =>
+            s.textContent?.includes('transition:none!important'),
+          ),
+        });
+        return 0;
+      },
+    });
+
+    try {
+      act(() => result.current.setTheme('light'));
+    } finally {
+      delete (document.body as { offsetHeight?: number }).offsetHeight;
+    }
+
+    expect(appended).toHaveBeenCalledTimes(1);
+    expect(atFlush).toEqual([{ theme: 'light', suppressed: true }]);
+    const style = appended.mock.calls[0]?.[0] as HTMLStyleElement;
+    expect(style.isConnected).toBe(false);
+  });
+
   it('marks the element the caller names instead of the document root', () => {
     mockMatchMedia(false);
     document.documentElement.classList.remove('dark', 'light');
