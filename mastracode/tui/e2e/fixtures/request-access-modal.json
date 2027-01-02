@@ -10,11 +10,11 @@
       "response": {
         "toolCalls": [
           {
-            "id": "call_request_access_e2e",
+            "id": "call_access_refused",
             "name": "request_access",
             "arguments": {
-              "path": "/tmp/mastracode-request-access-e2e",
-              "reason": "Read deterministic request_access e2e fixture outside the project root."
+              "path": "../request-access-e2e",
+              "reason": "First request_access e2e attempt."
             }
           }
         ]
@@ -24,16 +24,16 @@
       "match": {
         "model": "gpt-5.4-mini",
         "endpoint": "chat",
-        "toolCallId": "call_request_access_e2e",
+        "toolCallId": "call_access_refused",
         "hasToolResult": true
       },
       "response": {
         "toolCalls": [
           {
-            "id": "call_request_access_view",
+            "id": "call_view_refused",
             "name": "view",
             "arguments": {
-              "path": "/tmp/mastracode-request-access-e2e/allowed.txt",
+              "path": "../request-access-e2e/allowed.txt",
               "showLineNumbers": true
             }
           }
@@ -44,7 +44,47 @@
       "match": {
         "model": "gpt-5.4-mini",
         "endpoint": "chat",
-        "toolCallId": "call_request_access_view",
+        "toolCallId": "call_view_refused",
+        "hasToolResult": true
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_access_approved",
+            "name": "request_access",
+            "arguments": {
+              "path": "../request-access-e2e",
+              "reason": "Second request_access e2e attempt."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "toolCallId": "call_access_approved",
+        "hasToolResult": true
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_view_approved",
+            "name": "view",
+            "arguments": {
+              "path": "../request-access-e2e/allowed.txt",
+              "showLineNumbers": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "toolCallId": "call_view_approved",
         "hasToolResult": true
       },
       "response": {
