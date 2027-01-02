@@ -13,6 +13,7 @@ import {
   startDeployment,
   TWO_ENGINES,
   until,
+  WITH_PLAIN,
 } from '../test-fixtures/thread-admission.servers';
 import type { Deployment, Server } from '../test-fixtures/thread-admission.servers';
 
@@ -23,7 +24,7 @@ const settled = async (d: Deployment) => {
   expect(d.events('pay-executed')).toHaveLength(1);
 };
 
-describe.concurrent.each(TWO_ENGINES)('%s: turns beside a pending approval', engine => {
+describe.concurrent.each(WITH_PLAIN)('%s: turns beside a pending approval', engine => {
   it('a direct turn started while an approved call runs waits for it and sees its result', async ctx => {
     const d = await startDeployment(ctx, engine);
     const [owner, other] = await d.servers('owner', 'other');
@@ -90,7 +91,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: turns beside a pending approval', eng
   }, 180_000);
 });
 
-describe.concurrent.each(TWO_ENGINES)('%s: a message to a turn parked on an approval', engine => {
+describe.concurrent.each(WITH_PLAIN)('%s: a message to a turn parked on an approval', engine => {
   // #30797: the message waits in storage for the parked turn, not in the server it was sent to or on the bus. One is
   // sent from the server that parked the turn, one from a server that started after it parked and never saw the run;
   // neither starts a turn. Approved from a third server after the first died, the turn takes both once.

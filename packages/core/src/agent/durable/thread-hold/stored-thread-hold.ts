@@ -6,6 +6,7 @@ import { resumesWithNextMessage } from '../../suspended-run-snapshot';
 import type {
   AnnouncedRun,
   HolderAnswer,
+  PickedThreadHold,
   ThreadEntry,
   ThreadHold,
   ThreadHoldOptions,
@@ -15,20 +16,33 @@ import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
 import { isRunRegisteredOnBus } from '../run-registry';
 import { RemoteRunWait } from './remote-run-wait';
 import { agentUsesStorage } from './thread-store-lookup';
-import type { SignalRunAdmissionStore } from './thread-store-lookup';
+import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-store-lookup';
 import { ThreadTurn } from './thread-turn';
 import type { EnteringRun, ThreadTurnMode } from './thread-turn';
 
-export interface DurableThreadHoldOptions extends ThreadHoldOptions {
+export interface StoredThreadHoldOptions extends ThreadHoldOptions {
   store: SignalRunAdmissionStore;
   recoversCrashedHolders: boolean;
 }
 
-/** Durable agents hold a thread through its row in memory storage. */
-export class DurableThreadHold implements ThreadHold {
+/** The class below when `findStore` finds a store, else `fallback`. */
+export function pickStoredHold(
+  options: Omit<StoredThreadHoldOptions, 'store'>,
+  findStore: () => AdmissionAnswer,
+  fallback: () => PickedThreadHold,
+): PickedThreadHold {
+  const holdFor = (store: SignalRunAdmissionStore | undefined) =>
+    store ? new StoredThreadHold({ ...options, store }) : fallback();
+
+  const answer = options.thread.resourceId ? findStore() : undefined;
+  return answer instanceof Promise ? answer.then(holdFor) : holdFor(answer);
+}
+
+/** A run holds its thread through the thread's row in memory storage. */
+export class StoredThreadHold implements ThreadHold {
   readonly usesLease = false;
 
-  constructor(private readonly options: DurableThreadHoldOptions) {}
+  constructor(private readonly options: StoredThreadHoldOptions) {}
 
   get signalsStore(): ThreadSignalsStore | undefined {
     const { store, thread } = this.options;
@@ -56,11 +70,23 @@ export class DurableThreadHold implements ThreadHold {
     return status === 'suspended' || status === 'waiting' ? { runId, status } : undefined;
   }
 
-  async runToStop(): Promise<string | undefined> {
-    const { runtime, thread, store } = this.options;
-    const { pubsub, threadId, resourceId } = thread;
+  async storedRun(): Promise<string | undefined> {
+    const { store, thread } = this.options;
+    const { threadId, resourceId } = thread;
     const [stored, runId] = await Promise.all([store.getThreadById({ threadId }), store.getSignalRun({ threadId })]);
-    if (stored?.resourceId !== resourceId || !runId) return undefined;
+    return stored?.resourceId === resourceId && runId ? runId : undefined;
+  }
+
+  async parkedRun(): Promise<string | undefined> {
+    const [runId, holder] = await Promise.all([this.storedRun(), this.#readHolder()]);
+    return holder?.runId === runId && holder?.status === 'suspended' ? runId : undefined;
+  }
+
+  async runToStop(): Promise<string | undefined> {
+    const { runtime, thread } = this.options;
+    const { pubsub } = thread;
+    const runId = await this.storedRun();
+    if (!runId) return undefined;
 
     // An in-process bus reaches the run only when the run is on that bus too. A run on the lease can still be.
     const isReachable = reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub);
@@ -136,6 +162,33 @@ export class DurableThreadHold implements ThreadHold {
     return new RemoteRunWait(this.options, { runId, store: this.options.store, untilSuspended }).finish();
   }
 
+  async leavesSilently(runId: string): Promise<boolean> {
+    const { store, agent } = this.options;
+    const abortSignal = agent.getMastraInstance?.()?.__shutdownSignal;
+    let liveRunId: string | undefined = runId;
+    let refused = { holderIsLive: true };
+    const readLiveRun = async () => {
+      try {
+        const answer = await this.liveRun();
+        refused = { holderIsLive: true };
+        return answer;
+      } catch {
+        // Then the next wait doesn't begin with a look at the claim, which could end it at once, again and again.
+        refused = { holderIsLive: false };
+        return liveRunId;
+      }
+    };
+    while ((liveRunId = await readLiveRun())) {
+      const target = { runId: liveRunId, store, refused, abortSignal, inBackground: true };
+      const wait = new RemoteRunWait(this.options, target);
+      await wait.finish();
+      if (abortSignal?.aborted || wait.endStatus) return false;
+    }
+    const parkedRunId = await this.parkedRun();
+    // As in `runAhead()`: a failed read starts a new turn.
+    return !parkedRunId || resumesWithNextMessage(agent, parkedRunId).catch(() => true);
+  }
+
   async reserve(runId: string, fromRunId?: string) {
     if (fromRunId) this.options.runtime.leaveStoredThread(this.options.thread, fromRunId);
     return { acquired: true, owner: runId };
@@ -166,7 +219,9 @@ export class DurableThreadHold implements ThreadHold {
       // A failed read counts as an approval, which must not be displaced.
       waitsForNextMessage: holderRunId => resumesWithNextMessage(agent, holderRunId).catch(() => false),
       waitForHolder: (holderRunId, holderIsLive) => {
-        const { abortSignal } = run;
+        // A server that stops hears of nothing any more, not even of the holder's end.
+        const signals = [run.abortSignal, mastra?.__shutdownSignal].filter(signal => signal !== undefined);
+        const abortSignal = AbortSignal.any(signals);
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
         const wait = new RemoteRunWait(this.options, target);
         return runtime.whileAwaiting(
@@ -187,6 +242,7 @@ export class DurableThreadHold implements ThreadHold {
         await store.closeSignalRun({ threadId, runId, consumedIds: [], fence });
         await runtime.announceUnstartedRun(thread, runId);
       },
+      wakeWaitingTurns: () => runtime.announceUnstartedRun(thread, runId),
     };
   }
 

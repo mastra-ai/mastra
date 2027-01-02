@@ -175,7 +175,10 @@ export type StreamInternal = {
   /** @deprecated Use `runScope.get(SKIP_BG_TASK_WAIT_KEY)` from `loop/run-scope-keys`. */
   skipBgTaskWait?: boolean;
   /** @deprecated Use `runScope.get(DRAIN_PENDING_SIGNALS_KEY)` from `loop/run-scope-keys`. */
-  drainPendingSignals?: (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
+  drainPendingSignals?: (
+    runId: string,
+    scope?: 'pending' | 'pre-run',
+  ) => CreatedAgentSignal[] | Promise<CreatedAgentSignal[]>;
   /** @deprecated Use `runScope.get(SUBSCRIBE_PENDING_SIGNALS_KEY)` from `loop/run-scope-keys`. */
   subscribePendingSignals?: (runId: string, listener: PendingSignalListener) => () => void;
   // Signal inputs already stored in the initial message list that still need
@@ -231,6 +234,17 @@ export type LoopConfig<OUTPUT = undefined> = {
   onDeadlineTripwire?: (turn: MessageList) => Promise<void>;
   /** @internal Wraps the output processors that run once the model is done. They also save the reply. */
   whileSavingReply?: <T>(save: () => Promise<T>) => Promise<T>;
+  /**
+   * @internal Lets other servers have the thread. Awaited before the caller sees that the run ended or parked: a
+   * serverless platform stops the process right after.
+   */
+  releaseThread?: (outcome: 'ended' | 'parked') => Promise<void>;
+  /** @internal The stored messages the run has read, kept with its state while it is parked. */
+  consumedSignalIds?: () => string[];
+  /** @internal Kept with the state of a parked run: a workflow or another agent uses its id. */
+  sharesRunId?: boolean;
+  /** @internal Aborts when another server may have the run's thread. The run then fails, unlike after a stop. */
+  claimLost?: AbortSignal;
 };
 
 /**

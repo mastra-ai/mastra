@@ -4,8 +4,15 @@
  * message is answered once. Each server is its own process; see `test-fixtures/thread-admission.servers.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { ENGINES, startDeployment, TWO_ENGINES, until } from '../test-fixtures/thread-admission.servers';
-import type { Deployment, Engine } from '../test-fixtures/thread-admission.servers';
+import {
+  ENGINES,
+  MEMORY,
+  startDeployment,
+  TWO_ENGINES,
+  until,
+  WITH_PLAIN,
+} from '../test-fixtures/thread-admission.servers';
+import type { Deployment, Engine, Server } from '../test-fixtures/thread-admission.servers';
 
 /** A turn whose model call is held open on `owner`, and `cold`, started after it, which runs no steps itself. */
 const turnRunningElsewhere = async (d: Deployment, coldEnv: Record<string, string> = {}) => {
@@ -230,6 +237,77 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message from a server that never sa
     expect(await d.storedCount('SIGNAL_T')).toBe(1);
     expect(await d.pendingSignals()).toEqual([]);
   }, 180_000);
+});
+
+// Nobody can go on with the reply of a plain agent, so a server that is alive answers what was sent to it.
+describe.concurrent('plain: a message right after the server of the running reply was killed', () => {
+  it.for([
+    ['signal', 1],
+    ['signal', 2],
+    ['queue', 1],
+  ] as const)(
+    'sent with %s, is answered once with %i server(s) left',
+    async ([cmd, left], ctx) => {
+      const d = await startDeployment(ctx, 'plain');
+      // Started before the crash: a server that starts after the dead run's claim ended answers at once.
+      const [owner, ...servers] = (await d.servers(...['owner', 'one', 'two'].slice(0, left + 1))) as [Server, Server];
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      await owner.kill();
+
+      const reply = cmd === 'queue' ? 'queued' : 'signal';
+      const sent = await Promise.all(servers.map(server => server.ask({ cmd, text: 'direct: hello' }, reply)));
+      for (const answer of sent) expect(answer.accepted).toMatchObject({ action: 'deliver' });
+
+      servers[0]!.send({ cmd: 'subscribe' });
+      await until(() => servers[0]!.all('sub').some(event => event.status === 'success'), 'the answer to succeed');
+      await until(async () => (await d.threadRun()) === null, 'the thread to be free');
+      await new Promise(resolve => setTimeout(resolve, 3_000));
+      expect(d.events('model-open', 'B')).toHaveLength(1);
+      expect(await d.storedCount('B aPaid', 'assistant')).toBe(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    },
+    180_000,
+  );
+});
+
+// #31255, #33039: a message queued on one server joined the turn of another, and could overtake one queued before it.
+describe.concurrent.each(WITH_PLAIN)('%s: messages queued on several servers that follow the thread', engine => {
+  it.for(['ends', 'is stopped', 'is approved'])(
+    'each get a turn of their own, in order, once the running turn %s',
+    async (ending, ctx) => {
+      const d = await startDeployment(ctx, engine, MEMORY['a function']);
+      const servers = await d.servers('one', 'two', 'three');
+      const [one, two, three] = servers as [Server, Server, Server];
+      for (const server of servers) await server.ask({ cmd: 'subscribe' }, 'sub');
+      const isApproval = ending === 'is approved';
+      if (!isApproval) d.hold('first');
+      const parked = isApproval
+        ? await one.ask({ cmd: 'park', text: 'pay: the invoice' }, 'parked')
+        : await one.ask({ cmd: 'stream', text: 'name: my name is Arthur' }, 'started');
+      await d.opened(isApproval ? 'A-ask' : 'first');
+
+      for (const [server, text] of [
+        [two, 'queued: and then?'],
+        [three, 'direct: hello'],
+        [one, 'look: a later turn'],
+      ] as const) {
+        expect((await server.ask({ cmd: 'queue', text }, 'queued')).error).toBeUndefined();
+      }
+      expect(d.events('model-open')).toHaveLength(1);
+      if (ending === 'ends') d.release('first');
+      else if (ending === 'is stopped') await two.ask({ cmd: 'abort', ...d.thread }, 'abort');
+      else await three.ask({ cmd: 'approve', runId: parked.runId }, 'approved');
+
+      const later = () => d.events('model-open').filter(call => ['Q', 'B', 'L'].includes(call.who));
+      await until(() => later().length >= 3, 'the three turns');
+      await until(async () => (await d.threadRun()) === null, 'the thread to be free');
+      expect(later().map(call => call.who)).toEqual(['Q', 'B', 'L']);
+      expect(await d.pendingSignals()).toEqual([]);
+    },
+    240_000,
+  );
 });
 
 describe.concurrent.each(TWO_ENGINES)('%s: a message queued from another server', engine => {

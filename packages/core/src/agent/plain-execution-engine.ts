@@ -1,5 +1,6 @@
 import { MastraError, ErrorDomain, ErrorCategory } from '../error';
 import { EventEmitterPubSub } from '../events/event-emitter';
+import { NoopLeaseProvider } from '../events/pubsub';
 import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
@@ -12,6 +13,9 @@ import type { RunFence } from '../storage/run-fencing';
 import { matchesRunFence } from '../storage/run-fencing';
 import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import { waitForSuspendedSnapshot } from '../workflows/utils';
+import { EXECUTION_CONFLICT_ERROR_ID, ExecutionFence } from './durable/execution-fence';
+import { pickStoredHold } from './durable/thread-hold/stored-thread-hold';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import { AgentExecutionEngine } from './execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from './execution-engine';
 import type { AgentStreamBus } from './streams/bus';
@@ -19,6 +23,8 @@ import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
 import type { AgentRunRecord } from './streams/run-records';
 import { readAgentRunRecord } from './streams/run-records';
+import { getSuspendedAt } from './suspended-run-snapshot';
+import type { PickedThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 import { agentThreadStreamRuntime } from './thread-stream-runtime';
 
 /**
@@ -38,7 +44,7 @@ export const AGENT_RESUME_CLAIM_STALE_MS = 60_000;
 /** How often a running resume renews its claim lease. Several renewals fit in one stale window. */
 const AGENT_RESUME_CLAIM_RENEW_MS = AGENT_RESUME_CLAIM_STALE_MS / 4;
 
-function runIdAlreadyClaimedError({ agentName, runId }: { agentName: string; runId: string }): MastraError {
+export function runIdAlreadyClaimedError({ agentName, runId }: { agentName: string; runId: string }): MastraError {
   return new MastraError({
     id: 'AGENT_RUN_ID_ALREADY_CLAIMED',
     domain: ErrorDomain.AGENT,
@@ -210,6 +216,78 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
   getPublishedRunOwner(runId: string): AgentRunOwner | undefined {
     const run = this.#publishedRuns.get(runId);
     return run ? { resourceId: run.resourceId, threadId: run.threadId } : undefined;
+  }
+
+  override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): PickedThreadHold {
+    // A crashed durable run on the thread is recovered under the same setting as for a durable agent.
+    const recoversCrashedHolders = this.mastra?.recoveryConfig?.durableAgents === 'auto';
+    // Storage only lets the owner of a thread have it. Old threads can be stored without one.
+    const unlessUnowned = async (found: AdmissionAnswer) => {
+      const store = await found;
+      const thread = await store?.getThreadById({ threadId: options.thread.threadId }).catch(() => null);
+      return thread && !thread.resourceId ? undefined : store;
+    };
+    const findOwnedStore = () => {
+      const found = findStore();
+      return found && unlessUnowned(found);
+    };
+    return pickStoredHold({ ...options, recoversCrashedHolders }, findOwnedStore, () =>
+      super.threadHold(options, findStore),
+    );
+  }
+
+  /** Claims a run whose thread storage holds. Other servers tell by the claim whether the run is alive. */
+  async claimRun(runId: string, logger: IMastraLogger, keepTrying?: () => Promise<boolean>): Promise<ExecutionFence> {
+    return ExecutionFence.claim({
+      // Never used: such storage always keeps run claims.
+      leaseProvider: NoopLeaseProvider,
+      workflowsStore: await this.workflowsStore(this.mastra),
+      agentId: this.id,
+      runId,
+      mode: 'acquire',
+      logger,
+      keepTrying,
+      survivesOutage: true,
+    });
+  }
+
+  async isRunParked(runId: string): Promise<boolean> {
+    const workflowsStore = await this.workflowsStore(this.mastra);
+    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+    return status === 'suspended';
+  }
+
+  /** As `claimRun`, for a resume. Rejects with `AGENT_RESUME_ALREADY_CLAIMED` when another resume has the run. */
+  async claimParkedRun(
+    logger: IMastraLogger,
+    resume: { agentName: string; method: string; runId: string; toolCallId?: string },
+  ): Promise<ExecutionFence> {
+    const { runId } = resume;
+    try {
+      // A run that just parked still has its claim for a moment. Another resume changes its status first.
+      return await this.claimRun(runId, logger, () => this.isRunParked(runId));
+    } catch (error) {
+      const isTaken = error instanceof MastraError && error.id === EXECUTION_CONFLICT_ERROR_ID;
+      throw isTaken ? alreadyClaimedResumeError(resume) : error;
+    }
+  }
+
+  /**
+   * A run saves its suspension twice, and gives up its claim after the second save. So a resume that waited for the
+   * claim can have read the first one. Rejects when another resume answered the suspension meanwhile.
+   */
+  async latestSaveOf(
+    snapshot: WorkflowRunState,
+    resume: { agentName: string; method: string; runId: string; toolCallId?: string },
+  ): Promise<WorkflowRunState> {
+    const workflowsStore = await this.workflowsStore(this.mastra);
+    const latest = await workflowsStore?.loadWorkflowSnapshot({
+      workflowName: AGENTIC_LOOP_WORKFLOW_ID,
+      runId: resume.runId,
+    });
+    if (latest?.timestamp === snapshot.timestamp) return snapshot;
+    if (!latest || getSuspendedAt(latest) !== getSuspendedAt(snapshot)) throw alreadyClaimedResumeError(resume);
+    return latest;
   }
 
   /** In-memory Mastra a standalone agent falls back to for storage, built on first use. */

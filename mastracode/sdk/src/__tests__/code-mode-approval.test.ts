@@ -260,7 +260,11 @@ describe('experimental Code Mode setting', () => {
     expect(off.offeredTools()[0]).not.toContain('execute');
     for (const stop of stops.splice(0).reverse()) await stop();
     mock.clearRequests();
-    rmSync(path.join(directory, 'mastra.db'), { force: true });
+    // shutdown() leaves the caller's store open, so its WAL is still there, and the title is still being saved. A new
+    // database that finds that WAL reads it as its own and is corrupt.
+    for (const file of ['mastra.db', 'mastra.db-wal', 'mastra.db-shm']) {
+      rmSync(path.join(directory, file), { force: true });
+    }
 
     const overridden = await startSession({ setting: true, config: false });
     await overridden.send(() => 'decline');

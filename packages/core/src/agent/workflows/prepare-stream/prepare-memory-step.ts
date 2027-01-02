@@ -16,6 +16,7 @@ import type { InnerAgentExecutionOptions } from '../../agent.types';
 import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
 import { assertThreadOwnedByResource } from '../../memory-thread-ownership';
 import { MessageList } from '../../message-list';
+import type { StoredPlainRun } from '../../thread-hold/stored-plain-run';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -42,6 +43,7 @@ interface PrepareMemoryStepOptions<OUTPUT = undefined> {
   memory?: MastraMemory;
   isResume?: boolean;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
+  storedRun?: StoredPlainRun;
   runScope: PrepareStreamRunScope<OUTPUT>;
 }
 
@@ -58,6 +60,7 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
   memory,
   isResume,
   authorizeMemory,
+  storedRun,
   runScope,
 }: PrepareMemoryStepOptions<OUTPUT>) {
   return createStep({
@@ -199,6 +202,14 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
         throw error;
       }
 
+      // A resume already has its thread, and a read-only run never takes it.
+      if (storedRun?.needsThread && !isResume && !memoryConfig?.readOnly) {
+        // Before the input processors read the history, and before the messages are added: they are dated then.
+        const hadToWait = await storedRun.enter('start');
+        // The run ahead may have changed the working memory on the thread.
+        if (hadToWait) threadObject = (await memory.getThreadById({ threadId: thread.id })) ?? threadObject;
+      }
+
       const memoryRunState = new MemoryRunState({
         memory,
         threadId: thread.id,
@@ -218,6 +229,8 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
 
       // Add user messages - memory processors will handle history/semantic recall/working memory
       messageList.add(options.messages, 'input');
+      // Before the input processors, which can remove a message.
+      storedRun?.addInput(messageList.get.input.db().map(message => message.id));
       const initialSignalEchoes = getInitialSignalEchoes(messageList);
 
       // Skip input processors during resume — the messageList has no user messages

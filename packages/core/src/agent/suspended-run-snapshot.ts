@@ -1,3 +1,4 @@
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
 import { findLatestSuspendedAutoResume } from '../loop/suspended-run-auto-resume';
 import type { WorkflowRunState } from '../workflows/types';
 import type { Agent, AgentRunToolCall } from './agent';
@@ -41,10 +42,12 @@ export function getSnapshotAgentVersionId(existingSnapshot: WorkflowRunState | n
   return undefined;
 }
 
-/** Whether a parked durable run resumes with the thread's next message (`autoResumeSuspendedTools`). */
+/** Whether a parked run resumes with the thread's next message (`autoResumeSuspendedTools`). */
 export async function resumesWithNextMessage(agent: Agent<any, any, any, any>, runId: string): Promise<boolean> {
   const workflowsStore = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
-  const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+  const snapshot =
+    (await workflowsStore?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) ??
+    (await workflowsStore?.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId }));
   const input = (snapshot?.context as Record<string, any> | undefined)?.input;
 
   const autoResume = findLatestSuspendedAutoResume(snapshot) ?? input?.options?.autoResumeSuspendedTools;
@@ -170,6 +173,33 @@ export function getSnapshotScopes(
     });
   }
   return undefined;
+}
+
+/** Tells the suspensions of a plain run apart: every save of one has the same time, and the next one a new time. */
+export function getSuspendedAt(snapshot: WorkflowRunState): number | undefined {
+  const steps = Object.values(snapshot.context as Record<string, any>);
+  return steps.find(step => step?.status === 'suspended')?.suspendedAt;
+}
+
+function getSuspendPayloads(snapshot: WorkflowRunState | null | undefined): Record<string, any>[] {
+  const steps = Object.values((snapshot?.context ?? {}) as Record<string, any>);
+  return steps
+    .filter(step => step?.status === 'suspended' && step.suspendPayload)
+    .flatMap(({ suspendPayload }) => [
+      suspendPayload,
+      // Several tool calls can be parked, each since another moment.
+      ...getSuspendedForeachIterations(suspendPayload).map(iteration => iteration.suspendPayload),
+    ]);
+}
+
+/** The stored messages a parked plain run had read. */
+export function getSnapshotConsumedSignalIds(snapshot: WorkflowRunState | null | undefined): string[] {
+  return [...new Set(getSuspendPayloads(snapshot).flatMap(payload => payload.__consumedSignalIds ?? []))];
+}
+
+/** Whether a parked plain run takes the lease because a workflow or another agent uses its id. */
+export function getSnapshotSharesRunId(snapshot: WorkflowRunState | null | undefined): boolean {
+  return getSuspendPayloads(snapshot).some(payload => payload.__sharesRunId === true);
 }
 
 /** The run-level `returnScorerData` a suspended run started with, persisted beside its stream state. */

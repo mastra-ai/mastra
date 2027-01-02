@@ -271,7 +271,7 @@ describe.each([false, true])('a message after a parked prompt, durable=%s', dura
 });
 
 describe.each([false, true])('another run that overlaps the prompt, durable=%s', durable => {
-  /** Start the other run while the session's run is still streaming, then let the session's run park. */
+  /** Call the other agent while the session's run is still streaming. Its run starts once the session's run parks. */
   async function overlapThenPark(id: string) {
     const harness = await createHarness(id, durable, { overlap: true });
     const parked = harness.park();
@@ -280,9 +280,9 @@ describe.each([false, true])('another run that overlaps the prompt, durable=%s',
       thread: harness.threadId,
       resource: harness.resourceId,
     });
-    await vi.waitFor(() => expect(harness.otherPrompts).toHaveLength(1));
     harness.sessionModel.open();
     await parked;
+    await vi.waitFor(() => expect(harness.otherPrompts).toHaveLength(1));
     harness.otherModel.open();
     expect(await other).toBe('checked');
     await vi.waitFor(() => expect(harness.runEnds()).toEqual(['suspended', 'complete']));

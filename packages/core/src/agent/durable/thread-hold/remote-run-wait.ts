@@ -13,17 +13,21 @@ interface RemoteRunWaitTarget {
   refused?: { holderIsLive: boolean };
   /** Ends the wait when the caller gives up. */
   abortSignal?: AbortSignal;
+  /** Nobody waits for the outcome, so the process may exit meanwhile. */
+  inBackground?: boolean;
 }
 
 /**
  * One wait for a run that holds its thread through storage. The run can end, park, or lose the thread to another.
- * Events only make it faster: without them, it still looks at the thread at least every `AGENT_LEASE_TTL_MS`.
+ * Events only make it faster: without them, it still looks at the thread when the run's claim ends, and at least every
+ * `AGENT_LEASE_TTL_MS`.
  */
 export class RemoteRunWait {
   #outcome: 'ended' | 'suspended' = 'ended';
   #settled = false;
   #settle!: () => void;
   #timer?: ReturnType<typeof setTimeout>;
+  #nextLookAt = Infinity;
   #hasParked = false;
   #checking = false;
   #checkAgain = false;
@@ -120,13 +124,21 @@ export class RemoteRunWait {
     this.#checking = false;
   }
 
-  #scheduleRecheck(): void {
-    if (this.#settled) return;
-    this.#timer = setTimeout(() => void this.#recheck(), AGENT_LEASE_TTL_MS);
+  /** Keeps an earlier look. A wrong clock of the store only moves the look: the store decides who is alive. */
+  #scheduleRecheck(inMs = AGENT_LEASE_TTL_MS): void {
+    const delay = Math.min(Math.max(inMs, AGENT_LEASE_RENEW_INTERVAL_MS), AGENT_LEASE_TTL_MS);
+    const lookAt = Date.now() + delay;
+    if (this.#settled || lookAt >= this.#nextLookAt) return;
+
+    this.#nextLookAt = lookAt;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => void this.#recheck(), delay);
+    if (this.target.inBackground) this.#timer.unref?.();
   }
 
   async #recheck(): Promise<void> {
     // Before the reads, so that slow ones don't delay it.
+    this.#nextLookAt = Infinity;
     this.#scheduleRecheck();
     const hasLeft = await this.#hasLeft(true);
     if (hasLeft) this.#leave();
@@ -154,7 +166,9 @@ export class RemoteRunWait {
   /** A claim that can't be read says nothing. */
   async #claimIsGone(): Promise<boolean> {
     const { runtime, agent } = this.options;
-    const claim = await runtime.readRunClaimInTime({ agent, runId: this.target.runId });
+    const claim = await runtime.readRunClaimInTime({ agent, runId: this.target.runId }, leaseExpiresAt =>
+      this.#scheduleRecheck(leaseExpiresAt.getTime() - Date.now()),
+    );
     return claim === 'released' || claim === 'unfenced';
   }
 

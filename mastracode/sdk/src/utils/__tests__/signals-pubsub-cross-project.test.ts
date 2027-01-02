@@ -1,6 +1,6 @@
 /**
  * Mastra Code runs one process per project, and every process shares one
- * database, so one notification store. Any process's dispatcher can pick up
+ * database, so one notification store and the threads. Any process's dispatcher can pick up
  * another project's notification. Before this fix each project coordinated
  * runs only inside its own socket directory, so that process saw the thread as
  * idle and started a second run on a thread that was already working in its
@@ -9,6 +9,7 @@
  * These tests use the real Unix-socket pubsub with two different resources.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
 
 import { Agent } from '@mastra/core/agent';
 import type { Session } from '@mastra/core/agent-controller';
@@ -20,6 +21,8 @@ import {
 } from '@mastra/core/notifications';
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
+import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
 import { convertArrayToReadableStream, MockLanguageModelV3 } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -154,6 +157,7 @@ function createProject(
   });
 
   const pubsub = createSignalsPubSub(resourceId, { rootDir });
+  const database = new LibSQLStore({ id: `${name}-database`, url: `file:${path.join(rootDir, 'mastra.db')}` });
   const dispatcher = createResourceNotificationDispatcher({
     getMastra: () => mastra,
     getSessionScopes: async () =>
@@ -169,6 +173,7 @@ function createProject(
     instructions: 'Test',
     model,
     tools: { slowTool },
+    memory: new Memory({ storage: database }),
     ...(withDispatch
       ? {
           // Mastra Code's delivery policy (`notifications` in index.ts), without the stream options.
@@ -200,7 +205,7 @@ function createProject(
     logger: false,
     agents: { [AGENT_ID]: agent },
     pubsub,
-    storage: new MastraCompositeStore({ id: `${name}-storage`, domains: { notifications } }),
+    storage: new MastraCompositeStore({ id: `${name}-storage`, default: database, domains: { notifications } }),
   });
   cleanups.push(async () => {
     await dispatcher.stop();

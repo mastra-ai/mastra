@@ -12,6 +12,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__abortThreadStreamAcrossProcesses',
   '__authorizeQueuedTurn',
   '__closeParkedRunSignals',
+  '__endParkedPlainRun',
   '__findThreadStore',
   '__getDrainPendingSignals',
   '__getEnqueuePendingSignal',

@@ -1,8 +1,8 @@
 import type { AnnouncedRun, ThreadHold, ThreadHoldOptions } from './thread-hold';
 
 /**
- * Legacy: a run holds its thread with a lease in PubSub. Only for plain agents, calls without a `resourceId`, and
- * stores that can't hold threads. Build new features on `DurableThreadHold`.
+ * Legacy: a run holds its thread with a lease in PubSub. Only for Inngest agents, calls without a `resourceId`, and
+ * stores that can't hold threads. Build new features on `StoredThreadHold`.
  */
 export class LeaseThreadHold implements ThreadHold {
   readonly usesLease = true;
@@ -24,6 +24,14 @@ export class LeaseThreadHold implements ThreadHold {
   runToStop() {
     const { runtime, thread } = this.options;
     return runtime.getThreadLeaseOwnerRunId(thread.pubsub, thread);
+  }
+
+  async storedRun() {
+    return undefined;
+  }
+
+  async parkedRun() {
+    return undefined;
   }
 
   holdsThread(run: AnnouncedRun): Promise<boolean> {

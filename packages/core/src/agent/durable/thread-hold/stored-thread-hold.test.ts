@@ -19,7 +19,7 @@ import { agentThreadStreamKey } from '../../thread-stream-topic';
 import { DurableStepIds } from '../constants';
 import { DefaultAgentExecutionEngine } from '../execution-engine';
 import { ExecutionFence } from '../execution-fence';
-import { DurableThreadHold } from './durable-thread-hold';
+import { StoredThreadHold } from './stored-thread-hold';
 import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-store-lookup';
 
 const threadId = 'thread';
@@ -89,7 +89,7 @@ describe('how a durable agent holds a thread', () => {
   it('is picked at once when the store is known, and is always the lease without a resource', async () => {
     const { pick, store } = await setup();
 
-    expect(pick(() => store)).toBeInstanceOf(DurableThreadHold);
+    expect(pick(() => store)).toBeInstanceOf(StoredThreadHold);
     expect(pick(() => undefined)).toBeInstanceOf(LeaseThreadHold);
 
     const findStore = vi.fn(() => store);
@@ -100,7 +100,7 @@ describe('how a durable agent holds a thread', () => {
   it('is picked once storage has answered, and not at all when storage fails', async () => {
     const { pick, store } = await setup();
 
-    expect(await pick(async () => store)).toBeInstanceOf(DurableThreadHold);
+    expect(await pick(async () => store)).toBeInstanceOf(StoredThreadHold);
     expect(await pick(async () => undefined)).toBeInstanceOf(LeaseThreadHold);
 
     const failing = async () => {

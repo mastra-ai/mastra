@@ -28,6 +28,10 @@ export interface ThreadHold {
   liveRun(): Promise<string | undefined>;
   /** The run a "stop" from this server should reach. Rejects when it can't be read. */
   runToStop(): Promise<string | undefined>;
+  /** The run that storage names on the thread, whatever its state, if the thread belongs to the resource. */
+  storedRun(): Promise<string | undefined>;
+  /** The run that is parked on the thread in storage. Its server may be gone. */
+  parkedRun(): Promise<string | undefined>;
   /** Whether a run that another server announced has the thread now. */
   holdsThread(run: AnnouncedRun): Promise<boolean>;
 
@@ -38,6 +42,8 @@ export interface ThreadHold {
   sendToHolder(message: ThreadMessage): Promise<HolderAnswer | undefined> | undefined;
   /** Waits until a run of another server ends or gives up the thread. */
   waitForRun(runId: string, untilSuspended?: boolean): Promise<'ended' | 'suspended'>;
+  /** Waits in the background until the thread is free. Resolves `false` when a live server starts what waits on it. */
+  leavesSilently?(runId: string): Promise<boolean>;
 
   /**
    * Reserves the thread for a run about to start here. Without a lease, the run only takes it when it enters.
@@ -59,10 +65,12 @@ export interface HeldThread {
 
 export interface ThreadEntry {
   hold: ThreadHold;
-  /** Resolves once the thread is this run's. */
-  enter(): Promise<void>;
+  /** Resolves once the thread is this run's, with whether another run had it first. */
+  enter(): Promise<boolean>;
   /** Gives the thread back when the run entered and then failed before it started. */
   leave(): Promise<void>;
+  /** Makes turns that wait for the thread look at it again, when the run is not registered to announce its end. */
+  wakeWaitingTurns(): Promise<void>;
 }
 
 export interface AnnouncedRun {

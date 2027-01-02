@@ -1479,7 +1479,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const interruption = new AbortController();
       let interruptionOutcome: SpanTermination = { outcome: 'interrupted', stopReason: 'signal_received' };
       let interruptible = false;
+      let queuedDuringRead = false;
       const stopListening = subscribePendingSignals?.(runId, signals => {
+        queuedDuringRead = true;
         if (interruptible && !options?.abortSignal?.aborted && !interruption.signal.aborted) {
           interruptionOutcome = {
             outcome: 'interrupted',
@@ -1761,12 +1763,26 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // Pre-run signals join the first request, as before. After the first request, signals
       // queued since the loop's last drain join this one: they arrived before this step
       // subscribed, so they could not interrupt it, and this is the request they would restart.
-      const queuedSignals = [
-        ...((inputData.output?.steps?.length ?? 0) === 0 ? (drainPendingSignals?.(runId, 'pre-run') ?? []) : []),
-        ...(currentIteration > 1 ? (drainPendingSignals?.(runId, 'pending') ?? []) : []),
-      ];
-      if (queuedSignals.length) currentMessageId = rotateLoopResponseMessageId();
-      for (const signal of queuedSignals) safeEnqueue(controller, messageList.addSignal(signal).toDataPart());
+      const signalScopes: ('pending' | 'pre-run')[] = [];
+      if ((inputData.output?.steps?.length ?? 0) === 0) signalScopes.push('pre-run');
+      if (currentIteration > 1) signalScopes.push('pending');
+
+      let hasQueuedSignals = false;
+      for (const scope of signalScopes) {
+        do {
+          queuedDuringRead = false;
+          const drained = drainPendingSignals?.(runId, scope) ?? [];
+          // Only a promise is awaited: signals taken from memory must reach the message list before anything else runs.
+          const queuedSignals = Array.isArray(drained) ? drained : await drained;
+          if (queuedSignals.length && !hasQueuedSignals) {
+            hasQueuedSignals = true;
+            currentMessageId = rotateLoopResponseMessageId();
+          }
+          // Before the next read: these are consumed, so a deadline during that read must find them in the list.
+          for (const signal of queuedSignals) safeEnqueue(controller, messageList.addSignal(signal).toDataPart());
+          // It can have come too late for the read, and it could not interrupt the request yet.
+        } while (queuedDuringRead);
+      }
       // Subscribed before the drain above, so nothing queued in between is missed.
       interruptible = true;
       processorPartCounts = new Map(

@@ -2075,7 +2075,7 @@ describe.each<OwnershipBackend>(['storage', 'lease'])(
       expect(await fence.settle(async () => {})).toBe('orphaned');
 
       await vi.waitFor(() => expect(errors).toHaveLength(1));
-      expect(errors[0].data.error.message).toContain(`Durable run ${runId} lost its execution lease`);
+      expect(errors[0].data.error.message).toContain(`Run ${runId} lost its execution lease`);
       const workflows = (await storage.getStore('workflows'))!;
       expect(await workflows.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP })).not.toBeNull();
       expect(await assistantText(memory)).not.toContain('answer written without a lease');
@@ -2134,7 +2134,7 @@ describe.each<OwnershipBackend>(['storage', 'lease'])(
         await fence.whenSettled;
         await vi.waitFor(() => expect(errors).toHaveLength(1));
         expect(errors[0].data.error.message).toContain(
-          `Durable run ${runId}: could not verify that this execution still owns the run`,
+          `Run ${runId}: could not verify that this execution still owns the run`,
         );
         const { messages } = await memory.recall({ threadId: THREAD, resourceId: RESOURCE });
         const metadata = messages.map(message => message.content.metadata ?? {});
@@ -2386,7 +2386,7 @@ describe.each<OwnershipBackend>(['storage', 'lease'])(
           // Before any recovery, the lost execution reports the lost lease,
           // which ends generate() and runs its cleanup.
           await endLostExecution();
-          await expect(generated).rejects.toThrow(`Durable run ${runId} lost its execution lease`);
+          await expect(generated).rejects.toThrow(`Run ${runId} lost its execution lease`);
         }
 
         const recovered = await durableAgent.recover(runId, { force: true });

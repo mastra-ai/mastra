@@ -76,20 +76,26 @@ Storage-backed fencing rejects stale writes; invocation cancellation also asks c
 
 ## Holding a thread through storage
 
-Files: `../thread-hold/` (the interface and the legacy lease) and `thread-hold/`: `durable-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-store-lookup.ts` (which stores can do it).
+Files: `../thread-hold/` (the interface, the legacy lease and `stored-plain-run.ts`) and `thread-hold/`: `stored-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-store-lookup.ts` (which stores can do it).
 
-Durable and evented runs hold their thread through its row in memory storage, where the store supports it:
+Runs of plain, durable and evented agents hold their thread through its row in memory storage, where the store supports it:
 
 - `signalRunId` on the row names the run that has the thread. `tryAdmitSignalRun` sets it in one atomic step, and the run clears it when it ends.
 - That run's ownership claim says whether it is alive. It has no second heartbeat.
 - After a crash, the next run waits for the claim to expire. It then recovers the crashed run or takes over the thread.
 - A takeover raises the old run's memory fence, so the store rejects its late writes.
 
+A plain run takes the same ownership claim, for its thread only. It saves no checkpoints while it runs, so a crashed one is never recovered: the next run takes the thread over. It gives the thread back once its reply is saved, before the caller's `onFinish`. A parked one keeps the row and gives up the claim. When storage can't be reached it goes on, since stopping would only lose the reply: it stops once storage says that another run took it over. Until its next renewal its claim may have expired, so its own server treats it as live (`ExecutionFence.isSurvivingHere`).
+
+A message for a plain run of another server is stored for it. If that server crashed, the run never reads it, so the sender's server waits for the claim to end and then starts the message's turn.
+
+Where storage can't hold threads, and on old threads without a `resourceId`, runs take the thread lease. Inngest agents always do.
+
 ## Thread lease
 
 File: `../thread-stream-runtime.ts`.
 
-Legacy. It remains for plain agents and for setups where storage can't hold threads yet. Build new features on durable agents.
+Legacy. It remains for setups where storage can't hold threads yet, and for Inngest agents. Build new features on holding threads through storage.
 
 Thread-bound runs (signals, `subscribeToThread`, idle wakes) allow at most one active run per memory thread across processes. A message for a busy thread is folded into the running run or queued behind it instead of starting a competing run.
 

@@ -71,7 +71,7 @@ export function maySignalsBeStored(agent: unknown, requestContext?: RequestConte
   if (typeof owner?.__usesSharedRunLog !== 'function') return false;
   // Only the run's request context tells which memory a function returns.
   const hasFunctionMemory = owner.hasOwnMemory?.() && owner.__hasFixedMemory?.() === false;
-  if (hasFunctionMemory) return owner.__hasDurableExecution?.() === true;
+  if (hasFunctionMemory) return owner.__hasDurableExecution?.() === true || owner.__findThreadStore?.() !== undefined;
 
   const store = owner.__findThreadStore?.();
   const isKnown = !(store instanceof Promise);

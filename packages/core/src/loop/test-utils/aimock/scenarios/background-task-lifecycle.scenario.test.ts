@@ -1187,7 +1187,7 @@ describeForAllEngines(
         expect({ status: settled.status, error: settled.error?.message }).toEqual({
           status: 'failed',
           // DURABLE_AGENT_EXECUTION_SUPERSEDED
-          error: expect.stringContaining(`Durable run ${started.runId} lost its execution lease`),
+          error: expect.stringContaining(`Run ${started.runId} lost its execution lease`),
         });
         expect(settled.suspendPayload).toBeUndefined();
         expect((await storedToolCall(memory, thread)).suspended).toBeUndefined();
@@ -1256,7 +1256,7 @@ describeForAllEngines(
           () => manager.getTask(taskId),
           (t: any) => t?.status !== 'pending' && t?.status !== 'running',
         )) as any;
-        const unverified = `Durable run ${started.runId}: could not verify that this execution still owns the run`;
+        const unverified = `Run ${started.runId}: could not verify that this execution still owns the run`;
         expect({ status: settled.status, error: settled.error?.message }).toEqual({
           status: 'failed',
           // DURABLE_AGENT_EXECUTION_UNVERIFIED
@@ -1475,7 +1475,7 @@ describeForAllEngines(
           expect({ status: settled.status, error: settled.error?.message }).toEqual({
             status: 'failed',
             // DURABLE_AGENT_EXECUTION_SUPERSEDED
-            error: expect.stringContaining(`Durable run ${run.runId} lost its execution lease`),
+            error: expect.stringContaining(`Run ${run.runId} lost its execution lease`),
           });
           expect(settled.suspendPayload).toBeUndefined();
           expect((await storedToolCall(run.memory, run.thread)).suspended).toBeUndefined();
@@ -1621,7 +1621,7 @@ describeForAllEngines(
           expect({ status: settled.status, error: settled.error?.message }).toEqual({
             status: 'failed',
             // DURABLE_AGENT_EXECUTION_SUPERSEDED
-            error: expect.stringContaining(`Durable run ${run.runId} lost its execution lease`),
+            error: expect.stringContaining(`Run ${run.runId} lost its execution lease`),
           });
           expect(settled.suspendPayload).toBeUndefined();
           expect((await storedToolCall(run.memory, run.thread)).suspended).toBeUndefined();
@@ -1699,7 +1699,7 @@ describeForAllEngines(
           expect({ status: settled.status, error: settled.error?.message }).toEqual({
             status: 'failed',
             // DURABLE_AGENT_EXECUTION_SUPERSEDED
-            error: expect.stringContaining(`Durable run ${run.runId} lost its execution lease`),
+            error: expect.stringContaining(`Run ${run.runId} lost its execution lease`),
           });
           expect(settled.suspendPayload).toBeUndefined();
           expect((await storedToolCall(run.memory, run.thread)).suspended).toBeUndefined();

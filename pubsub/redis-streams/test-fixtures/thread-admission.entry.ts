@@ -1,7 +1,7 @@
 /**
  * One server of a deployment sharing Postgres and Redis, for the `thread-*.test.ts` files. Every server
- * registers the same durable agents `support` and `billing` (ENGINE: `default-off`, `default-auto` or `evented`) on
- * one thread, and `plain`, which is not durable. Commands go to `support` unless `stream`, `subscribe` or `history`
+ * registers the same agents `support` and `billing` (ENGINE: `default-off`, `default-auto` or `evented`, or `plain` for
+ * agents that aren't durable) on one thread, and `plain`, which is never durable. Commands go to `support` unless `stream`, `subscribe` or `history`
  * names another `agent`; with `noResource`, those three name the thread by its id alone.
  *
  * The test drives it with newline-delimited JSON commands on stdin and reads newline-delimited JSON events on stdout
@@ -75,7 +75,7 @@ import { z } from 'zod';
 import { RedisStreamsPubSub } from '../src/index.ts';
 
 const env = process.env;
-const engine = env.ENGINE as 'default-off' | 'default-auto' | 'evented';
+const engine = env.ENGINE as 'default-off' | 'default-auto' | 'evented' | 'plain';
 const dir = env.DIR!;
 const target = { resourceId: env.RESOURCE!, threadId: env.THREAD! };
 const memory = { thread: env.THREAD!, resource: env.RESOURCE! };
@@ -507,7 +507,7 @@ const agentOf = (id: string) =>
           ],
         }
       : {}),
-    durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
+    ...(engine === 'plain' ? {} : { durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' } }),
   });
 const agent = agentOf('support');
 const billing = agentOf('billing');

@@ -1,7 +1,10 @@
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../../../loop/loop-builder';
 import type { WorkflowsStorage } from '../../../storage';
 import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../../workflows/constants';
 import type { WorkflowRunState } from '../../../workflows/types';
+import { getSnapshotConsumedSignalIds } from '../../suspended-run-snapshot';
 import { DurableStepIds } from '../constants';
+import { ExecutionFence } from '../execution-fence';
 import { readConsumedSignalIds, savedWorkflowState } from '../stored-signal-drain';
 import type { DurableAgenticWorkflowInput } from '../types';
 
@@ -15,21 +18,32 @@ export async function loadThreadHolder(workflowsStore: WorkflowsStorage, runId: 
   // Not read together with the snapshot, which could then be older than the claim's release.
   const claim = await workflowsStore.getRunOwnership({ runId });
   const generation = claim?.generation ?? 0;
-  if (claim?.live) return { runId, generation, status: 'live' };
+  if (claim?.live || ExecutionFence.isSurvivingHere(runId)) return { runId, generation, status: 'live' };
 
   // Most stopped holders wait for an approval, which the status alone tells.
   const savedStatus = await workflowsStore.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
   if (savedStatus === 'suspended') return { runId, generation, status: 'parked' };
 
   const snapshot = await loadLoopSnapshot(workflowsStore, runId);
-  const status = stoppedStatus(snapshot);
+  const status = await loadStoppedStatus(workflowsStore, runId, snapshot);
   if (status !== 'crashed') return { runId, generation, status };
 
   return { runId, generation, status, agentId: savedRunInput(snapshot)!.agentId };
 }
 
-export function stoppedStatus(snapshot: WorkflowRunState | null): Exclude<ThreadHolder['status'], 'live'> {
-  if (!snapshot) return 'abandoned-before-checkpoint';
+/** `snapshot` is the durable loop's. A run without one can be a plain agent's, which only saves that it is parked. */
+export async function loadStoppedStatus(
+  workflowsStore: WorkflowsStorage,
+  runId: string,
+  snapshot: WorkflowRunState | null,
+): Promise<Exclude<ThreadHolder['status'], 'live'>> {
+  if (snapshot) return stoppedStatus(snapshot);
+
+  const plainStatus = await workflowsStore.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+  return plainStatus === 'suspended' ? 'parked' : 'abandoned-before-checkpoint';
+}
+
+function stoppedStatus(snapshot: WorkflowRunState): Exclude<ThreadHolder['status'], 'live'> {
   if (snapshot.status === 'suspended') return 'parked';
   if (TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status)) return 'ended';
 
@@ -44,6 +58,12 @@ export function stoppedStatus(snapshot: WorkflowRunState | null): Exclude<Thread
 
 export function loadLoopSnapshot(workflowsStore: WorkflowsStorage, runId: string): Promise<WorkflowRunState | null> {
   return workflowsStore.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+}
+
+/** What a parked plain run had read. A run of a plain agent saves nothing else. */
+export async function loadPlainConsumedSignalIds(workflowsStore: WorkflowsStorage, runId: string): Promise<string[]> {
+  const snapshot = await workflowsStore.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+  return getSnapshotConsumedSignalIds(snapshot);
 }
 
 export function savedRunInput(snapshot: WorkflowRunState | null): DurableAgenticWorkflowInput | undefined {

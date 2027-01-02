@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { agentThreadStreamRuntime } from '../../../packages/core/src/agent/thread-stream-runtime';
 import { REDIS_URL } from '../test-fixtures/harness';
-import { MEMORY, startDeployment, TWO_ENGINES, until } from '../test-fixtures/thread-admission.servers';
+import { DEFAULT_TTL, MEMORY, startDeployment, until, WITH_PLAIN } from '../test-fixtures/thread-admission.servers';
 import { RedisStreamsPubSub } from './index';
 
 // Short leases, so a lease the old instance stopped renewing lapses within the test.
@@ -531,10 +531,11 @@ describe('shutdown() while the instance executes a run of a default-engine durab
 
 // Servers of one deployment as their own processes, sharing one thread (COR-1713); see
 // `test-fixtures/thread-admission.servers.ts`.
-describe.each(TWO_ENGINES)('%s: shutdown() of a server with a turn on a shared thread', engine => {
+describe.each(WITH_PLAIN)('%s: shutdown() of a server with a turn on a shared thread', engine => {
   // #31622: a deploy stops a server in the same tick a message woke the thread there, before the send was answered.
   // Shutdown waits for that wake and drains the turn it started, so the message is answered and the thread is free.
-  it.for(['an instance', 'a function'])(
+  // A plain agent's turn is ended instead; see the test below.
+  it.skipIf(engine === 'plain').for(['an instance', 'a function'])(
     'answers once a message that woke a turn as it began, and the next turn on another server reads it (memory is %s)',
     async (memoryIs, ctx) => {
       const d = await startDeployment(ctx, engine, MEMORY[memoryIs]);
@@ -586,18 +587,43 @@ describe.each(TWO_ENGINES)('%s: shutdown() of a server with a turn on a shared t
     d.hold('inner');
     stopping.send({ cmd: 'read', text: 'inner: hello' });
     await d.opened('inner');
+    // The turn in flight is aborted, without an error.
     const failed = until(() => stopping.all('done').find(event => event.error), 'the waiting turn to be refused');
     stopping.send({ cmd: 'shutdown' });
     const first = owner.next('done');
     d.release('first');
     expect(await first).toMatchObject({ reply: 'noted' });
 
-    expect((await failed).error?.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
+    expect((await failed).error.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
     expect(await d.threadRun()).toBeNull();
     expect(await owner.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).toMatchObject({
       reply: 'name-known:true',
     });
     expect(d.events('model-open', 'B')).toEqual([]);
     d.release('inner');
+  }, 180_000);
+});
+
+describe('plain: shutdown() of a server with a turn on a shared thread', () => {
+  it('ends the running turn, saves nothing of its reply, and the turn waiting on another server runs at once', async ctx => {
+    // With the claim time of production, a thread that is not given back would keep the other turn waiting for 15 s.
+    const d = await startDeployment(ctx, 'plain', DEFAULT_TTL);
+    const [stopping, other] = await d.servers('stopping', 'other');
+    d.hold('first');
+    const ended = stopping.next('done');
+    stopping.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    const waited = other.next('done');
+    other.send({ cmd: 'stream', text: 'ask: what is my name?' });
+    expect(await d.waitedOrWent('second')).toBe('waited');
+
+    const stoppedAt = Date.now();
+    await stopping.shutDown();
+
+    expect((await ended).types).toContain('abort');
+    expect((await waited).error).toBeUndefined();
+    expect(d.events('model-open', 'second')[0]!.at - stoppedAt).toBeLessThan(5_000);
+    expect(await d.storedCount('noted', 'assistant')).toBe(0);
+    expect(await d.threadRun()).toBeNull();
   }, 180_000);
 });

@@ -4,10 +4,16 @@
  * Each server is its own process; see `test-fixtures/thread-admission.servers.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_TTL, startDeployment, TWO_ENGINES, until } from '../test-fixtures/thread-admission.servers';
+import {
+  DEFAULT_TTL,
+  startDeployment,
+  TWO_ENGINES,
+  until,
+  WITH_PLAIN,
+} from '../test-fixtures/thread-admission.servers';
 import type { Server } from '../test-fixtures/thread-admission.servers';
 
-describe.concurrent.each(TWO_ENGINES)('%s: turns on several servers', engine => {
+describe.concurrent.each(WITH_PLAIN)('%s: turns on several servers', engine => {
   // #30069: turns started on three servers at once. One runs; the others wait, and the one that lost to the second
   // waits for that one in turn instead of failing.
   it('three turns started on three servers run one after another, each reading the one before it', async ctx => {
@@ -74,34 +80,38 @@ describe.concurrent.each(TWO_ENGINES)('%s: turns on several servers', engine => 
 
   // A server that follows the thread hears its past turns again when a turn of its starts to wait. It reads the
   // thread's holder a few times for them, not once per past event.
-  it('a turn that waits on a thread with many past turns reads its holder a few times, and runs when the thread is free', async ctx => {
-    const d = await startDeployment(ctx, engine);
-    const owner = await d.server('owner');
-    const waiter = await d.server('waiter', { REPORT_HOLDER_READS: '1' });
-    waiter.send({ cmd: 'subscribe' });
-    await until(() => waiter.all('sub')[0], 'the client to follow the thread');
-    for (let turn = 0; turn < 10; turn++) {
-      expect((await owner.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).error).toBeUndefined();
-    }
-    d.hold('first');
-    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
-    await d.opened('first');
-    const { runId } = owner.all('started').at(-1)!;
-    await until(() => waiter.all('sub').some(event => event.runId === runId), 'the client to see the turn');
+  it.skipIf(engine === 'plain')(
+    'a turn that waits on a thread with many past turns reads its holder a few times, and runs when the thread is free',
+    async ctx => {
+      const d = await startDeployment(ctx, engine);
+      const owner = await d.server('owner');
+      const waiter = await d.server('waiter', { REPORT_HOLDER_READS: '1' });
+      waiter.send({ cmd: 'subscribe' });
+      await until(() => waiter.all('sub')[0], 'the client to follow the thread');
+      for (let turn = 0; turn < 10; turn++) {
+        expect((await owner.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).error).toBeUndefined();
+      }
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      const { runId } = owner.all('started').at(-1)!;
+      await until(() => waiter.all('sub').some(event => event.runId === runId), 'the client to see the turn');
 
-    const before = waiter.all('holder-read').length;
-    const done = waiter.next('done');
-    waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
-    // The waiter follows the thread, so it waits in its own runtime and reads the holder there; the replay of past
-    // events goes on meanwhile and is counted until the turn ends.
-    await until(() => waiter.all('holder-read').length > before, 'the turn to wait');
-    expect(d.events('model-open', 'second')).toEqual([]);
-    d.release('first');
-    expect(await done).toMatchObject({ reply: 'name-known:true' });
-    const reads = waiter.all('holder-read').length - before;
-    expect(reads).toBeGreaterThan(0);
-    expect(reads).toBeLessThanOrEqual(6);
-  }, 180_000);
+      const before = waiter.all('holder-read').length;
+      const done = waiter.next('done');
+      waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      // The waiter follows the thread, so it waits in its own runtime and reads the holder there; the replay of past
+      // events goes on meanwhile and is counted until the turn ends.
+      await until(() => waiter.all('holder-read').length > before, 'the turn to wait');
+      expect(d.events('model-open', 'second')).toEqual([]);
+      d.release('first');
+      expect(await done).toMatchObject({ reply: 'name-known:true' });
+      const reads = waiter.all('holder-read').length - before;
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(6);
+    },
+    180_000,
+  );
 
   // Mastra without `storage` keeps run claims in each server's own memory. A turn must not take the thread from a run
   // whose claim it can't see, so these agents stay on the lease. That lets turns overlap on the default engine, as on
@@ -181,7 +191,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
 });
 
 // A turn can fail between getting its thread and starting: its history can't be read, an input processor throws.
-describe.concurrent.each(TWO_ENGINES)('%s: a turn that fails before it starts', engine => {
+describe.concurrent.each(WITH_PLAIN)('%s: a turn that fails before it starts', engine => {
   it('gives the thread to a turn waiting on another server at once, and clients never hear of it', async ctx => {
     const d = await startDeployment(ctx, engine, { HOLD_PREPARE: '1', ...DEFAULT_TTL });
     const [failing, waiter] = await d.servers('failing', 'waiter');

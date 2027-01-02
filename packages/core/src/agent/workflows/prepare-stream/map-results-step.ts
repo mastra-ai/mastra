@@ -37,6 +37,7 @@ import {
 import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
+import type { StoredPlainRun } from '../../thread-hold/stored-plain-run';
 import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { getModelOutputForTripwire } from '../../trip-wire';
 import type { AgentMethodType } from '../../types';
@@ -68,6 +69,8 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   methodType: AgentMethodType;
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
+  storedRun?: StoredPlainRun;
+  sharesRunId?: boolean;
   runScope: PrepareStreamRunScope<OUTPUT>;
   /** The usage a resumed run had counted before it suspended, from its saved stream state. */
   resumedUsage?: RunHookUsage;
@@ -89,6 +92,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
   methodType,
   saveQueueManager,
   authorizeMemory,
+  storedRun,
+  sharesRunId,
   runScope,
   resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
@@ -443,6 +448,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
         // thread MessageHistory will write to: it reads the request context first, and can save
         // without a Memory instance or a thread option.
         beforeDeadlineSave: async () => {
+          // Called in the same tick in which the output copies the transcript.
+          storedRun?.fixTranscript();
           const memoryContext = parseMemoryRequestContext(requestContext);
           // A read-only run saves nothing at the deadline. MessageHistory only reads the request
           // context's config, so a per-run readOnly has to stop the pass here.
@@ -570,7 +577,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
             return;
           }
 
-          const aborted = payload.finishReason === 'aborted' || options.abortSignal?.aborted === true;
+          const isStopped = options.abortSignal?.aborted === true && !storedRun?.claimLost.aborted;
+          const aborted = payload.finishReason === 'aborted' || isStopped;
 
           if (aborted) {
             if (payload.finishReason === 'aborted') {
@@ -673,6 +681,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
               agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
             }
 
+            // The reply is saved. The next message must not wait for the caller's callbacks.
+            await storedRun?.release('ended');
             await fireRunHooks(
               runHooks,
               'onFinish',
@@ -710,6 +720,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
           await options.onError?.({ error });
         },
         onAbort: async (event: { steps: any[]; text?: string }) => {
+          // Nobody stopped the run, and onError reports it.
+          if (storedRun?.claimLost.aborted) return;
           // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
           // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
           if (options.abortSignal?.aborted) abortReport = reportAbort();
@@ -718,7 +730,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
         whileSavingReply: <T>(save: () => Promise<T>) =>
-          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
+          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, () =>
+            storedRun ? storedRun.whileSavingReply(save) : save(),
+          ),
+        sharesRunId,
+        ...(storedRun && {
+          releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome),
+          consumedSignalIds: () => storedRun.consumedSignalIds,
+          claimLost: storedRun.claimLost,
+        }),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

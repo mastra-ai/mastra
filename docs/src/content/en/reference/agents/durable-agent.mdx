@@ -495,7 +495,7 @@ Stops the active run on a memory thread, with the same abort request as `abortRu
 
 - A run in this process stops here.
 - A run in another process that this one follows through `subscribeToThread()` is asked to stop over the shared PubSub.
-- Any other run is looked up in the background, then asked to stop. The method returns before the lookup finishes. Mastra finds the run in [memory storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage), or through the thread's lease for agents that use one.
+- Any other run is looked up in the background, then asked to stop. The method returns before the lookup finishes. Mastra finds the run in [memory storage](/docs/signals/running-across-processes#threads-in-shared-storage), or through the thread's lease for agents that use one.
 - A run that waits for an approval is canceled. If a newer run has the thread by then, that run is stopped instead and the approval can still be answered. The approval also stays when Mastra can't read which run has the thread.
 
 The server route [`POST /agents/:agentId/threads/abort`](/reference/server/routes#thread-cancellation-routes) waits for the lookup, so it reports whether a run on another process was asked to stop.

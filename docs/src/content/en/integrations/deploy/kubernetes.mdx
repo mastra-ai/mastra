@@ -57,12 +57,12 @@ import { PostgresStore } from '@mastra/pg'
 import Redis from 'ioredis'
 
 export const mastra = new Mastra({
-  // Carries events between pods, and provides
-  // per-thread leases so one pod owns a conversation at a time.
+  // Carries events between pods.
   pubsub: new RedisStreamsPubSub({
     url: process.env.REDIS_URL!,
   }),
-  // Persists run state so any pod can resume a run.
+  // Persists run state so any pod can resume a run, and
+  // records which run has a conversation, so one pod answers at a time.
   storage: new PostgresStore({
     id: 'mastra-storage',
     connectionString: process.env.DATABASE_URL!,
@@ -77,7 +77,7 @@ The `cache` is what makes resumable streams work across pods. A reconnecting cli
 
 ## Use durable agents
 
-A plain [`Agent`](/docs/agents/overview) keeps its stream and approval state in one pod's memory, so those don't survive a request landing on another pod. A [durable agent](/docs/harness/durable-agents) runs the agentic loop inside a workflow and persists its state, so any pod can observe or resume the same run.
+A plain [`Agent`](/docs/agents/overview) runs in one pod. Any pod can answer its approvals, but a reply is lost when its pod stops. A [durable agent](/docs/harness/durable-agents) runs the agentic loop inside a workflow and persists its state, so any pod can observe or resume the same run.
 
 Set `durable.executionEngine` on the agent:
 
@@ -299,7 +299,7 @@ The pod that handles the approval loads the suspended run from Postgres. It then
 ## Known limitations
 
 - The default in-process setup keeps run state in one pod's memory and doesn't share it across pods. Use [durable agents](/docs/harness/durable-agents) with shared Redis and Postgres so streaming, approvals, and reconnection work across pods.
-- Cross-pod streaming, approvals, and reconnection require the durable-agent path. A plain agent keeps run state in memory and doesn't resume on another pod.
+- Use a durable agent when a reply must survive the pod that runs it. A plain agent's running reply can't continue on another pod.
 - When multiple pods start at once against an uninitialized database, they can race to create the schema and a pod may fail to start. Start with one replica so the schema is created once, then scale up.
 - For a stricter setup, initialize the schema outside the app (for example, a one-off Kubernetes Job) and set `disableInit: true` on the `PostgresStore` in every pod.
 

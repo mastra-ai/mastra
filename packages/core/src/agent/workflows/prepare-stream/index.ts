@@ -21,6 +21,7 @@ import { resumedRunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import type { PendingSignalListener, CreatedAgentSignal } from '../../signals';
 import type { AgentStreamPublisher } from '../../streams/publisher';
+import type { StoredPlainRun } from '../../thread-hold/stored-plain-run';
 import type { AgentMethodType } from '../../types';
 import { createMapResultsStep } from './map-results-step';
 import { createPrepareMemoryStep } from './prepare-memory-step';
@@ -70,8 +71,15 @@ interface CreatePrepareStreamWorkflowOptions<OUTPUT = undefined> {
    * drives continuation from outside the loop.
    */
   skipBgTaskWait?: boolean;
-  drainPendingSignals?: (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
+  drainPendingSignals?: (
+    runId: string,
+    scope?: 'pending' | 'pre-run',
+  ) => CreatedAgentSignal[] | Promise<CreatedAgentSignal[]>;
   subscribePendingSignals?: (runId: string, listener: PendingSignalListener) => () => void;
+  /** Set when storage can hold the run's thread. */
+  storedRun?: StoredPlainRun;
+  /** Set when a workflow or another agent uses the run's id. */
+  sharesRunId?: boolean;
 }
 
 export function createPrepareStreamWorkflow<OUTPUT = undefined>({
@@ -108,6 +116,8 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
   skipBgTaskWait,
   drainPendingSignals,
   subscribePendingSignals,
+  storedRun,
+  sharesRunId,
 }: CreatePrepareStreamWorkflowOptions<OUTPUT>) {
   // Per-run scope shared between prepare-stream steps. Class instances
   // (MessageList, Tools), Maps, and closures live here instead of step
@@ -186,6 +196,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     memory,
     isResume: !!resumeContext,
     authorizeMemory,
+    storedRun,
     runScope,
   });
 
@@ -237,6 +248,8 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     methodType,
     saveQueueManager,
     authorizeMemory,
+    storedRun,
+    sharesRunId,
     runScope,
     resumedUsage: resumedRunHookUsage(findSuspendedStreamState(resumeContext?.snapshot)?.streamState),
   });

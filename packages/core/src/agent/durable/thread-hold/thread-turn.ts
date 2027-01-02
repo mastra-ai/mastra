@@ -13,7 +13,13 @@ import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEA
 import type { ExecutionFence } from '../execution-fence';
 import { untilAborted } from '../run-registry';
 import { RepeatedWakeSignal } from './repeated-wake-signal';
-import { loadConsumedSignalIds, loadLoopSnapshot, loadThreadHolder, stoppedStatus } from './saved-run';
+import {
+  loadConsumedSignalIds,
+  loadLoopSnapshot,
+  loadPlainConsumedSignalIds,
+  loadStoppedStatus,
+  loadThreadHolder,
+} from './saved-run';
 import type { ThreadHolder } from './saved-run';
 import type { SignalRunAdmissionStore, StoredStartInput } from './thread-store-lookup';
 
@@ -29,6 +35,8 @@ export interface EnteringRun {
   storedInput?: StoredStartInput;
   /** The signal this run was woken for. */
   wakeSignal?: CreatedAgentSignal;
+  /** Whether `runId` made the call that started this run. For runs that ask for the thread inside their own fence. */
+  wasStartedBy?: (runId: string) => boolean;
 }
 
 export interface ThreadTurnOptions extends EnteringRun {
@@ -66,10 +74,10 @@ export class ThreadTurn {
   }
 
   /**
-   * Resolves once the run holds the thread. An aborted run still gets a free thread, but never takes one over. Rejects
-   * when a run it waited for took its wake signal, sent again meanwhile.
+   * Resolves once the run holds the thread, with whether another run had it first. An aborted run still gets a free
+   * thread, but never takes one over. Rejects when a run it waited for took its wake signal, sent again meanwhile.
    */
-  async take(): Promise<void> {
+  async take(): Promise<boolean> {
     const { abortSignal, mastra, agentId, fence, storedInput, store, thread } = this.options;
     // Every server starts a queued message under the same run id. The store admits a run that has the thread already
     // without looking at the message, so another server's start would pass for this one.
@@ -78,6 +86,7 @@ export class ThreadTurn {
       throw this.#conflictWith(fence.runId, 'input-gone');
     }
     let result = await this.#tryTake();
+    const wasTaken = !result.acquired;
     this.holdsThread = result.acquired;
 
     while (!result.acquired) {
@@ -102,6 +111,7 @@ export class ThreadTurn {
     }
 
     await this.#stopIfSignalWasTaken();
+    return wasTaken;
   }
 
   /** Called when the thread has left the run this one waited for. */
@@ -148,7 +158,7 @@ export class ThreadTurn {
     if (mode === 'recovery') throw this.#conflictWith(holderRunId, 'held-by-another-run');
 
     // A tool of the holder started this run. The holder waits for its tool, so waiting here would never end.
-    const startedByHolder = currentRunGeneration(holderRunId) !== undefined;
+    const startedByHolder = currentRunGeneration(holderRunId) !== undefined || this.options.wasStartedBy?.(holderRunId);
     if (startedByHolder) throw this.#conflictWith(holderRunId, 'nested');
 
     const holder = await loadThreadHolder(workflowsStore, holderRunId);
@@ -232,9 +242,12 @@ export class ThreadTurn {
       // Before the snapshot is read, so the holder can't consume a signal that the snapshot misses.
       await store.raiseRunFence(holderFence);
       const snapshot = await loadLoopSnapshot(workflowsStore, runId);
-      if (stoppedStatus(snapshot) !== status) return false;
+      const statusNow = await loadStoppedStatus(workflowsStore, runId, snapshot);
+      if (statusNow !== status) return false;
 
-      const consumedIds = snapshot ? await loadConsumedSignalIds(workflowsStore, snapshot) : [];
+      const consumedIds = await (snapshot
+        ? loadConsumedSignalIds(workflowsStore, snapshot)
+        : loadPlainConsumedSignalIds(workflowsStore, runId));
       const reason = status === 'crashed' ? 'stopped-unrecovered' : status;
       // Or meanwhile. The holder is untouched until the write below.
       abortSignal?.throwIfAborted();

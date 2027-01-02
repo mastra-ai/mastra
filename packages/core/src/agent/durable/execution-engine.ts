@@ -50,7 +50,6 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { DurableThreadHold } from './thread-hold/durable-thread-hold';
 import {
   isActiveSnapshot,
   lastIterationRunId,
@@ -59,7 +58,8 @@ import {
   loadParkedSnapshot,
   savedRunInput,
 } from './thread-hold/saved-run';
-import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-hold/thread-store-lookup';
+import { pickStoredHold } from './thread-hold/stored-thread-hold';
+import type { AdmissionAnswer } from './thread-hold/thread-store-lookup';
 import type { EnteringRun } from './thread-hold/thread-turn';
 import type {
   DurableAgentActiveRun,
@@ -724,13 +724,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): PickedThreadHold {
-    const holdFor = (store: SignalRunAdmissionStore | undefined) => {
-      if (!store) return super.threadHold(options, findStore);
-      return new DurableThreadHold({ ...options, store, recoversCrashedHolders: this.recoversCrashedHolders() });
-    };
-
-    const answer = options.thread.resourceId ? findStore() : undefined;
-    return answer instanceof Promise ? answer.then(holdFor) : holdFor(answer);
+    const recoversCrashedHolders = this.recoversCrashedHolders();
+    return pickStoredHold({ ...options, recoversCrashedHolders }, findStore, () =>
+      super.threadHold(options, findStore),
+    );
   }
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */
