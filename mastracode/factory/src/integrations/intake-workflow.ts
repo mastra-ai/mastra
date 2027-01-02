@@ -11,13 +11,12 @@ const reference = z.object({ id: z.string().uuid() });
 const outcome = z.enum(['ignored', 'stale', 'committed', 'replayed', 'missing']);
 export type IntakeOutcome = z.infer<typeof outcome>;
 
-export function createIntakeWorkflow(
-  deliveries: IntakeDeliveries,
-  evaluate: (
-    event: IntakeEvent,
-    previousRevision: number | null,
-  ) => Promise<{ status: IntakeOutcome; revision: number | null }>,
-) {
+export type IntakeEvaluator = (
+  event: IntakeEvent,
+  previousRevision: number | null,
+) => Promise<{ status: IntakeOutcome; revision: number | null; rediscover?: boolean }>;
+
+export function createIntakeWorkflow(deliveries: IntakeDeliveries, evaluate: IntakeEvaluator) {
   const apply = createStep({
     id: 'evaluate-and-commit',
     inputSchema: reference,
@@ -25,10 +24,12 @@ export function createIntakeWorkflow(
     retries: 2,
     execute: async ({ inputData, runId, retryCount }) => {
       if (runId !== inputData.id) return 'ignored' as const;
+      let source: IntakeEvent['integrationId'] | undefined;
       try {
         const pending = await deliveries.resolve(runId);
         if (!pending) return 'replayed' as const;
         const { event, previousRevision } = pending;
+        source = event.integrationId;
         const revision = event.revision ? Date.parse(event.revision) : null;
         if (previousRevision !== null && revision !== null && revision < previousRevision) {
           await deliveries.finish(runId, previousRevision);
@@ -38,10 +39,12 @@ export function createIntakeWorkflow(
         const completed = await deliveries.finish(
           runId,
           previousRevision === null ? result.revision : Math.max(previousRevision, result.revision ?? previousRevision),
+          result.rediscover,
         );
         if (completed) {
           recordIntakeEvent(event.integrationId, result.status);
-          if (event.reconciliation && result.status === 'committed') recordIntakeReplay(event.integrationId, event.reconciliation);
+          if (event.reconciliation && result.status === 'committed')
+            recordIntakeReplay(event.integrationId, event.reconciliation);
         }
         return result.status;
       } catch (error) {
@@ -57,7 +60,7 @@ export function createIntakeWorkflow(
                   : 'Error',
           });
         }
-        if (retryCount === 2) recordIntakeEvent('github', 'error');
+        if (retryCount === 2 && source) recordIntakeEvent(source, 'error');
         // Provider errors can contain private issue data. Only persist a safe failure.
         throw new Error('Intake evaluation failed');
       }

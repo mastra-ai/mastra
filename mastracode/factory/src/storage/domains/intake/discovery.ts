@@ -56,13 +56,26 @@ export const discoveryClocks: CollectionSchema = {
     owner: { type: 'text' },
     expires: { type: 'bigint' },
     next: { type: 'json' },
+    requested: { type: 'boolean', nullable: true },
   },
   uniqueIndexes: [{ name: 'factory_discovery_integration', columns: ['integration'] }],
 };
-type Clock = { id: string; integration: string; owner: string; expires: number; next: Record<string, number> };
+type Clock = {
+  requested?: boolean;
+  id: string;
+  integration: string;
+  owner: string;
+  expires: number;
+  next: Record<string, number>;
+};
 
 export class DiscoveryRequests {
   constructor(private readonly ops: FactoryStorageOps) {}
+
+  async requestScan(integration: string) {
+    // A request arriving mid-scan must survive the owner's clock update.
+    await this.ops.updateMany(clocks, { integration }, { requested: true });
+  }
 
   clock(integration: string) {
     return this.ops.findOne<Clock>(clocks, { integration });
@@ -82,6 +95,10 @@ export class DiscoveryRequests {
     if (prior.expires > now) return;
     if (await this.ops.updateMany(clocks, { integration, owner: prior.owner, expires: prior.expires }, patch))
       return { ...prior, ...patch };
+  }
+
+  async consumeRequest(integration: string, owner: string) {
+    return this.ops.updateMany(clocks, { integration, owner, requested: true }, { requested: false, next: {} });
   }
 
   async renew(integration: string, owner: string, now = Date.now()) {

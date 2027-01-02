@@ -8,7 +8,6 @@ import { GitLabApiClient, GitLabApiError } from '../../gitlab/api.js';
 import { gitlabConnection, GitLabIntegrationBase, normalizeGitLabHost } from '../../gitlab/integration.js';
 import type { GitLabStatusConnection } from '../../gitlab/integration.js';
 import { attachGitLabRules } from '../../gitlab/rules.js';
-import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { PlatformConnectProviderRegistration, PlatformConnectProviderSource } from '../connect/routes.js';
 import { PlatformConnectBinding } from '../foundation/connect-binding.js';
 import type { PlatformConnection } from '../foundation/connect-binding.js';
@@ -64,7 +63,6 @@ export class PlatformGitLabIntegration
   readonly #webhookSecret: string | undefined;
   readonly #pollingEnabled: boolean;
   readonly #pollingIntervalMs: number | undefined;
-  #reconcileWorker: IssueReconcileWorker | undefined;
   // Keyed by the connection record, so a self-hosted instance is re-read
   // whenever the binding re-reads the connection list, e.g. after a reconnect.
   readonly #hosts = new WeakMap<PlatformConnection, Promise<string>>();
@@ -188,18 +186,9 @@ export class PlatformGitLabIntegration
     return connection;
   }
 
-  /**
-   * The reconcile sweeps from the base class. Events come through the
-   * deployment's Platform Connect event poller (`connectEventRoute`), which
-   * replaces the direct project webhook: the webhook route stays mounted for
-   * deployments that also configured a secret, but nothing in Platform mode
-   * requires one.
-   */
-  override workers(ctx: IntegrationContext): MastraWorker[] {
+  workers(ctx: IntegrationContext): MastraWorker[] {
     void this.binding.ensureBootLinked(ctx.storage.generic);
-    const workers = super.workers(ctx);
-    this.#reconcileWorker = workers.find(worker => worker instanceof IssueReconcileWorker);
-    return workers;
+    return [];
   }
 
   /** The route the Platform Connect event poller reads GitLab events through, unless polling is off. */
@@ -218,7 +207,7 @@ export class PlatformGitLabIntegration
           gitlab: this,
           ingestFactoryEvent,
         }),
-      reconcile: () => this.#reconcileWorker?.requestRun(),
+      reconcile: () => this.requestDiscovery?.(),
       ...(this.#pollingIntervalMs === undefined ? {} : { pollIntervalMs: this.#pollingIntervalMs }),
     };
   }

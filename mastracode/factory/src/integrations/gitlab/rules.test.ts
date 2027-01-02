@@ -12,11 +12,14 @@ import { reviewBoard } from '../../boards/review.js';
 import { autoStartingBoards, selfReviewWorkBoard } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { defaultGitLabRules } from './default-rules.js';
 import type { GitLabEventRules } from './default-rules.js';
 import { encodeIssueReference, encodeSourceId } from './integration.js';
@@ -214,6 +217,105 @@ async function setup(
 }
 
 describe('GitLabRules', () => {
+  it.each([issueOpened(), mergeRequestOpened()])(
+    'durably projects $event without storing the description',
+    async event => {
+      const { seeded, project, service } = await setup();
+      const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+      const input = {
+        ...event,
+        payload: {
+          ...event.payload,
+          object_attributes: {
+            ...event.payload.object_attributes,
+            description: 'private-body. Closes #15',
+            updated_at: '2030-01-02 00:00:00 UTC',
+          },
+        },
+      };
+      await service.accept(receipts, input);
+      await service.accept(receipts, input);
+      expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(0);
+      const ids = await receipts.claim(4);
+      expect(ids).toHaveLength(1);
+      const pending = await receipts.resolve(ids[0]!);
+      if (!pending) throw Error('missing receipt');
+      expect(JSON.stringify(pending)).not.toContain('private-body');
+      if (event.event === 'Merge Request Hook') expect(pending.event.pullRequest?.closingIssues).toEqual([15]);
+      expect(await service.evaluate(pending.event)).toMatchObject({ status: 'committed' });
+      expect(await service.evaluate(pending.event)).toMatchObject({ status: 'replayed' });
+      const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]).toMatchObject({
+        actor: { trusted: true },
+        decision: { type: 'upsertLinkedWorkItem', title: event.payload.object_attributes.title },
+      });
+    },
+  );
+
+  it('keeps an undated opening separate from a later edit by another actor', async () => {
+    const opened = vi.fn(defaultGitLabRules.issueOpened!);
+    const edited = vi.fn((_: FactoryGitLabRuleContext) => undefined);
+    const { seeded, project, service, gitlab } = await setup({ rules: { issueOpened: opened, issueUpdated: edited } });
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const input = issueOpened();
+    const current = { ...input.payload.object_attributes, title: 'Edited', updated_at: '2030-01-03T00:00:00Z' };
+    gitlab.readWorkItem = vi
+      .fn()
+      .mockResolvedValue({ ...current, labels: ['approved'], assignees: [{ username: 'bob' }] });
+    await service.accept(receipts, input);
+    await service.accept(receipts, {
+      ...input,
+      deliveryId: 'edit',
+      payload: {
+        ...input.payload,
+        user_username: 'bob',
+        user: { username: 'bob' },
+        object_attributes: { ...current, action: 'update' },
+        labels: [{ title: 'approved' }],
+        assignees: [{ username: 'bob' }],
+        changes: { title: { previous: 'Issue 42', current: 'Edited' } },
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const [id] = await receipts.claim(2);
+      const pending = await receipts.resolve(id!);
+      const result = await service.evaluate(pending!.event, pending!.previousRevision);
+      await receipts.finish(id!, result.revision);
+    }
+    expect(opened.mock.calls[0]?.[0]).toMatchObject({
+      actor: { username: 'maintainer' },
+      issue: { title: 'Issue 42', labels: ['bug'], assignees: ['grace'] },
+    });
+    expect(edited.mock.calls[0]?.[0]).toMatchObject({
+      actor: { username: 'bob' },
+      issue: { title: 'Edited', labels: ['approved'], assignees: ['bob'] },
+    });
+    const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
+    expect(decisions[0]?.decision).toMatchObject({
+      title: 'Edited',
+      metadata: { labels: ['approved'], assignees: ['bob'] },
+    });
+  });
+
+  it('does not close a reopened issue from an undated delivery', async () => {
+    const { seeded, project, service, gitlab } = await setup();
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const input = issueOpened();
+    const attrs = input.payload.object_attributes;
+    await service.accept(receipts, {
+      ...input,
+      payload: { ...input.payload, object_attributes: { ...attrs, action: 'close', state: 'closed' } },
+    });
+    const pending = await receipts.resolve((await receipts.claim(1))[0]!);
+    if (!pending) throw Error('missing receipt');
+    const read = vi.fn().mockResolvedValue({ ...attrs, updated_at: '2030-01-03T00:00:00Z' });
+    gitlab.readWorkItem = read;
+    expect(await service.evaluate(pending.event)).toMatchObject({ status: 'stale' });
+    expect(read).toHaveBeenCalledWith(expect.any(String), PROJECT_ID, 'issue', 42);
+    expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toHaveLength(0);
+  });
+
   it('commits a selected linked issue once and replays the same delivery', async () => {
     const { seeded, project, service } = await setup();
     await expect(service.ingest(issueOpened())).resolves.toMatchObject({ status: 'committed' });
@@ -825,12 +927,13 @@ describe('GitLabRules', () => {
       ['in UTC form', '2030-01-01 01:00:00 UTC', undefined],
       ['in offset form', '2030-01-01 01:00:00 +0000', undefined],
       ['missing', '', '2030-01-01T01:00:00+00:00'],
+      ['durable', '', '2030-01-01T01:00:00+00:00'],
     ])(
       'starts the re-review of a pushed commit on that commit, not the one the last verdict covered, with updated_at %s (#27590)',
       async (_form, updatedAt, commitTimestamp) => {
         // Only routes move a card on a push, and the built-in ones are Work's: the card sits in PR review.
         const boards = createBoardRegistry();
-        const { seeded, project, service } = await setup({ boards });
+        const { seeded, project, service, gitlab } = await setup({ boards });
         const card = (
           await seeded.workItems.upsert({
             orgId: 'org-1',
@@ -885,9 +988,18 @@ describe('GitLabRules', () => {
         if (commitTimestamp) {
           push.payload.object_attributes.last_commit = { id: pushedHeadSha, timestamp: commitTimestamp } as never;
         }
-        await expect(service.ingest(push)).resolves.toMatchObject({
-          status: 'committed',
-        });
+        if (_form === 'durable') {
+          const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+          gitlab.readWorkItem = vi.fn().mockResolvedValue({ ...push.payload.object_attributes, sha: pushedHeadSha, state: 'opened' });
+          await service.accept(receipts, push);
+          const id = (await receipts.claim(1))[0]!;
+          expect((await receipts.resolve(id))?.event.revision).toBeUndefined();
+          const workflow = createIntakeWorkflow(receipts, (event, previous) => service.evaluate(event, previous));
+          const run = await workflow.createRun({ runId: id });
+          expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'committed' });
+        } else {
+          await expect(service.ingest(push)).resolves.toMatchObject({ status: 'committed' });
+        }
         await dispatcher.runOnce(new Date('2030-01-01T01:00:01Z'));
 
         // The push is evaluated against the card as it is after the head was
@@ -1573,12 +1685,15 @@ describe('GitLab board events', () => {
     const record = (context: FactoryGitLabRuleContext) => {
       seen.push({ event: context.event, boardEvent: context.boardEvent });
     };
-    gitlab.rules = { ...defaultGitLabRules, ...{
-      issueOpened: record,
-      issueClosed: record,
-      issueReopened: record,
-      issueUpdated: record,
-    } };
+    gitlab.rules = {
+      ...defaultGitLabRules,
+      ...{
+        issueOpened: record,
+        issueClosed: record,
+        issueReopened: record,
+        issueUpdated: record,
+      },
+    };
     for (const action of ['open', 'close', 'reopen', 'update'] as const) {
       await service.ingest(issueHook(`board-event-${action}`, action));
     }
