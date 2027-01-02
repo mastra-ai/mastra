@@ -3236,21 +3236,23 @@ export class PgKnowledgePages implements KnowledgePageStore {
       });
       let { from, has } = source;
       let points = scores.join(' + ');
-      let page = 'p';
+      const keys = '"id", "updatedAt", "canonicalName"';
       if (broad) {
         // OFFSET 0 prevents PostgreSQL from inlining each expression wherever its alias occurs.
         const folded = fields.map(field => `${foldedColumn(`p."${field}"`)} AS folded_${field}`);
         const values = scores.map((score, i) => `${score} AS points${i}`);
-        from = `(SELECT original, ${values.join(', ')} FROM (SELECT p AS original, ${folded.join(', ')} FROM ${from} OFFSET 0) folded OFFSET 0) scored`;
+        from = `(SELECT ${keys}, ${values.join(', ')} FROM (SELECT p."id", p."updatedAt", p."canonicalName", ${folded.join(', ')} FROM ${from} OFFSET 0) folded OFFSET 0) scored`;
         has = scores.map((_, i) => `points${i} > 0`);
         points = scores.map((_, i) => `points${i}`).join(' + ');
-        page = '(original)';
       }
-      const rows = await this.#rows(
-        this.#client,
-        `SELECT * FROM (SELECT ${page}.*, CASE WHEN ${page}."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} ${broad ? 'WHERE' : 'AND'} (${has.join(' OR ')})) ranked ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, "updatedAt" DESC, "id" COLLATE "C" ASC LIMIT ${limit}`,
-        params.values,
-      );
+      const order = (prefix = '') =>
+        `ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, ${prefix}"updatedAt" DESC, ${prefix}"id" COLLATE "C" ASC`;
+      const ranking = `SELECT * FROM (SELECT ${broad ? keys : 'p.*'}, CASE WHEN ${broad ? '' : 'p.'}"canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} ${broad ? 'WHERE' : 'AND'} (${has.join(' OR ')})) ranked ${order()} LIMIT ${limit}`;
+      // Sort only IDs and ranks for broad searches. Fetching the bodies first can spill the sort to disk.
+      const query = broad
+        ? `SELECT p.*, winners."searchTier", winners."searchScore", winners."searchMatched", winners."searchPoints" FROM (${ranking}) winners JOIN ${this.#pages} p ON p."id" = winners."id" ${order('p.')}`
+        : ranking;
+      const rows = await this.#rows(this.#client, query, params.values);
       for (const row of rows) {
         const page = toPage(row);
         ranked.push({
