@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { createOpenAI } from '@ai-sdk/openai';
 import { stateSchema as mastraCodeStateSchema } from '@mastra/code-sdk/schema';
+import { isAccessApproved } from '@mastra/code-sdk/tools/request-sandbox-access';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
@@ -153,8 +154,7 @@ export async function startAgentControllerServer(
         return;
       }
       const answer = Array.isArray(resumeData) ? resumeData.join(', ') : String(resumeData);
-      const approved = answer.toLowerCase().startsWith('y') || answer.toLowerCase() === 'approve';
-      return approved
+      return isAccessApproved(answer)
         ? { content: `Access granted: "${requestedPath}" has been added to allowed paths.` }
         : { content: `Access denied: The user declined access to "${requestedPath}".` };
     },

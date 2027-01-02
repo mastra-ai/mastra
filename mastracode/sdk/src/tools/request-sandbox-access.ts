@@ -28,6 +28,11 @@ const requestSandboxAccessInputSchema = z.object({
   reason: z.string().min(1).describe('Brief explanation of why you need access to this directory.'),
 });
 
+/** Only a clear yes grants access. Hosts use this too, so what they show matches what the tool decides. */
+export function isAccessApproved(answer: string): boolean {
+  return ['yes', 'y', 'approve'].includes(answer.trim().toLowerCase());
+}
+
 export const requestSandboxAccessTool = createTool({
   id: 'request_access',
   description: `Request permission to access a directory outside the current project. Use this when you need to read or write files in a directory that is not within the project root. The user will be prompted to approve or deny the request.`,
@@ -76,8 +81,7 @@ export const requestSandboxAccessTool = createTool({
       }
 
       const answerText = Array.isArray(resumeData) ? resumeData.join(', ') : String(resumeData);
-      const approved = answerText.toLowerCase().startsWith('y') || answerText.toLowerCase() === 'approve';
-      if (approved) {
+      if (isAccessApproved(answerText)) {
         // Persist to controller state first (and await it) so the value is
         // committed before the next tool call re-derives the workspace's
         // allowed paths from state. The workspace factory rebuilds the
@@ -108,8 +112,9 @@ export const requestSandboxAccessTool = createTool({
           isError: false,
         };
       }
+      const ownText = ['no', 'n', ''].includes(answerText.trim().toLowerCase()) ? '' : ` They answered: ${answerText}`;
       return {
-        content: `Access denied: The user declined access to "${absolutePath}".`,
+        content: `Access denied: The user declined access to "${absolutePath}".${ownText}`,
         isError: false,
       };
     } catch (error) {

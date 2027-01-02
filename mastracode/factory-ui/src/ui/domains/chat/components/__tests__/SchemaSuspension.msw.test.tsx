@@ -332,7 +332,7 @@ describe('a suspended tool with a resume schema', () => {
     const card = await screen.findByRole('group', { name: 'Access request' });
     expect(within(card).getByText("Access requested to a path that can't be shown")).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Allow access/ })).toBeNull();
-    // No free-text form either: request_access grants access for any answer starting with "y".
+    // No free-text form either: typing "yes" there would grant access to a path the reader can't see.
     expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
 
     await user.click(within(card).getByRole('button', { name: 'Deny access to the requested path' }));

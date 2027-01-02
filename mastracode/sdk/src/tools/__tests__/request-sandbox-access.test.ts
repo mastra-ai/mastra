@@ -184,8 +184,40 @@ describe('request_access', () => {
       context,
     );
 
-    expect(result.content).toContain('Access denied');
+    expect(result.content).toBe('Access denied: The user declined access to "/outside/project/dir".');
     expect(setAllowedPaths).not.toHaveBeenCalled();
+  });
+
+  it.each(["you can't have that", 'yesterday I said no', 'yes, but only the docs folder'])(
+    'denies access and tells the model what the user wrote: %s',
+    async answer => {
+      const { fs, setAllowedPaths } = createMockLocalFilesystem();
+      const agentControllerCtx = createAgentControllerCtx();
+      const { context } = resumePass(answer, agentControllerCtx, fs);
+
+      const result = await (requestSandboxAccessTool as any).execute(
+        { path: '/outside/project/dir', reason: 'need to read config' },
+        context,
+      );
+
+      expect(result.content).toContain('Access denied');
+      expect(result.content).toContain(answer);
+      expect(agentControllerCtx.setState).not.toHaveBeenCalled();
+      expect(setAllowedPaths).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['Yes', 'Y', ' approve '])('grants access for a clear yes: "%s"', async answer => {
+    const agentControllerCtx = createAgentControllerCtx();
+    const { context } = resumePass(answer, agentControllerCtx);
+
+    const result = await (requestSandboxAccessTool as any).execute(
+      { path: '/outside/project/dir', reason: 'need to read config' },
+      context,
+    );
+
+    expect(result.content).toContain('Access granted');
+    expect(agentControllerCtx.setState).toHaveBeenCalledWith({ sandboxAllowedPaths: ['/outside/project/dir'] });
   });
 
   it('works when workspace has no filesystem', async () => {

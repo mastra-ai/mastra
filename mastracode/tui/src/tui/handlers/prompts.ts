@@ -2,6 +2,7 @@
  * Event handlers for interactive prompt events:
  * tool_suspended (ask_user / request_access / submit_plan).
  */
+import { isAccessApproved } from '@mastra/code-sdk/tools/request-sandbox-access';
 import { shouldShowDiff } from '@mastra/code-sdk/utils/plan-diff';
 import { approvePlanFile, readPlanFile, resolvePlanPath } from '@mastra/code-sdk/utils/plans';
 import type { AskUserSelectionMode } from '@mastra/core/tools';
@@ -251,7 +252,7 @@ export async function handleSandboxAccessRequest(
           inSlot: true,
           onSubmit: answer => {
             state.activeInlineQuestion = undefined;
-            firePermissionResult(answer.toLowerCase().startsWith('y') ? 'approved' : 'declined');
+            firePermissionResult(isAccessApproved(answer) ? 'approved' : 'declined');
             state.session.respondToToolSuspension({ toolCallId, resumeData: answer });
             resolve();
             processNextInlineQuestion(state);
@@ -263,11 +264,9 @@ export async function handleSandboxAccessRequest(
             resolve();
             processNextInlineQuestion(state);
           },
-          formatResult: answer => {
-            const approved = answer.toLowerCase().startsWith('y');
-            return approved ? `Granted access to ${requestedPath}` : `Denied access to ${requestedPath}`;
-          },
-          isNegativeAnswer: answer => !answer.toLowerCase().startsWith('y'),
+          formatResult: answer =>
+            isAccessApproved(answer) ? `Granted access to ${requestedPath}` : `Denied access to ${requestedPath}`,
+          isNegativeAnswer: answer => !isAccessApproved(answer),
         },
         state.ui,
       );
