@@ -1226,7 +1226,7 @@ describe('Knowledge reembed()', () => {
       knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => true }),
     ).resolves.toMatchObject({ status: 'unchanged', overChunkCap: true, storedChunks: KNOWLEDGE_MAX_PAGE_CHUNKS });
     expect(result.overChunkCap).toEqual([{ pageId: page.id, chunks: expect.any(Number) }]);
-    expect(result.overChunkCap[0]!.chunks).toBeGreaterThan(KNOWLEDGE_MAX_PAGE_CHUNKS);
+    expect(result.overChunkCap[0]!.chunks).toBe(KNOWLEDGE_MAX_PAGE_CHUNKS + 1);
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
   });
 

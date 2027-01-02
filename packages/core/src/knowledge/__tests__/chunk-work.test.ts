@@ -30,3 +30,11 @@ it('keeps long whitespace and whole characters at a window boundary', () => {
   expect(chunks.join('')).toBe(body);
   for (const chunk of chunks) expect(chunk).not.toMatch(/[\uD800-\uDFFF]/u);
 });
+
+it('stops at the requested prefix without tokenizing the discarded tail', () => {
+  const prefix = 'a!'.repeat(20_000);
+  const expected = knowledgeBodyChunks(prefix, 500, 50).slice(0, 4);
+  work.characters = 0;
+  expect(knowledgeBodyChunks(prefix.repeat(10), 500, 50, 4)).toEqual(expected);
+  expect(work.characters).toBeLessThan(100_000);
+});
