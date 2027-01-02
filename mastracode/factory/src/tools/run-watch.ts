@@ -95,9 +95,12 @@ export function observeSessionRunReports(
   let kickoff = false;
   let since = new Date();
   const settle = (work: Promise<void>) =>
-    void work.catch(error => {
+    work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
+  // The approval notice of a held call, while it is still going out, so the run's end can be
+  // reported after the person has been told of the gate rather than racing that telling.
+  const notices = new Map<string, Promise<void>>();
   // Core hands the before-listeners the same `agent_end` object it then emits, so the event
   // finds its run even when two run ends interleave.
   const endingRuns = new WeakMap<object, string>();
@@ -132,7 +135,13 @@ export function observeSessionRunReports(
       };
       // An approval gate holds the run open, so it is announced now, not at the run's end.
       if (event.type === 'tool_approval_required' && onApprovalRequested) {
-        settle(onApprovalRequested({ toolName: event.toolName, toolCallId: event.toolCallId, args: event.args }));
+        const { toolCallId } = event;
+        const notice = settle(onApprovalRequested({ toolName: event.toolName, toolCallId, args: event.args }));
+        notices.set(toolCallId, notice);
+        void notice.then(() => {
+          // A newer notice for the same call owns the entry now.
+          if (notices.get(toolCallId) === notice) notices.delete(toolCallId);
+        });
       }
       return;
     }
@@ -166,7 +175,15 @@ export function observeSessionRunReports(
     const runSince = since;
     since = new Date(Date.now() + 1);
     const ended = outcome.status === 'done' && boardStarted ? { ...outcome, boardStarted: true } : outcome;
-    settle(runId ? report(ended, runSince, { id: runId }) : report(ended, runSince));
+    const tell = () => settle(runId ? report(ended, runSince, { id: runId }) : report(ended, runSince));
+    // A held call's notice already tells the follower of the gate and wakes them. Reporting the
+    // run's end after it keeps that to one telling, while a notice that failed still ends in the
+    // report rather than leaving the follower unwoken.
+    const held = outcome.status === 'blocked' && outcome.approval ? outcome.toolCallId : undefined;
+    const notice = held ? notices.get(held) : undefined;
+    if (held) notices.delete(held);
+    if (notice) void notice.then(tell);
+    else void tell();
   });
   return () => {
     unsubscribe();
