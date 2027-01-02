@@ -597,6 +597,7 @@ export class ObserverRunner {
       mainAgent,
       currentModel,
       wasTruncated,
+      hookContext?.resourceId,
     );
 
     for (const threadId of allThreadOrder) {
@@ -633,6 +634,7 @@ export class ObserverRunner {
     mainAgent?: ProcessorContext['agent'],
     currentModel?: ObservationModelContext,
     wasTruncated?: boolean,
+    resourceId?: string,
   ): Promise<{
     results: Map<string, MultiThreadObserverResult>;
     usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
@@ -667,7 +669,7 @@ export class ObserverRunner {
     const activeExtractors = await resolveExtractors(this.observationConfig.extractors ?? [], {
       source: 'observer',
       threadId: threadOrder[0],
-      resourceId: firstThreadMessages[0]?.resourceId,
+      resourceId: resourceId ?? firstThreadMessages[0]?.resourceId,
       memory: this.memory,
       requestContext,
     });
@@ -684,6 +686,7 @@ export class ObserverRunner {
           {
             requestContext,
             observabilityContext,
+            resourceId: resourceId ?? messagesByThread.get(threadId)?.[0]?.resourceId,
             priorCurrentTask: priorMetadataByThread?.get(threadId)?.currentTask,
             priorSuggestedResponse: priorMetadataByThread?.get(threadId)?.suggestedResponse,
             priorThreadTitle: priorMetadataByThread?.get(threadId)?.threadTitle,
