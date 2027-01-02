@@ -22,7 +22,7 @@ import type { ExternalDependencyInfo } from './types';
 import { getPackageName, getNodeResolveOptions, slash } from './utils';
 import type { BundlerPlatform } from './utils';
 
-export function mastraInternalAliasPlugin(entryFile: string): Plugin {
+export function mastraInternalAliasPlugin(entryFile: string, externalServer = false): Plugin {
   const normalizedEntryFile = slash(entryFile);
 
   return {
@@ -31,7 +31,8 @@ export function mastraInternalAliasPlugin(entryFile: string): Plugin {
       order: 'pre',
       handler(id) {
         if (id === '#server') {
-          return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server')));
+          const serverUrl = import.meta.resolve('@mastra/deployer/server');
+          return externalServer ? { id: serverUrl, external: true } : slash(fileURLToPath(serverUrl));
         }
 
         if (id === '#server/shutdown') {
@@ -91,6 +92,7 @@ export async function getInputOptions(
     sourcemap = false,
     minify = false,
     isDev = false,
+    externalServer = false,
     projectRoot,
     workspaceRoot = undefined,
     enableEsmShim = true,
@@ -102,6 +104,7 @@ export async function getInputOptions(
     sourcemap?: boolean;
     minify?: boolean;
     isDev?: boolean;
+    externalServer?: boolean;
     workspaceRoot?: string;
     projectRoot: string;
     enableEsmShim?: boolean;
@@ -166,7 +169,7 @@ export async function getInputOptions(
           };
         },
       } satisfies Plugin,
-      mastraInternalAliasPlugin(entryFile),
+      mastraInternalAliasPlugin(entryFile, externalServer && isDev && platform === 'node'),
       tsConfigPaths({ cwd: projectRoot }),
       mastraToolsAliasPlugin(),
       esbuild({
