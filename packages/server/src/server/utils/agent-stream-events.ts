@@ -68,7 +68,9 @@ export function toAgentStreamChunks(event: AgentStreamEvent): ObservedAgentFrame
           ...(data.stopCause ? { stopCause: data.stopCause } : {}),
         },
       };
-      return data.stepResult?.reason === 'abort' ? [abort, finish] : [finish];
+      if (data.stepResult?.reason !== 'abort') return [finish];
+      const reason = data.stepResult.abortReason;
+      return [reason === undefined ? abort : { ...abort, payload: { reason } }, finish];
     }
     case 'abort': {
       const data = event.data as { text?: string; steps: unknown[] };
