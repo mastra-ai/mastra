@@ -430,6 +430,112 @@ describe('readKnowledgePageGraph', () => {
     // then one listNotes per page); now 37: a level is one count plus a list per parent that has children.
     expect(total, JSON.stringify(calls)).toBeLessThan(60);
   });
+
+  /** Records each store call's method and input. */
+  function recordCalls(store: InMemoryKnowledgePageStore, methods: string[]) {
+    const calls: Array<{ method: string; input: any }> = [];
+    for (const method of methods) {
+      const original = (store as any)[method].bind(store);
+      (store as any)[method] = (input: any) => {
+        calls.push({ method, input });
+        return original(input);
+      };
+    }
+    return calls;
+  }
+
+  async function scopesOf(scopeCount: number, pagesEach: number) {
+    const store = new InMemoryKnowledgePageStore();
+    for (let s = 0; s < scopeCount; s++) {
+      const { scope } = await store.materializeScope({
+        address: `docs:s${s}`,
+        declaration: 'docs:$id',
+        name: `s${s}`,
+        provenance: host,
+      });
+      for (let i = 0; i < pagesEach; i++) {
+        await store.createPage({ parentId: scope.id, name: `Page ${s}-${i}`, provenance: host });
+      }
+    }
+    return store;
+  }
+
+  it.each<[string, KnowledgeReadScope]>([
+    ['the owner', 'all'],
+    [
+      'a caller limited to some scopes',
+      { addresses: [], prefixes: [{ declaration: 'docs:$id', prefix: 'docs:' }], children: [] },
+    ],
+  ])('stops counting and listing once the graph is full, for %s', async (_, read) => {
+    const store = await scopesOf(12, 120);
+    const calls = recordCalls(store, ['listChildPages', 'countChildPages']);
+    const graph = (await readKnowledgePageGraph(store, { read, limits: { maxPages: 60 } }))!;
+    expect(graph.pages).toHaveLength(60);
+    expect(graph.truncated).toBe(true);
+    // The first scope alone fills the graph, so nothing is read or counted under the other eleven.
+    const [first] = graph.pages;
+    const parents = calls.flatMap(call => call.input.parentIds ?? [call.input.parentId]);
+    expect(new Set(parents)).toEqual(new Set([first!.id]));
+  });
+
+  it.each([
+    [59, false],
+    [60, true],
+  ])('keeps a 60-page limit exact for a scope with %i pages', async (count, truncated) => {
+    const store = await scopesOf(1, count);
+    const graph = (await readKnowledgePageGraph(store, { read: 'all', limits: { maxPages: 60 } }))!;
+    expect(graph.pages).toHaveLength(60);
+    expect(graph.truncated).toBe(truncated);
+  });
+
+  it('keeps the first pages of the whole graph, in order, at any limit', async () => {
+    let state = 7;
+    let restricted = 0;
+    const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+    for (let tree = 0; tree < 12; tree++) {
+      const store = new InMemoryKnowledgePageStore();
+      const scopes: string[] = [];
+      const parents: string[] = [];
+      for (let i = 0; i < 90; i++) {
+        if (i === 0 || random(5) === 0) {
+          const kind = random(3) ? 'open' : 'hidden';
+          const { scope } = await store.materializeScope({
+            address: `${kind}:${i}`,
+            declaration: `${kind}:$id`,
+            name: `Scope ${i}`,
+            parentId: scopes.length && random(3) ? scopes[random(scopes.length)] : null,
+            provenance: host,
+          });
+          scopes.push(scope.id);
+          parents.push(scope.id);
+        } else {
+          const parentId = parents[random(parents.length)]!;
+          parents.push((await store.createPage({ parentId, name: `Page ${i}`, provenance: host })).id);
+        }
+      }
+      const readers: KnowledgeReadScope[] = [
+        'all',
+        { addresses: [], prefixes: [{ declaration: 'open:$id', prefix: 'open:' }], children: [] },
+      ];
+      for (const read of readers) {
+        for (const rootId of [null, scopes[0]!]) {
+          const whole = await readKnowledgePageGraph(store, { read, rootId, limits: { maxPages: 1_000 } });
+          if (!whole) continue;
+          expect(whole.truncated).toBe(false);
+          const size = whole.pages.length;
+          if (read !== 'all') restricted += size;
+          for (const maxPages of [1, 2, 7, 20, size - 1, size, size + 1].filter(limit => limit > 0)) {
+            const graph = (await readKnowledgePageGraph(store, { read, rootId, limits: { maxPages } }))!;
+            const ids = whole.pages.slice(0, maxPages).map(page => page.id);
+            expect(graph.pages.map(page => page.id)).toEqual(ids);
+            expect(graph.edges).toEqual(whole.edges.filter(e => ids.includes(e.source) && ids.includes(e.target)));
+            expect(graph.truncated).toBe(size > maxPages);
+          }
+        }
+      }
+    }
+    expect(restricted).toBeGreaterThan(200);
+  });
 });
 
 describe('search and activity', () => {
