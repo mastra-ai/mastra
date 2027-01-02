@@ -11,7 +11,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { Agent } from '@mastra/core/agent';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const T = new Date('2026-01-01T10:00:00.000Z');
 let threadId = 'thread-27261';
@@ -114,6 +114,57 @@ describe('#27261 same-millisecond observation boundary (real LibSQL)', () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('message-b-body');
     expect(prompts[0]).not.toContain('message-a-body');
+  });
+
+  it.each([0, 1])('keeps a message saved %i ms after the last message of an activated chunk', async offset => {
+    const open = () =>
+      new Memory({
+        storage: store,
+        options: {
+          lastMessages: 10,
+          observationalMemory: {
+            enabled: true,
+            observation: {
+              model: 'openai/gpt-4o-mini',
+              messageTokens: 100_000,
+              bufferTokens: 1_000,
+              bufferActivation: 1,
+            },
+            reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1_000_000 },
+          },
+        },
+      });
+    const save = (id: string, createdAt: Date) =>
+      memory.saveMessages({
+        messages: [
+          {
+            id,
+            threadId,
+            resourceId,
+            role: 'user' as const,
+            createdAt,
+            content: { format: 2 as const, parts: [{ type: 'text' as const, text: `message-${id}-body` }] },
+          },
+        ],
+      });
+    // A thread that was never observed synchronously, so its record lists no observed ids.
+    threadId = `thread-async-${randomUUID()}`;
+    await memory.saveThread({
+      thread: { id: threadId, resourceId, title: 't', createdAt: T, updatedAt: T, metadata: {} },
+    });
+    const newest = new Date(T.getTime() + 5);
+    await save('first', T);
+    await save('last', newest);
+    const engine = (await open().omEngine)!;
+    vi.spyOn(engine.observer, 'call').mockResolvedValue({ observations: '* user asked something' });
+    expect((await engine.buffer({ threadId, resourceId, skipMinimumTokenCheck: true })).buffered).toBe(true);
+    const activation = await engine.activate({ threadId, resourceId });
+    expect(activation.activatedMessageIds).toEqual(['first', 'last']);
+
+    await save('late', new Date(newest.getTime() + offset));
+    // A new instance, so everything it knows comes from the database.
+    const { messages } = await open().getContext({ threadId, resourceId });
+    expect(messages.map(m => m.id)).toEqual(['late']);
   });
 
   it('observes the tied unobserved message exactly once, then prunes it', async () => {

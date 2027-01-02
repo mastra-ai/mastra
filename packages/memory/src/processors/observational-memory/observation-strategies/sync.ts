@@ -14,7 +14,7 @@ import {
   createObservationStartMarker,
   createThreadUpdateMarker,
 } from '../markers';
-import { getLastObservedMessageCursor } from '../message-utils';
+import { getLastObservedMessageCursor, mergeObservedMessageCursor } from '../message-utils';
 
 import { buildMessageRange } from '../observational-memory';
 import { formatMessagesForObserver } from '../observer-agent';
@@ -289,7 +289,10 @@ export class SyncObservationStrategy extends ObservationStrategy {
           ...(previousOmMetadata?.extracted ?? {}),
           ...(metadataUpdate.extracted ?? {}),
         },
-        lastObservedMessageCursor: getLastObservedMessageCursor(messages),
+        lastObservedMessageCursor: mergeObservedMessageCursor(
+          getLastObservedMessageCursor(messages),
+          previousOmMetadata?.lastObservedMessageCursor,
+        ),
       });
       this.opts.abortSignal?.throwIfAborted();
       await this.storage.patchThread({

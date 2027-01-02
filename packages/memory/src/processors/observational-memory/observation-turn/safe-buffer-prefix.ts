@@ -22,11 +22,10 @@ function hasPendingToolCall(message: MastraDBMessage): boolean {
  * when the cut is clean. The cut is unsafe — and the whole attempt is deferred —
  * when:
  *
- * - Cursor collision: buffering advances the persisted cursor to
- *   `max(buffered.createdAt) + 1ms`, and later candidate selection requires
- *   `createdAt > cursor`. If the retained message sits at the same or +1ms
- *   timestamp, the cursor would permanently hide it even after its result
- *   arrives.
+ * - Cursor collision: activating the chunk moves the boundary to
+ *   `max(buffered.createdAt)`, and storage refuses a later chunk that ends
+ *   within 1ms of it. A retained message at the same or +1ms timestamp could
+ *   not be buffered on its own once its result arrives.
  * - Split tool exchange: a `toolCallId` appears on both sides of the cut, so
  *   the observer would see half of a tool exchange.
  * - Ambiguous tail: several candidates share the newest timestamp and one of

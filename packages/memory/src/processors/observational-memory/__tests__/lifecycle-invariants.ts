@@ -124,7 +124,7 @@ export function instrumentStorage(
 }
 
 /** Picks the messages the actor still sees raw, as OM does (`getUnobservedMessages`). */
-export type ActorRawView = (messages: MastraDBMessage[], head: ObservationalMemoryRecord) => MastraDBMessage[];
+export type ActorRawView = (messages: MastraDBMessage[], head: ObservationalMemoryRecord) => Promise<MastraDBMessage[]>;
 
 /**
  * Checks the lifecycle invariants on the current state. `final` adds the checks that only hold
@@ -212,7 +212,7 @@ export async function checkInvariants(
     // (6) Actor-visible view: the messages the actor sees raw plus the head text hold every message
     // at least once.
     const stored = (await storage.listMessages({ threadId: ids.threadId, perPage: false })).messages;
-    const actorRaw = new Set(final.actorRawView(stored, head).map(m => m.id));
+    const actorRaw = new Set((await final.actorRawView(stored, head)).map(m => m.id));
     const counts = new Map<string, number>();
     for (const id of textIds) counts.set(id, (counts.get(id) ?? 0) + 1);
     for (const message of ledger.messages) {

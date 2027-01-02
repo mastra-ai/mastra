@@ -39,7 +39,15 @@ export interface FuzzOM {
   reflect(threadId: string, resourceId?: string): Promise<unknown>;
   waitForBuffering(threadId: string, resourceId: string, timeoutMs?: number): Promise<unknown>;
   settled(): Promise<unknown>;
-  getUnobservedMessages(messages: MastraDBMessage[], record: ObservationalMemoryRecord): MastraDBMessage[];
+  getUnobservedMessages(
+    messages: MastraDBMessage[],
+    record: ObservationalMemoryRecord,
+    opts?: { fallbackCursor?: { createdAt: string; id: string } },
+  ): MastraDBMessage[];
+  getBoundaryCursor(
+    record: ObservationalMemoryRecord,
+    messages: MastraDBMessage[],
+  ): Promise<{ createdAt: string; id: string } | undefined>;
 }
 
 export interface FuzzEnv {
@@ -224,7 +232,11 @@ export async function runFuzzSeed(env: FuzzEnv, seed: number, steps = 40): Promi
   // Activate anything left buffered so the final check sees one consistent end state.
   await oms[0]!.activate(ids);
   const final = await checkInvariants(storage, ledger, ids, state, {
-    actorRawView: (messages, head) => oms[0]!.getUnobservedMessages(messages, head),
+    // Read with the thread's saved position, as every reader does.
+    actorRawView: async (messages, head) =>
+      oms[0]!.getUnobservedMessages(messages, head, {
+        fallbackCursor: await oms[0]!.getBoundaryCursor(head, messages),
+      }),
   });
   violations.push(...final.violations);
   const generations = (await storage.getObservationalMemoryHistory(ids.threadId, ids.resourceId, 1_000)).length;
