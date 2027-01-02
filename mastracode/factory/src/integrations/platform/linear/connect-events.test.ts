@@ -13,6 +13,7 @@ import type { PlatformConnectEventDelivery } from '../foundation/connect-events.
 import { handleLinearConnectEvent } from './connect-events.js';
 import type { LinearConnectEventDeps } from './connect-events.js';
 import { PlatformLinearIntegration } from './integration.js';
+import { encodeSourceId, encodeTeamSourceId } from './source-id.js';
 import { linearWorkspace, startFakeLinear } from './test-utils.js';
 import type { FakeLinear } from './test-utils.js';
 
@@ -31,6 +32,7 @@ function issueWebhook(data: Record<string, unknown> = {}, body: Record<string, u
       title: 'Fix intake',
       url: 'https://linear.app/acme/issue/ENG-42',
       state: { name: 'In Progress', type: 'started' },
+      teamId: 'team-1',
       team: { key: 'ENG', name: 'Engineering' },
       assignee: { name: 'Ada' },
       user: { name: 'Grace' },
@@ -64,6 +66,15 @@ function delivery(
 
 const projectA = { id: 'project-a', orgId: 'org-a' };
 const projectB = { id: 'project-b', orgId: 'org-b' };
+const teamSource = encodeTeamSourceId('workspace-1', 'team-1');
+const linearProjectSource = encodeSourceId('workspace-1', 'linear-project-1');
+
+interface StubIntake {
+  /** Linear source ids each org selected for intake. */
+  selected?: Record<string, string[]>;
+  /** Intake bindings per org. */
+  bindings?: Record<string, Array<{ sourceId: string; factoryProjectId: string }>>;
+}
 
 /**
  * Stub deps: `tracked` maps `${orgId}:${projectId}` to the Linear source keys that project has a card for.
@@ -71,7 +82,7 @@ const projectB = { id: 'project-b', orgId: 'org-b' };
  */
 function stubDeps(
   tracked: Record<string, string[]> = { 'org-a:project-a': ['linear:ENG-42'] },
-  { resourceId = 'project-a' }: { resourceId?: string | null } = {},
+  { resourceId = 'project-a', intake = {} }: { resourceId?: string | null; intake?: StubIntake } = {},
 ) {
   const ingested: LinearRulesIngress[] = [];
   const deps = {
@@ -93,6 +104,15 @@ function stubDeps(
           workItem: { metadata: {} },
         })),
       ),
+    },
+    intake: {
+      ensureReady: vi.fn(async () => {}),
+      getConfig: vi.fn(async ({ orgId }: { orgId: string }) => ({
+        linear: intake.selected?.[orgId]
+          ? { enabled: true, sourceIds: intake.selected[orgId] }
+          : { enabled: false, sourceIds: null },
+      })),
+      listBindings: vi.fn(async ({ orgId }: { orgId: string }) => intake.bindings?.[orgId] ?? []),
     },
     ingest: vi.fn(async (input: LinearRulesIngress) => {
       ingested.push(input);
@@ -402,6 +422,221 @@ describe('handleLinearConnectEvent', () => {
   });
 });
 
+describe('handleLinearConnectEvent filing new issues', () => {
+  const projectA2 = { id: 'project-a2', orgId: 'org-a' };
+  const where = (ingested: LinearRulesIngress[]) => ingested.map(input => `${input.orgId}:${input.factoryProjectId}`);
+
+  it("files a new issue in the project that bound the issue's team, once", async () => {
+    const { deps, ingested } = stubDeps(
+      {},
+      {
+        intake: {
+          selected: { 'org-a': [teamSource] },
+          bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+        },
+      },
+    );
+    deps.projects.listAll.mockResolvedValue([projectA, projectA2, projectB]);
+
+    await expect(handleLinearConnectEvent(delivery(issueWebhook({}, { action: 'create' })), deps)).resolves.toBe(
+      'dispatched',
+    );
+
+    expect(where(ingested)).toEqual(['org-a:project-a']);
+    expect(ingested[0]!.issues).toEqual([
+      expect.objectContaining({
+        id: 'issue-1',
+        identifier: 'ENG-42',
+        team: 'ENG',
+        sourceId: teamSource,
+        projectId: null,
+      }),
+    ]);
+    // A replayed delivery files nothing more.
+    await expect(handleLinearConnectEvent(delivery(issueWebhook({}, { action: 'create' })), deps)).resolves.toBe(
+      'duplicate',
+    );
+    expect(ingested).toHaveLength(1);
+  });
+
+  it("leaves an issue to reconcile when another workspace's card already holds its identifier", async () => {
+    const bound = {
+      selected: { 'org-a': [teamSource] },
+      bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+    };
+    // An identifier-only card filed from another workspace, and a card that knows another issue id.
+    for (const foreign of [
+      { url: 'https://linear.app/other-workspace/issue/ENG-42', metadata: {} },
+      { url: 'https://linear.app/acme/issue/ENG-42', metadata: { linearIssueId: 'issue-in-workspace-2' } },
+    ]) {
+      const { deps, ingested } = stubDeps({}, { intake: bound });
+      deps.workItems.listShared.mockImplementation(async ({ orgId }) =>
+        orgId === 'org-a'
+          ? [
+              {
+                id: 'card-foreign',
+                externalSource: {
+                  integrationId: 'linear',
+                  type: 'issue',
+                  externalId: 'linear:ENG-42',
+                  url: foreign.url,
+                },
+                workItem: { metadata: foreign.metadata },
+              },
+            ]
+          : [],
+      );
+
+      await expect(handleLinearConnectEvent(delivery(issueWebhook()), deps)).resolves.toBe('dispatched');
+
+      expect(ingested).toEqual([]);
+    }
+  });
+
+  it('reads the team and project from nested objects too', async () => {
+    const { deps, ingested } = stubDeps(
+      {},
+      {
+        intake: {
+          selected: { 'org-a': [linearProjectSource] },
+          bindings: { 'org-a': [{ sourceId: linearProjectSource, factoryProjectId: 'project-a' }] },
+        },
+      },
+    );
+
+    await handleLinearConnectEvent(
+      delivery(
+        issueWebhook({
+          teamId: undefined,
+          team: { id: 'team-1', key: 'ENG', name: 'Engineering' },
+          project: { id: 'linear-project-1', name: 'Intake' },
+        }),
+      ),
+      deps,
+    );
+
+    expect(ingested[0]?.issues[0]).toMatchObject({
+      team: 'ENG',
+      sourceId: linearProjectSource,
+      projectId: 'linear-project-1',
+    });
+  });
+
+  it('files nothing for an issue in a team no project selected or bound', async () => {
+    const otherTeam = encodeTeamSourceId('workspace-1', 'team-2');
+    // Selected but bound nowhere, and bound but not selected.
+    for (const intake of [
+      { selected: { 'org-a': [teamSource] } },
+      {
+        selected: { 'org-a': [otherTeam] },
+        bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+      },
+      { bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] } },
+    ]) {
+      const { deps, ingested } = stubDeps({}, { intake });
+      await expect(handleLinearConnectEvent(delivery(issueWebhook()), deps)).resolves.toBe('dispatched');
+      expect(ingested).toEqual([]);
+    }
+  });
+
+  it("never files a new issue in another org's project, even one bound to the same source", async () => {
+    const { deps, ingested } = stubDeps(
+      {},
+      {
+        intake: {
+          selected: { 'org-a': [teamSource], 'org-b': [teamSource] },
+          bindings: { 'org-b': [{ sourceId: teamSource, factoryProjectId: 'project-b' }] },
+        },
+      },
+    );
+
+    await handleLinearConnectEvent(delivery(issueWebhook()), deps);
+
+    expect(ingested).toEqual([]);
+    expect(deps.intake.getConfig).not.toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org-b' }));
+  });
+
+  it("files in the project bound to the issue's Linear project, not the one bound to its team", async () => {
+    const webhook = issueWebhook({ projectId: 'linear-project-1' });
+    const both = {
+      selected: { 'org-a': [teamSource, linearProjectSource] },
+      bindings: {
+        'org-a': [
+          { sourceId: teamSource, factoryProjectId: 'project-a' },
+          { sourceId: linearProjectSource, factoryProjectId: 'project-a2' },
+        ],
+      },
+    };
+    const { deps, ingested } = stubDeps({}, { intake: both });
+    deps.projects.listAll.mockResolvedValue([projectA, projectA2]);
+    await handleLinearConnectEvent(delivery(webhook), deps);
+    expect(where(ingested)).toEqual(['org-a:project-a2']);
+    expect(ingested[0]!.issues[0]).toMatchObject({ sourceId: linearProjectSource, projectId: 'linear-project-1' });
+
+    // A selected Linear project bound nowhere still takes the issue from its team, as intake discovery does.
+    const unbound = stubDeps(
+      {},
+      { intake: { selected: both.selected, bindings: { 'org-a': [both.bindings['org-a'][0]!] } } },
+    );
+    await handleLinearConnectEvent(delivery(webhook), unbound.deps);
+    expect(unbound.ingested).toEqual([]);
+
+    // A Linear project nobody selected leaves the issue to its team.
+    const teamOnly = stubDeps(
+      {},
+      { intake: { selected: { 'org-a': [teamSource] }, bindings: { 'org-a': [both.bindings['org-a'][0]!] } } },
+    );
+    await handleLinearConnectEvent(delivery(webhook), teamOnly.deps);
+    expect(where(teamOnly.ingested)).toEqual(['org-a:project-a']);
+  });
+
+  it('files nothing from an org-level connection when the deployment serves several orgs', async () => {
+    const { deps, ingested } = stubDeps(
+      {},
+      {
+        resourceId: null,
+        intake: {
+          selected: { 'org-a': [teamSource] },
+          bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+        },
+      },
+    );
+
+    await handleLinearConnectEvent(delivery(issueWebhook()), deps);
+
+    expect(ingested).toEqual([]);
+  });
+
+  it('files nothing for a removed, archived, trashed or closed issue', async () => {
+    const intake = {
+      selected: { 'org-a': [teamSource] },
+      bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+    };
+    for (const webhook of [
+      issueWebhook({}, { action: 'remove' }),
+      issueWebhook({ archivedAt: '2026-11-13T12:00:00Z' }),
+      issueWebhook({ trashed: true }),
+      issueWebhook({ state: { name: 'Done', type: 'completed' } }),
+      issueWebhook({ state: { name: 'Canceled', type: 'canceled' } }),
+      issueWebhook({ teamId: undefined }),
+    ]) {
+      const { deps, ingested } = stubDeps({}, { intake });
+      await handleLinearConnectEvent(delivery(webhook), deps);
+      expect(ingested).toEqual([]);
+    }
+  });
+
+  it('still updates tracked cards when the intake lookup fails, then throws so the event is retried', async () => {
+    const { deps, ingested } = stubDeps();
+    deps.intake.getConfig.mockRejectedValueOnce(new Error('intake down'));
+
+    await expect(handleLinearConnectEvent(delivery(issueWebhook()), deps)).rejects.toThrow(/intake down/);
+
+    expect(where(ingested)).toEqual(['org-a:project-a']);
+    expect(ingested[0]!.issues[0]).not.toHaveProperty('sourceId');
+  });
+});
+
 describe('PlatformLinearIntegration through the Connect event poller', () => {
   /** Appends a webhook to a connection's platform event log, as the platform's Linear route does for a migrated workspace. */
   function logWebhook(
@@ -447,7 +682,7 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
       },
     });
     const context = {
-      storage: { projects: seeded.projects },
+      storage: { projects: seeded.projects, intake: seeded.intake },
       runtime: { configVersion: 'test-v1', workItems: seeded.workItems, boards: createBoardRegistry() },
     } as unknown as IntegrationContext;
     return { context };
