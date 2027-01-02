@@ -33,11 +33,16 @@ export function options<T extends object = {}>(command: Command): PlatformOption
   return command.optsWithGlobals() as PlatformOptions & T;
 }
 
-/** The signed-in user's client for the organization, scoped to no project. */
-export async function organizationClient(opts: PlatformOptions): Promise<MastraPlatform> {
+export async function organizationCredentials(opts: PlatformOptions) {
   const accessToken = await getToken();
   const organizationId = opts.org ?? process.env.MASTRA_ORG_ID ?? (await getCurrentOrgId()) ?? undefined;
   if (!organizationId) throw new Error('No organization selected. Run: mastra auth orgs switch');
+  return { accessToken, organizationId };
+}
+
+/** The signed-in user's client for the organization, scoped to no project. */
+export async function organizationClient(opts: PlatformOptions): Promise<MastraPlatform> {
+  const { accessToken, organizationId } = await organizationCredentials(opts);
   // Loaded on use: the SDK pulls in the browser and sandbox clients, which other commands don't need.
   const { MastraPlatform } = await import('@mastra/platform');
   return new MastraPlatform({ accessToken, organizationId, apiUrl: MASTRA_PLATFORM_API_URL });

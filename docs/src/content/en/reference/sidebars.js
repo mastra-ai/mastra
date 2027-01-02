@@ -154,6 +154,7 @@ const sidebars = {
       items: [
         { type: 'doc', id: 'cli/create-mastra', label: 'create-mastra' },
         { type: 'doc', id: 'cli/mastra', label: 'mastra' },
+        { type: 'doc', id: 'cli/project-config', label: 'Project config' },
       ],
     },
     {
