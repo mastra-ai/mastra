@@ -13,9 +13,9 @@ The CLI can interact with any reachable Mastra server:
 - Local dev server: `http://localhost:4111` from `npm run dev`
 - Mastra platform deployment: Use the deployment URL
 - Remote/self-hosted server: Use the server URL
-- Hosted Mastra Platform Observability: `https://observability.mastra.ai` (auto-targeted by `trace`, `span`, `log`, `score`, and `metric` commands)
+- Hosted Mastra Platform Observability: `https://observability.mastra.ai` (targeted by observability commands in linked projects; see [Target resolution](#target-resolution))
 
-For local servers, `mastra api` defaults to `http://localhost:4111`:
+For local servers, commands default to `http://localhost:4111`:
 
 ```bash
 npx mastra api agent list
@@ -52,7 +52,14 @@ Runtime commands (`agent`, `workflow`, `tool`, `mcp`, `thread`, `memory`, `datas
 2. `http://localhost:4111` for a local `mastra dev` server.
 3. `.mastra-project.json` for a Mastra platform project.
 
-Observability commands (`trace`, `span`, `log`, `score`, `metric`) target `https://observability.mastra.ai` by default instead of a project deployment URL. EU projects use `https://observability.eu.mastra.ai`: the CLI picks it automatically from `mastra@1.34.2`. On older versions, EU requests time out with `REQUEST_TIMEOUT`; pass `--url https://observability.eu.mastra.ai`. The CLI resolves credentials in this order:
+Observability commands (`trace`, `span`, `log`, `score`, `metric`, `feedback`) never target a project deployment URL. They resolve the target in this order:
+
+1. `--url <url>`.
+2. Hosted Observability if the project is linked: `.mastra-project.json` exists, `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` is set in the environment or `.env`, or an `X-Mastra-Project-Id` header is passed. The CLI does not contact the local server.
+3. `http://localhost:4111` if a local `mastra dev` server is reachable.
+4. Hosted Observability.
+
+Hosted Observability is `https://observability.mastra.ai`. EU projects use `https://observability.eu.mastra.ai`, which the CLI picks automatically. The CLI resolves credentials in this order:
 
 1. Explicit `Authorization` and `X-Mastra-Project-Id` headers passed with `--header`.
 2. `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from the environment.
@@ -67,6 +74,68 @@ npx mastra api metric names
 ```
 
 Pass `--url` and `--header` only when overriding the hosted observability target or credentials.
+
+### Local traces
+
+In an unlinked project, observability commands read traces, spans, logs, scores, metrics, and feedback from a running `mastra dev` server. In a linked project, pass `--url http://localhost:4111` to read them from the local server instead of hosted Observability:
+
+```bash
+npx mastra api --url http://localhost:4111 trace list '{"page":0,"perPage":10}'
+```
+
+The local server returns traces only if the project records them. A new project, including one from `create-mastra --empty`, configures neither storage nor observability, so the list stays empty. To record traces:
+
+1. Install the storage and observability packages:
+
+   ```bash
+   npm install @mastra/libsql @mastra/duckdb @mastra/observability
+   ```
+
+2. Configure storage, with the observability domain on DuckDB, and an `Observability` instance with `MastraStorageExporter` in `src/mastra/index.ts`:
+
+   ```typescript
+   import { Mastra } from "@mastra/core/mastra";
+   import { MastraCompositeStore } from "@mastra/core/storage";
+   import { DuckDBStore } from "@mastra/duckdb";
+   import { LibSQLStore } from "@mastra/libsql";
+   import { MastraStorageExporter, Observability } from "@mastra/observability";
+   import { myAgent } from "./agents/my-agent"; // TODO: your agents
+
+   export const mastra = new Mastra({
+     agents: { myAgent },
+     storage: new MastraCompositeStore({
+       id: "composite-storage",
+       default: new LibSQLStore({
+         id: "mastra-storage",
+         url: "file:./mastra.db",
+       }),
+       domains: {
+         observability: await new DuckDBStore().getStore("observability"),
+       },
+     }),
+     observability: new Observability({
+       configs: {
+         default: {
+           serviceName: "my-app",
+           exporters: [new MastraStorageExporter()],
+         },
+       },
+     }),
+   });
+   ```
+
+3. Restart `mastra dev`, run an agent, then list traces:
+
+   ```bash
+   npx mastra api agent run my-agent '{"messages":"Hello"}'
+   npx mastra api trace list '{"page":0,"perPage":10}'
+   ```
+
+   The exporter writes spans in batches, so a trace can take a few seconds to appear. Failed runs are recorded too.
+
+If an observability command returns `401` or `403` from hosted Observability, `error.details.hint` suggests `--url http://localhost:4111` for local traces or `mastra auth login` and linking the project for hosted traces. If you meant local traces, retry with `--url http://localhost:4111` instead of asking for credentials.
+
+Studio shows the same local traces to a human user. To inspect them yourself, use the CLI.
 
 ## Decision flow
 
