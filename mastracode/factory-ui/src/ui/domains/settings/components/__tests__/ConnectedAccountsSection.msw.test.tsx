@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +20,14 @@ const slackLink: ConnectedChannelAccount = {
 
 function mockAccounts(accounts: ConnectedChannelAccount[], canConnect = false) {
   server.use(http.get(`${TEST_BASE_URL}/web/channel-accounts`, () => HttpResponse.json({ accounts, canConnect })));
+}
+
+function mockFailedLoad() {
+  server.use(
+    http.get(`${TEST_BASE_URL}/web/channel-accounts`, () =>
+      HttpResponse.json({ error: 'Accounts unavailable' }, { status: 503 }),
+    ),
+  );
 }
 
 function renderSection() {
@@ -109,6 +118,73 @@ describe('ConnectedAccountsSection', () => {
     mockAccounts([], true);
 
     renderSection();
+
+    expect(await screen.findByRole('button', { name: 'Connect Slack' })).toBeEnabled();
+  });
+
+  describe('given a factory on Discord', () => {
+    const mockDiscord = (accounts: ConnectedChannelAccount[]) =>
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/channel-accounts`, () =>
+          HttpResponse.json({ platform: 'discord', accounts, canConnect: true }),
+        ),
+      );
+
+    it('offers Discord and no Slack, even with an old Slack link', async () => {
+      mockDiscord([slackLink]);
+
+      renderSection();
+
+      expect(await screen.findByRole('button', { name: 'Connect Discord' })).toBeEnabled();
+      expect(screen.queryByText(/Slack|Example Workspace/)).not.toBeInTheDocument();
+    });
+
+    it('shows a linked account by name, with no workspace', async () => {
+      mockDiscord([
+        {
+          platform: 'discord',
+          externalTeamId: 'discord',
+          externalUserId: '101',
+          externalUserName: 'Ada',
+          linkedAt: '',
+        },
+      ]);
+
+      renderSection();
+
+      const account = await screen.findByText('Ada');
+      expect(account.closest('[data-slot="metadata"]')).toHaveTextContent(/^Ada$/);
+      expect(screen.getByRole('link', { name: 'Configure Discord' })).toHaveAttribute(
+        'href',
+        '/factories/fp-1/settings/connections/discord',
+      );
+    });
+
+    it('still names Discord when a later load fails', async () => {
+      mockDiscord([]);
+      const { client } = renderSection();
+      await screen.findByRole('button', { name: 'Connect Discord' });
+
+      mockFailedLoad();
+      await client.invalidateQueries();
+
+      expect(await screen.findByText('Accounts unavailable')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+      expect(screen.getByText('Discord')).toBeInTheDocument();
+      expect(screen.queryByText('Slack')).not.toBeInTheDocument();
+    });
+  });
+
+  it('given the first load fails, when rendered, then it names no platform and retries', async () => {
+    mockFailedLoad();
+    renderSection();
+
+    expect(await screen.findByText('Accounts unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Chat')).toBeInTheDocument();
+    expect(screen.queryByText(/Slack|Discord/)).not.toBeInTheDocument();
+
+    mockAccounts([], true);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
 
     expect(await screen.findByRole('button', { name: 'Connect Slack' })).toBeEnabled();
   });

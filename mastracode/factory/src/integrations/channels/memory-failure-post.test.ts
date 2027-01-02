@@ -68,6 +68,13 @@ describe('observeSessionMemoryFailurePosts', () => {
     expect(card).toContain('https://factory.example.com/factories/factory-1/settings/memory');
   });
 
+  it('posts the card to a Discord thread too', async () => {
+    const { post, run } = await mount({ platform: 'discord' });
+
+    await run([observerFailed]);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  });
+
   it('posts nothing for a run someone stopped, or on a thread not linked to Slack', async () => {
     const stopped = await mount();
     await stopped.run([{ type: 'abort', payload: {} }]);

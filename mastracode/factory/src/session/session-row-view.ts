@@ -1,6 +1,6 @@
 import {
+  chatPlatformOf,
   SESSION_ROW_ALL_OWNERS,
-  SLACK_SESSION_BRANCH_PREFIX,
   SESSION_ROW_MY_SESSIONS,
   SESSION_ROW_WINDOW,
   sessionRowGroupKeys,
@@ -48,7 +48,8 @@ const UPDATED_WINDOW_HOURS: Record<NonNullable<SessionRowsView['updated']>, numb
 
 /** Where a row's sessions start: the board grouping's group, and what the `source` filter compares. */
 function sourceOf(row: SessionRowFields): string {
-  if (row.session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)) return sessionRowGroupKeys.slack;
+  const platform = chatPlatformOf(row.session.branch);
+  if (platform) return sessionRowGroupKeys[platform];
   return row.board === undefined ? sessionRowGroupKeys.user : sessionRowGroupKeys.board(row.board);
 }
 
@@ -140,6 +141,7 @@ export function sessionRowsView(
     boards: [...new Set(rows.flatMap(row => (row.board === undefined ? [] : [row.board])))].toSorted((a, b) =>
       a.localeCompare(b),
     ),
+    ...(rows.some(row => chatPlatformOf(row.session.branch) === 'discord') ? { discord: true } : {}),
     owners: [...owners.values()].toSorted((a, b) => a.userId.localeCompare(b.userId)),
   };
 }

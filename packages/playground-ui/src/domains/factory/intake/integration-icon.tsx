@@ -4,13 +4,22 @@ import jira from './brand-icons/jira.svg';
 
 import linear from './brand-icons/linear.svg';
 import { VantaIcon } from './vanta-icon';
+import { DiscordIcon } from '@/ds/icons/DiscordIcon';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { SlackIcon } from '@/ds/icons/SlackIcon';
 import { cn } from '@/utils/cn';
 
 const brandAssets = { gitlab, incidentio, jira, linear };
 
-type SettingsIntegrationProvider = 'github' | 'gitlab' | 'linear' | 'jira' | 'incidentio' | 'vanta' | 'slack';
+type SettingsIntegrationProvider =
+  | 'github'
+  | 'gitlab'
+  | 'linear'
+  | 'jira'
+  | 'incidentio'
+  | 'vanta'
+  | 'slack'
+  | 'discord';
 
 export function SettingsIntegrationIcon({
   provider,
@@ -26,6 +35,9 @@ export function SettingsIntegrationIcon({
   }
   if (provider === 'slack') {
     return <SlackIcon aria-hidden="true" focusable="false" className={iconClassName} />;
+  }
+  if (provider === 'discord') {
+    return <DiscordIcon aria-hidden="true" focusable="false" className={iconClassName} />;
   }
   // The same mark Vanta cards show on the board.
   if (provider === 'vanta') {

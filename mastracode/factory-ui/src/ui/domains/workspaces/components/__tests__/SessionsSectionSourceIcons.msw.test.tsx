@@ -114,6 +114,17 @@ describe('Sessions sidebar source icons', () => {
     expect(await iconFor('Answer deploy question')).toBe('slack-thread');
   });
 
+  it('marks a session Discord started', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () =>
+        HttpResponse.json({ sessions: [session('discord-run', 'Answer billing question', 'discord/1298')] }),
+      ),
+    );
+    renderSection();
+
+    expect(await iconFor('Answer billing question')).toBe('discord-thread');
+  });
+
   it('marks them from the cards holding a session, without waiting for the board', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/work-items`, async ({ request }) => {

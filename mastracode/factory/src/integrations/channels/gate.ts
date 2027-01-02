@@ -62,7 +62,8 @@ type LinkedSenderResult =
  * the reply is public, and mentions the sender in channels, so they get
  * notified and everyone else in the thread can see why the agent didn't pick
  * up the message. Other chatter in a subscribed thread only gets an ephemeral
- * card, so an unlinked teammate isn't publicly pinged for every reply.
+ * card, so an unlinked teammate isn't publicly pinged for every reply. On a
+ * platform without ephemeral messages it gets none: a DM for every reply is worse.
  */
 export async function resolveLinkedSender(
   ctx: IntegrationContext,
@@ -77,7 +78,10 @@ export async function resolveLinkedSender(
     message: HandlerMessage;
     /** Whether the sender addressed the agent (mention or DM). */
     addressed?: boolean;
-    /** What the card tells them to do once connected; messaging again by default. */
+    /**
+     * What the card tells them to do once connected; messaging again by default.
+     * Only clicks set it, and a click always gets a card, as a DM if need be.
+     */
     retry?: string;
   },
 ): Promise<LinkedSenderResult> {
@@ -99,12 +103,16 @@ export async function resolveLinkedSender(
   if (publicUrl) {
     if (addressed) {
       // Name the message in the card's link, so connecting from it runs the
-      // message without the sender having to ask again.
-      const replay = key && thread.id && message.id ? { threadId: thread.id, messageId: message.id } : undefined;
+      // message without the sender having to ask again. The adapter has to be able
+      // to read that message again.
+      const replay =
+        key && thread.id && message.id && thread.adapter.fetchMessage
+          ? { threadId: thread.id, messageId: message.id }
+          : undefined;
       await thread.post(
         buildConnectCard(publicUrl, platform, thread, { mentionUserId: message.author.userId, replay }),
       );
-    } else {
+    } else if (retry || thread.adapter.postEphemeral) {
       await thread.postEphemeral(message.author, buildConnectCard(publicUrl, platform, thread, { retry }), {
         fallbackToDM: true,
       });

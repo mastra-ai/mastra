@@ -241,6 +241,8 @@ describe('sessionMemoryResource', () => {
     ['a private side session', { originSessionId: 'parent-1', visibility: 'private' }, [], 'user-1'],
     ['a Slack channel thread', { branch: 'slack/1700-42' }, [], FACTORY_ID],
     ['a Slack DM', { branch: 'slack/D-1-1700-44', visibility: 'private' }, [], 'user-1'],
+    ['a Discord channel thread', { branch: 'discord/1298' }, [], FACTORY_ID],
+    ['a Discord DM', { branch: 'discord/1299', visibility: 'private' }, [], 'user-1'],
     ['a trusted run', {}, [{ externalSource: null, metadata: {} }], FACTORY_ID],
   ] as const)('moves %s to the resource the runtime grants it', async (_name, row, items, expected) => {
     const session = { ...base, ...row } as SourceControlSession;

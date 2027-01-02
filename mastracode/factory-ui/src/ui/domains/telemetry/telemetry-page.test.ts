@@ -7,6 +7,7 @@ describe('telemetry page categories', () => {
     ['/factories/id/work', 'work'],
     ['/factories/id/settings/preferences', 'settings'],
     ['/factories/id/settings/connections/slack', 'slack_connection'],
+    ['/factories/id/settings/connections/discord', 'discord_connection'],
     ['/factories/id/workspaces/private-session', 'workspace'],
     ['/factories/id/workspaces/private-session/threads/private-thread', 'thread'],
     ['/factories/id/user/threads/private-thread', 'thread'],

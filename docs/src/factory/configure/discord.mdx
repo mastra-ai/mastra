@@ -1,0 +1,137 @@
+---
+title: Discord | Configuration
+description: Set up your own Discord application for Factory and link your account so you can start sessions from Discord.
+---
+
+# Discord
+
+Start and continue Factory sessions through a Discord direct message or a mention. A linked Discord account routes new sessions to its **Default factory**. Reply in an existing thread to continue its session.
+
+## Before you connect
+
+Factory doesn't include a shared Discord bot. Each Factory uses a Discord application that you create, and its credentials are stored in the Factory Server's environment.
+
+You need:
+
+- A running Factory with working model access, a target repository, and a verified [sandbox configuration](/configure/sandboxes).
+- Permission to change the Factory Server's code and environment variables.
+- The **Manage Server** permission in the Discord server where people will use Factory.
+
+One Factory runs one chat platform. If yours already uses [Slack](/configure/slack), remove `SlackIntegration` before you add Discord. With both, the server doesn't start.
+
+## Create your own Discord app
+
+### Set the public URL
+
+Set `MASTRACODE_PUBLIC_URL` to the origin where people open Factory. Without it, people who haven't linked their account are ignored and get no message that explains why.
+
+```dotenv title=".env"
+MASTRACODE_PUBLIC_URL=https://your-factory.example.com
+```
+
+Factory opens the connection to Discord, so you can test locally without a tunnel.
+
+### Create the application
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application.
+1. In **General Information**, copy the application ID. Leave **Interactions Endpoint URL** empty. With a URL there, Discord sends button presses to it and approvals stop working.
+1. In **Bot**, select **Reset Token** and copy the token. Under **Privileged Gateway Intents**, turn on **Message Content Intent**.
+1. In **OAuth2**, copy the client secret. Under **Redirects**, add your public URL followed by `/connect/discord/oidc/callback`, for example `https://your-factory.example.com/connect/discord/oidc/callback`.
+
+### Invite the bot
+
+In **OAuth2 → URL Generator**, select the `bot` scope and these permissions, then open the generated URL and choose your server:
+
+| Permission | Used to |
+| - | - |
+| View Channels | See the channels people mention it in |
+| Send Messages | Reply in channels |
+| Create Public Threads | Open a thread for each new session |
+| Send Messages in Threads | Reply in those threads |
+| Read Message History | Read earlier messages in a thread |
+| Add Reactions | Confirm `mute` and `unmute` |
+| Attach Files | Share files the agent produced |
+| Embed Links | Show sign-in, approval, and error cards |
+
+If the bot can't create threads in a channel, it answers in the channel itself. Every mention in that channel then continues the same session, and messages that don't mention the bot are ignored.
+
+Use the bot in regular text channels. Announcement channels aren't supported, because approval buttons don't work in their threads.
+
+### Add the integration
+
+Update `mastra` together with `@mastra/factory`. The `mastra` package contains the Factory UI, and an older one can't show Discord.
+
+Add the credentials to the server environment:
+
+```dotenv title=".env"
+DISCORD_APPLICATION_ID=your-application-id
+DISCORD_BOT_TOKEN=your-bot-token
+DISCORD_CLIENT_SECRET=your-client-secret
+```
+
+Then add a `DiscordIntegration` to `integrations` in your [`MastraFactory`](/reference/mastra-factory-api), next to the options and integrations you already have:
+
+```typescript title="src/mastra/index.ts"
+import { MastraFactory } from '@mastra/factory'
+import { DiscordIntegration } from '@mastra/factory/integrations/discord/integration'
+
+const discord = new DiscordIntegration({
+  applicationId: process.env.DISCORD_APPLICATION_ID,
+  botToken: process.env.DISCORD_BOT_TOKEN,
+  clientSecret: process.env.DISCORD_CLIENT_SECRET,
+})
+
+const factory = new MastraFactory({
+  // Your existing options
+  integrations: [discord],
+  stateSecret: process.env.DISCORD_CLIENT_SECRET,
+})
+```
+
+Account linking needs a `stateSecret` that stays the same across restarts and replicas. If you already set one, keep it, unless it comes from the Slack credentials you removed.
+
+Restart the Factory Server and open **Settings → Connections**. Discord now shows **Connect Discord**.
+
+### Run several processes
+
+Each process opens its own connection to Discord and receives every message. If you run a web server and separate workers, connect from the workers only:
+
+```typescript title="src/mastra/index.ts"
+const discord = new DiscordIntegration({
+  applicationId: process.env.DISCORD_APPLICATION_ID,
+  botToken: process.env.DISCORD_BOT_TOKEN,
+  clientSecret: process.env.DISCORD_CLIENT_SECRET,
+  adapterOptions: { gateway: process.env.MASTRA_WORKERS !== 'false' },
+})
+```
+
+When more than one process connects, use a shared event bus that supports leases, such as `RedisStreamsPubSub`, so only one of them answers each message. See [Deployment](/deployment).
+
+## Link your account
+
+1. In Factory, open **Settings → Connections → Discord**.
+1. Select **Connect Discord** and approve the request in Discord. Factory only asks to see who you are.
+1. Return to Factory and confirm the Discord account it shows.
+1. Under **Session behavior**, choose a **Default factory**.
+
+Each teammate links their own account. The bot also offers a link to connect when someone who hasn't linked their account mentions it, sends it a direct message, or answers an approval. After connecting, they send the message or answer the approval again. When you finish signing in, you must still be signed in to Factory as the person who started.
+
+## Talk to the agent in a thread
+
+A direct message or a mention in a channel starts a session. The bot opens a thread for each mention and follows the whole thread, so later messages there don't need a mention. Teammates who linked their account can join in.
+
+To keep the agent out of part of a thread:
+
+- Start a message with `aside` and the agent ignores it.
+- Mention the bot with only the word `mute` to stop it listening to the thread. From then on, it responds only to messages that mention it.
+- Mention the bot with only the word `unmute` to resume.
+
+Discord limits a message to 2,000 characters. The agent is told to keep replies shorter, and the rest of a longer one is cut off, including its link to the session. To read the full answer, find the session under **Sessions** in the Factory sidebar. To list only the ones from Discord, open **Sessions properties** there and set **Source** to **Discord**.
+
+### Who can see a session
+
+A session from a direct message is private to the person who sent it. Every session from a server is shared with your Factory organization, including those from private channels and private threads. Don't mention the bot in a private channel to discuss something your whole organization shouldn't read.
+
+The bot's invitation to connect an account is a normal message that everyone in the channel can see. It contains no personal data, but use a server whose members you trust, or limit the bot to selected channels.
+
+To diagnose errors, see [Discord troubleshooting](/troubleshooting#troubleshoot-discord).

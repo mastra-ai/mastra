@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { ChannelOriginBadge } from '@mastra/playground-ui/domains/chat/transcript/components/MessageSender';
 
 describe('ChannelOriginBadge', () => {
-  it('renders an unknown platform by its raw name without an icon', () => {
+  it('renders Discord with its name and logo', () => {
     render(<ChannelOriginBadge origin={{ platform: 'discord' }} />);
 
-    expect(screen.getByLabelText('Sent from discord')).toHaveTextContent('via discord');
+    const badge = screen.getByLabelText('Sent from Discord');
+    expect(badge).toHaveTextContent('via Discord');
+    expect(badge.querySelector('svg')).not.toBeNull();
   });
 });

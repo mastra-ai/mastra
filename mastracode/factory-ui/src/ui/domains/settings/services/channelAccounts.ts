@@ -5,6 +5,8 @@
  * runs resolve their model credentials.
  */
 
+import type { ChatPlatform } from '@internal/factory-contract';
+
 export interface ConnectedChannelAccount {
   platform: string;
   externalTeamId: string;
@@ -30,19 +32,21 @@ async function parseError(res: Response): Promise<Error> {
 }
 
 export interface ChannelAccountsPayload {
+  /** The chat platform this Factory runs on. */
+  platform: ChatPlatform;
   accounts: ConnectedChannelAccount[];
-  /** Whether the server has the "Sign in with Slack" (OIDC) connect flow configured. */
+  /** Whether the server has the platform's sign-in flow configured. */
   canConnect: boolean;
   /**
    * Machine-readable reason the server reports for an empty payload. Modern
-   * factories serve `'not_registered'` from a stub when no Slack integration
+   * factories serve `'not_registered'` from a stub when no chat integration
    * is registered at all — a definite state the UI can explain precisely.
    */
   reason?: 'not_registered';
   /**
    * The path answered with a 404 or non-JSON (the SPA's own `index.html`) —
    * an older server with no channel route and no stub. The UI can only say
-   * Slack isn't available here, without knowing exactly why. That is a
+   * chat isn't available here, without knowing exactly why. That is a
    * configuration state to explain, not a request failure to raise.
    */
   unavailable: boolean;
@@ -54,18 +58,26 @@ export async function listChannelAccounts(baseUrl: string): Promise<ChannelAccou
     headers: { Accept: 'application/json' },
     credentials: 'include',
   });
-  const unavailable = { accounts: [], canConnect: false, unavailable: true };
+  const unavailable = { platform: 'slack' as const, accounts: [], canConnect: false, unavailable: true };
   if (res.status === 404) return unavailable;
   if (!res.ok) throw await parseError(res);
   // The SPA fallback returns 200 with HTML, so the content type is the only
   // signal that no channel route handled this.
   if (!res.headers.get('content-type')?.includes('application/json')) return unavailable;
-  const { accounts, canConnect, reason } = (await res.json()) as {
+  // Servers older than Discord support don't name the platform.
+  const {
+    platform = 'slack',
+    accounts,
+    canConnect,
+    reason,
+  } = (await res.json()) as {
+    platform?: ChatPlatform;
     accounts: ConnectedChannelAccount[];
     canConnect?: boolean;
     reason?: string;
   };
   return {
+    platform,
     accounts,
     canConnect: canConnect === true,
     unavailable: false,
@@ -74,12 +86,12 @@ export async function listChannelAccounts(baseUrl: string): Promise<ChannelAccou
 }
 
 /**
- * The "Sign in with Slack" entry point. A full-page navigation (not fetch):
- * the route replies with a redirect chain out to Slack's consent screen.
+ * The platform's sign-in entry point. A full-page navigation (not fetch):
+ * the route replies with a redirect chain out to the platform's consent screen.
  */
-export function connectSlackUrl(baseUrl: string, factoryProjectId?: string): string {
+export function connectChatUrl(baseUrl: string, platform: ChatPlatform, factoryProjectId?: string): string {
   const query = factoryProjectId ? `?factoryId=${encodeURIComponent(factoryProjectId)}` : '';
-  return `${baseUrl}/connect/slack/oidc/start${query}`;
+  return `${baseUrl}/connect/${platform}/oidc/start${query}`;
 }
 
 /**

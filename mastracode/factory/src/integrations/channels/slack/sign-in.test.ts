@@ -129,6 +129,7 @@ describe('/web/channel-accounts routes', () => {
 
     expect(listAccountLinksForUser).toHaveBeenCalledWith('user-9');
     expect(result.payload).toEqual({
+      platform: 'slack',
       accounts: [
         {
           platform: 'slack',
@@ -582,7 +583,7 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
   it('list reports canConnect when OIDC is configured', async () => {
     const { routes } = oidcRoutes();
     const result = await getHandler(routes, 'GET', '/web/channel-accounts')(fakeCtx());
-    expect(result.payload).toEqual({ accounts: [], canConnect: true });
+    expect(result.payload).toEqual({ platform: 'slack', accounts: [], canConnect: true });
   });
 
   it('routes the Connect card deep link to the settings surface', async () => {

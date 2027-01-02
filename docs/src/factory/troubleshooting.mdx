@@ -152,6 +152,22 @@ Disconnect a personal account from the Slack connection page when it should no l
 
 For setup instructions, see [Slack configuration](/configure/slack).
 
+## Troubleshoot Discord
+
+| Symptom | Check |
+| - | - |
+| The server doesn't start after you add Discord | `SlackIntegration` is removed, all three Discord values are set, and `stateSecret` is set. |
+| The bot stays offline | The bot token is current and **Message Content Intent** is on. |
+| The bot ignores people and doesn't ask them to connect | `MASTRACODE_PUBLIC_URL` is set. |
+| The bot ignores a mention | You picked the bot in Discord's suggestions, not the role with the same name. Discord creates that role when the bot joins the server. |
+| Discord doesn't show in **Settings → Connections** | `mastra` was updated together with `@mastra/factory`. |
+| Discord rejects the redirect | The registered redirect URL exactly matches the public URL and callback path. |
+| Connecting returns to Factory with an error | You finished signing in with the same browser and Factory account that started it. |
+| Approval buttons do nothing | **Interactions Endpoint URL** is empty in the Discord application, and the thread isn't in an announcement channel. |
+| The bot answers in the channel instead of a thread | The bot has the Create Public Threads permission in that channel. |
+
+For setup instructions, see [Discord configuration](/configure/discord).
+
 ## Report a reproducible problem
 
 Record the Factory and CLI versions, deployment mode, expected result, actual result, and the shortest reproduction. Include the issue or session identifier when appropriate and relevant redacted logs.

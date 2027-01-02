@@ -24,6 +24,19 @@ describe('ChannelThreadStart', () => {
 
     expect(screen.getByRole('note').textContent).toBe('Started in Slack');
   });
+
+  it('names Discord, with its logo', () => {
+    render(<ChannelThreadStart platform="discord" />);
+
+    expect(screen.getByRole('note').textContent).toBe('Started in Discord');
+    expect(screen.getByRole('note').querySelector('svg')).not.toBeNull();
+  });
+});
+
+it('says a reply went to Discord on a Discord thread', () => {
+  render(<TranscriptSlotsProvider slots={{ replyPlatform: 'discord' }}>{reply(true)}</TranscriptSlotsProvider>);
+
+  expect(screen.getByRole('group', { name: 'Reply in Discord thread' }).textContent).toContain('Sent to Discord');
 });
 
 describe('a Slack reply that failed to post', () => {

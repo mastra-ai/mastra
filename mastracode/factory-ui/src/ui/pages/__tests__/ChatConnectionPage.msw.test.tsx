@@ -9,7 +9,7 @@ import { server } from '../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../../e2e/ui/render';
 import type { ConnectedChannelAccount } from '../../domains/settings/services/channelAccounts';
 import { OverlaysProvider } from '../../lib/overlays';
-import { SlackConnectionPage } from '../SlackConnectionPage';
+import { DiscordConnectionPage, SlackConnectionPage } from '../ChatConnectionPage';
 
 const slackLink: ConnectedChannelAccount = {
   platform: 'slack',
@@ -38,20 +38,65 @@ function mockFactories() {
   );
 }
 
-function renderPage() {
+function renderPage(platform = 'slack') {
   mockFactories();
   return renderWithProviders(
-    <MemoryRouter initialEntries={['/factories/fp-1/settings/connections/slack']}>
+    <MemoryRouter initialEntries={[`/factories/fp-1/settings/connections/${platform}`]}>
       <SidebarProvider storageKey="slack-connection-page-test" mobileBreakpoint={0}>
         <OverlaysProvider>
           <Routes>
             <Route path="/factories/:factoryId/settings/connections/slack" element={<SlackConnectionPage />} />
+            <Route path="/factories/:factoryId/settings/connections/discord" element={<DiscordConnectionPage />} />
           </Routes>
         </OverlaysProvider>
       </SidebarProvider>
     </MemoryRouter>,
   );
 }
+
+describe('DiscordConnectionPage', () => {
+  const mockDiscord = (accounts: ConnectedChannelAccount[]) =>
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/channel-accounts`, () =>
+        HttpResponse.json({ platform: 'discord', accounts, canConnect: true }),
+      ),
+    );
+
+  it('offers Discord authentication when no account is linked', async () => {
+    mockDiscord([]);
+
+    renderPage('discord');
+
+    expect(await screen.findByRole('button', { name: /Discord.*Not connected.*Connect Discord/ })).toBeEnabled();
+    expect(screen.getByText('Start and continue Factory sessions from Discord.')).toBeInTheDocument();
+    expect(screen.queryByText(/Slack/)).not.toBeInTheDocument();
+  });
+
+  it('names a linked person and no workspace', async () => {
+    mockDiscord([{ ...slackLink, platform: 'discord', externalTeamId: 'discord', externalTeamName: undefined }]);
+
+    renderPage('discord');
+
+    expect(await screen.findByRole('combobox', { name: 'Default factory for Test User' })).toBeInTheDocument();
+    expect(screen.queryByText(/workspace/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['slack', 'discord', 'Slack is not set up for this factory.'],
+    ['discord', 'slack', 'Discord is not set up for this factory.'],
+  ])('says %s is not set up on a factory that runs on %s', async (page, platform, message) => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/channel-accounts`, () =>
+        HttpResponse.json({ platform, accounts: [], canConnect: true }),
+      ),
+    );
+
+    renderPage(page);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Connect/ })).not.toBeInTheDocument();
+  });
+});
 
 describe('SlackConnectionPage', () => {
   it('given an old server with no channel route, when rendered, then it shows the not-configured card instead of a parse error', async () => {

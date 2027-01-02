@@ -18,6 +18,7 @@ const GROUP_ICONS: Record<SessionGroupIcon, ReactNode> = {
   review: <IconPullRequest />,
   user: <IconChatBubble7 />,
   slack: <IconChatBubble7 />,
+  discord: <IconChatBubble7 />,
   status: <IconCircleDashed />,
   owner: <IconUser />,
   agent: <IconRobot />,

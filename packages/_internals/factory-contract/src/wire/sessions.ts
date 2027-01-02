@@ -18,7 +18,7 @@ export interface FactoryUserSession {
   orgId: string;
   userId: string;
   /**
-   * Memory resource the session runs under (the Factory for runs and Slack
+   * Memory resource the session runs under (the Factory for runs and chat
    * sessions, the owner for user sessions). Only the single-session read reports it.
    */
   resourceId?: string;
@@ -46,7 +46,7 @@ export interface FactoryUserSession {
 }
 
 /** Why a session the viewer doesn't own keeps its owner. */
-export type SessionOwnershipLock = 'card' | 'slack-thread' | 'side-session';
+export type SessionOwnershipLock = 'card' | 'slack-thread' | 'discord-thread' | 'side-session';
 
 /**
  * Where a Factory's sessions and runs get their model and credentials: `factory` uses the organization's for both,

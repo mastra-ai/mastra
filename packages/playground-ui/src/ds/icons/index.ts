@@ -68,6 +68,7 @@ export * from './ExperimentsIcon';
 export * from './MetricsIcon';
 export * from './LinearIcon';
 export * from './SlackIcon';
+export * from './DiscordIcon';
 export * from './SearchIcon';
 export * from './CohereBrandIcon';
 export * from './FireworksIcon';

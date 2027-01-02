@@ -61,6 +61,7 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "dependencies": {
+    "@chat-adapter/discord": "catalog:",
     "@mastra/auth-studio": "workspace:*",
     "@mastra/auth-workos": "workspace:*",
     "@mastra/code-sdk": "workspace:*",
@@ -91,6 +92,7 @@
     "@mastra/pg": "workspace:*",
     "@mastra/redis-streams": "workspace:*",
     "@types/node": "22.20.8",
+    "discord.js": "^14.25.1",
     "msw": "^2.12.11",
     "tsdown": "0.23.10",
     "typescript": "catalog:ts6",

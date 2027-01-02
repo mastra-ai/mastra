@@ -1,4 +1,4 @@
-import { isSettledChangeRequest, SLACK_SESSION_BRANCH_PREFIX, cardLink } from '@internal/factory-contract';
+import { isSettledChangeRequest, cardLink, chatPlatformOf } from '@internal/factory-contract';
 import type {
   CardChangeRequest,
   PullRequestStatus,
@@ -98,13 +98,9 @@ export interface SessionRowPresentation {
   repositories: readonly Pick<FactoryProject['repositories'][number], 'projectRepositoryId' | 'slug'>[] | undefined;
 }
 
-function isSlackSession(session: SessionRowSession): boolean {
-  return session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX);
-}
-
 function factorySessionName(session: SessionRowSession, card: SessionRowCard | undefined): string {
   if (session.title !== null) return session.title;
-  if (isSlackSession(session) && card) return card.title;
+  if (chatPlatformOf(session.branch) && card) return card.title;
   return session.branch;
 }
 
@@ -132,6 +128,7 @@ export function presentSessionRow(wire: SessionRowWire, presentation: SessionRow
   const { factoryId, openSessionId, viewer, repositories } = presentation;
   const { session, card } = wire;
   const link = card && cardLink(card);
+  const platform = chatPlatformOf(session.branch);
   const ownedByViewer = !viewer?.userId || session.userId === viewer.userId;
   const shared = {
     session,
@@ -154,8 +151,8 @@ export function presentSessionRow(wire: SessionRowWire, presentation: SessionRow
       ...shared,
       origin: 'user',
       board: undefined,
-      source: isSlackSession(session) ? 'slack-thread' : 'user',
-      name: (isSlackSession(session) && !session.title?.trim() && card?.title.trim()) || getUserSessionLabel(session),
+      source: platform ? `${platform}-thread` : 'user',
+      name: (platform && !session.title?.trim() && card?.title.trim()) || getUserSessionLabel(session),
       url,
       openPath: url,
       externalLinks: sessionExternalLinks(link, wire.pullRequest),
@@ -173,7 +170,7 @@ export function presentSessionRow(wire: SessionRowWire, presentation: SessionRow
     url,
     openPath: `${url}/threads/${session.sessionId}`,
     externalLinks: sessionExternalLinks(link, pullRequest),
-    canRegenerateTitle: ownedByViewer && isSlackSession(session),
+    canRegenerateTitle: ownedByViewer && platform !== undefined,
     ...(wire.threadId !== undefined ? { threadId: wire.threadId } : {}),
     ...(pullRequest ? { pullRequest, pullRequestStatus: changeRequestStatus(pullRequest) } : {}),
     repository: repositories?.find(repository => repository.projectRepositoryId === session.projectRepositoryId)?.slug,

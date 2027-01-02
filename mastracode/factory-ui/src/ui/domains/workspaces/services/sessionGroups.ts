@@ -21,7 +21,7 @@ export const SESSION_GROUP_BY_OPTIONS: readonly DropdownMenuRadioOption<SessionG
   value => ({ value, label: SESSION_GROUP_BY_LABELS[value] }),
 );
 
-export type SessionGroupIcon = 'board' | 'review' | 'user' | 'slack' | 'status' | 'owner' | 'all';
+export type SessionGroupIcon = 'board' | 'review' | 'user' | 'slack' | 'discord' | 'status' | 'owner' | 'all';
 
 export interface SessionGroupHeading {
   key: string;
@@ -40,12 +40,15 @@ export interface SessionGroup extends SessionGroupHeading {
 export interface SessionGroupContext {
   catalog: readonly InstalledBoardInfo[] | undefined;
   boardIds: readonly string[];
+  /** Whether any session started on Discord. */
+  discord?: boolean;
   owners: readonly SessionOwner[];
   viewerUserId: string | undefined;
 }
 
 const USER_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.user, label: 'User', icon: 'user' };
 const SLACK_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.slack, label: 'Slack', icon: 'slack' };
+const DISCORD_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.discord, label: 'Discord', icon: 'discord' };
 const ALL_GROUP: SessionGroupHeading = { key: sessionRowGroupKeys.all, label: 'All', icon: 'all' };
 
 const STATUS_GROUPS: readonly SessionGroupHeading[] = SESSION_ROW_STATUSES.map(status => ({
@@ -61,6 +64,7 @@ function boardHeading(boardId: string, label: string): SessionGroupHeading {
 function boardGroupHeadings(
   catalog: readonly InstalledBoardInfo[] | undefined,
   boardIds: readonly string[],
+  discord = false,
 ): SessionGroupHeading[] {
   const catalogBoards = orderedBoards(catalog ?? []);
   const catalogIds = new Set(catalogBoards.map(board => board.id));
@@ -75,6 +79,7 @@ function boardGroupHeadings(
     ...uncatalogedBoards.map(({ id }) => boardHeading(id, id.charAt(0).toUpperCase() + id.slice(1))),
     USER_GROUP,
     SLACK_GROUP,
+    ...(discord ? [DISCORD_GROUP] : []),
   ];
 }
 
@@ -84,7 +89,7 @@ export function sessionGroupHeadings(
 ): readonly SessionGroupHeading[] {
   switch (groupBy) {
     case 'board':
-      return boardGroupHeadings(context.catalog, context.boardIds);
+      return boardGroupHeadings(context.catalog, context.boardIds, context.discord);
     case 'status':
       return STATUS_GROUPS;
     case 'owner':

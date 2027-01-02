@@ -64,6 +64,9 @@ describe('platform entry (src/mastra/index.ts)', () => {
       'INCIDENT_IO_API_KEY',
       'SLACK_APP_SIGNING_SECRET',
       'SLACK_APP_TOKEN',
+      'DISCORD_APPLICATION_ID',
+      'DISCORD_BOT_TOKEN',
+      'DISCORD_CLIENT_SECRET',
       'MASTRACODE_DISPATCH_MAX_IN_FLIGHT',
       'MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT',
       'FACTORY_BOARD_ENGINE',
@@ -501,6 +504,23 @@ describe('platform entry (src/mastra/index.ts)', () => {
         vi.stubEnv('WORKOS_COOKIE_PASSWORD', '');
         const mod = await import('./index.js');
         expect(mod.mastra.getAgentController('code')?.getChannels()).toBeDefined();
+      },
+    );
+
+    it(
+      'boots a Discord-only deployment by signing state with the Discord client secret',
+      { timeout: 60_000 },
+      async () => {
+        vi.stubEnv('DISCORD_APPLICATION_ID', '1200000000000000000');
+        vi.stubEnv('DISCORD_BOT_TOKEN', 'test-bot-token');
+        vi.stubEnv('DISCORD_CLIENT_SECRET', 'test-client-secret');
+
+        const mod = await import('./index.js');
+
+        expect(factoryConfigs[0]?.stateSecret).toBe('test-client-secret');
+        expect(factoryConfigs[0]?.integrations?.map(integration => integration.id)).toEqual(['discord']);
+        const paths = mod.mastra.getServer()?.apiRoutes?.map(route => route.path) ?? [];
+        expect(paths).toContain('/connect/discord');
       },
     );
   });

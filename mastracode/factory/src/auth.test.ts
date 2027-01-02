@@ -328,6 +328,27 @@ describe('mountFactoryAuth gate (enabled)', () => {
     expect(await res.json()).toEqual({ error: 'unauthorized' });
   });
 
+  it.each([
+    ['GET', '/connect/slack', 200],
+    ['GET', '/connect/slack/oidc/callback?state=s&code=c', 200],
+    ['GET', '/connect/discord', 200],
+    ['GET', '/connect/discord/oidc/callback?state=s&code=c', 200],
+    ['POST', '/connect/discord', 401],
+    ['GET', '/connect/discords', 401],
+    ['GET', '/connect/discord-admin/oidc/start', 401],
+    ['GET', '/connect/Discord', 401],
+    ['GET', '/x/connect/discord', 401],
+    ['GET', '/connect/other', 401],
+  ])('answers %s %s signed out with %i', async (method, path, status) => {
+    mockAuthenticate.mockResolvedValue(null);
+    const app = new Hono();
+    mountFactoryAuth(app, { redirectUri: 'http://localhost:4111/auth/callback' });
+    app.all('*', c => c.text('ok'));
+
+    const res = await app.request(path, { method, headers: { Accept: 'application/json' } });
+    expect(res.status).toBe(status);
+  });
+
   it('does not bypass auth for non-POST channel webhook requests', async () => {
     mockAuthenticate.mockResolvedValue(null);
     const { app } = buildApp();

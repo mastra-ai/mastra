@@ -29,7 +29,7 @@ export const SESSION_UPDATED_OPTIONS: readonly DropdownMenuRadioOption<SessionUp
 
 export interface SessionFiltersState {
   owner: string;
-  /** `all`, or where a session starts: `board:<board id>`, `user` or `slack`. */
+  /** `all`, or where a session starts: `board:<board id>`, `user`, `slack` or `discord`. */
   source: string;
   status: SessionStatusFilter;
   updated: SessionUpdatedFilter;

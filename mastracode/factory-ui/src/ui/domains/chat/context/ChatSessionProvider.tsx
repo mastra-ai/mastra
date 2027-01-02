@@ -14,6 +14,7 @@ import {
   sessionUnavailableError,
   isSessionNotFound,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionErrors';
+import { chatPlatformOf } from '@internal/factory-contract';
 import type { LinkedRepositoryPayload, FactoryUserSession } from '@internal/factory-contract';
 import { isFactoryOwnedSession } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionPresentation';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
@@ -146,6 +147,7 @@ export function ChatSessionConfigProvider({
   const value = {
     sessionId: chatSessionId ?? '',
     resourceId: resourceId ?? '',
+    chatPlatform: chatPlatformOf(storedSession?.branch),
     threadTags,
     // `sessionEnabled` retained as an alias for `sandboxReady` so existing
     // mutation/display consumers don't need to be renamed in this change.

@@ -32,6 +32,15 @@ describe('board headings', () => {
     expect(labels(headings)).toEqual(['Work', 'Release Preview', 'Ops', 'User', 'Slack']);
   });
 
+  it('lists Discord after Slack once a session started there', () => {
+    const headings = sessionGroupHeadings('board', context({ discord: true }));
+
+    expect(headings.slice(-2)).toMatchObject([
+      { key: 'slack', label: 'Slack' },
+      { key: 'discord', label: 'Discord' },
+    ]);
+  });
+
   it('keys each heading as the server keys its group', () => {
     const headings = sessionGroupHeadings('board', context({ boardIds: ['ops'] }));
 

@@ -1,9 +1,10 @@
 import {
-  SLACK_SESSION_BRANCH_PREFIX,
   USER_BRANCH_PREFIX,
   USER_SESSION_BRANCH_PREFIX,
+  chatPlatformOf,
   isPullRequestSource,
 } from '@internal/factory-contract';
+import type { ChatPlatform } from '@internal/factory-contract';
 
 import type { WorkItem, WorkItemBoardSource as WorkItemSource, FactoryUserSession } from '@mastra/client-js';
 
@@ -49,19 +50,19 @@ export function getFactorySessionKind(session: FactoryUserSession, workItem: Wor
   return 'work';
 }
 
-/** Where a sidebar session came from: a user's own session, or the source of the work it runs. */
-export type SessionSource = WorkItemSource | 'user';
+/** Where a sidebar session came from: a user's own session, a chat thread, or the source of the work it runs. */
+export type SessionSource = WorkItemSource | 'user' | `${ChatPlatform}-thread`;
 
 /** Falls back to the branch when the session's work item isn't loaded. */
 export function getFactorySessionSource(
   session: Pick<FactoryUserSession, 'branch'>,
   workItem: Pick<WorkItem, 'source'> | undefined,
-): WorkItemSource {
+): Exclude<SessionSource, 'user'> {
   if (workItem) return workItem.source;
   if (GITHUB_REVIEW_BRANCH.test(session.branch)) return 'github-pr';
   if (GITLAB_REVIEW_BRANCH.test(session.branch)) return 'gitlab-pr';
-  if (session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)) return 'slack-thread';
-  return 'manual';
+  const platform = chatPlatformOf(session.branch);
+  return platform ? `${platform}-thread` : 'manual';
 }
 
 export function getReviewBranchIdentifier(branch: string): string | undefined {

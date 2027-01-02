@@ -1,4 +1,5 @@
-import { SLACK_SESSION_BRANCH_PREFIX, USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import { chatPlatformOf, USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import type { SessionOwnershipLock } from '@internal/factory-contract';
 import type { MountedMastraCode } from '@mastra/code-sdk';
 import { resolveModel } from '@mastra/code-sdk/agents/model';
 import { RequestContext } from '@mastra/core/request-context';
@@ -126,22 +127,20 @@ function canRestartSandbox(options: SourceControlSessionRoutesOptions): boolean 
   return canRecreateSandbox(options) && options.sandboxRestartSupported === true;
 }
 
-/** Why a session the viewer could otherwise take keeps its owner, so the UI can say so. */
-type OwnershipLock = 'slack-thread' | 'side-session' | 'card';
-
 type SessionCapabilities = {
   recreateSandbox: boolean;
   restartSandbox: boolean;
   takeOwnership: boolean;
   switchModel: boolean;
-  ownershipLock?: OwnershipLock;
+  /** Why a session the viewer could otherwise take keeps its owner, so the UI can say so. */
+  ownershipLock?: SessionOwnershipLock;
 };
 
 function withCapabilities<T extends object>(session: T, capabilities: SessionCapabilities) {
   return { ...session, capabilities };
 }
 
-type OwnershipRefusal = { status: 409 | 503; error: string; lock?: OwnershipLock };
+type OwnershipRefusal = { status: 409 | 503; error: string; lock?: SessionOwnershipLock };
 
 async function ownershipRefusal(
   session: SourceControlSession,
@@ -162,14 +161,15 @@ async function ownershipRefusal(
 }
 
 /**
- * Slack finds a thread's session by its sender, a side session acts for the session that
+ * A chat platform finds a thread's session by its sender, a side session acts for the session that
  * started it, and a Factory run's session follows its work item.
  */
 async function ownershipLock(
   session: SourceControlSession,
   workItems: NonNullable<SourceControlSessionRoutesOptions['workItems']>,
-): Promise<OwnershipLock | undefined> {
-  if (session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)) return 'slack-thread';
+): Promise<SessionOwnershipLock | undefined> {
+  const platform = chatPlatformOf(session.branch);
+  if (platform) return `${platform}-thread`;
   if (session.originSessionId) return 'side-session';
   if (await isRunBound(session, workItems)) return 'card';
   return undefined;
@@ -967,9 +967,9 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             );
           }
           // Only sessions a person started in the UI can change. Factory runs and
-          // Slack threads keep the visibility they were created with: runs and
-          // channel threads stay with the team, Slack DMs stay private.
-          if (row.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX) || (await isRunBound(row, options.workItems))) {
+          // chat threads keep the visibility they were created with: runs and
+          // channel threads stay with the team, DMs stay private.
+          if (chatPlatformOf(row.branch) || (await isRunBound(row, options.workItems))) {
             return json({ error: 'Only user sessions can change visibility' }, 409);
           }
           // Sharing puts the session on its Factory's memory; without a Factory there is nowhere to share it to.

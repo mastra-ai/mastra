@@ -1,3 +1,4 @@
+import type { ChatPlatform } from '@internal/factory-contract';
 import type { PlanResume } from '@mastra/client-js';
 import type { MastraErrorPart } from '@mastra/core/agent/message-list';
 import type { DataPart } from '@mastra/react/ui';
@@ -78,6 +79,8 @@ export interface TranscriptSlots {
   SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;
   ChannelReplyError?: ComponentType<TranscriptChannelReplyErrorProps>;
   DataPart?: TranscriptDataPartSlot;
+  /** Where the thread's `reply_in_thread` calls post, which the calls don't say. Slack when unset. */
+  replyPlatform?: ChatPlatform;
 }
 
 const TranscriptSlotsContext = createContext<TranscriptSlots>({});

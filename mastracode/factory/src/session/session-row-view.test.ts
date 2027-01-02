@@ -169,6 +169,18 @@ describe('session filters', () => {
     expect(listed(rows, { source: 'board:work' })).toMatchObject({ total: 4, matching: 1 });
   });
 
+  it('groups and filters the sessions Discord started apart from the others', () => {
+    const rows = [userRow('web'), userRow('discord', {}, { branch: 'discord/1298' })];
+
+    expect(sessionIds(rows, { source: 'discord' })).toEqual(['discord']);
+    expect(listed(rows, { source: 'user' }).discord).toBe(true);
+    expect(listed([userRow('web')]).discord).toBeUndefined();
+    expect(sessionIds(rows, { source: 'user' })).toEqual(['web']);
+    expect(listed(rows, { groupBy: 'board' }).groups.map(group => group.key)).toEqual(
+      expect.arrayContaining(['discord', 'user']),
+    );
+  });
+
   it('refuses a source that is neither a board, user nor slack', () => {
     for (const source of ['all', 'github', 'board:', 'Slack']) {
       expect(sessionRowsQuerySchema.safeParse({ source }).success, source).toBe(false);

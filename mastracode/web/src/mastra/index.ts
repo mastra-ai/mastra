@@ -39,6 +39,7 @@ import {
   LocalFactorySandbox,
   MastraFactory,
 } from '@mastra/factory';
+import { DiscordIntegration } from '@mastra/factory/integrations/discord/integration';
 import { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 import { GitLabIntegration } from '@mastra/factory/integrations/gitlab/integration';
 import { parseAuthorizedBotsEnv } from '@mastra/factory/integrations/github/webhook';
@@ -386,18 +387,22 @@ if (embedder && !vector) {
 
 const slackAppToken = process.env.SLACK_APP_TOKEN?.trim();
 const slackSigningSecret = process.env.SLACK_APP_SIGNING_SECRET?.trim();
+const discordApplicationId = process.env.DISCORD_APPLICATION_ID?.trim();
+const discordBotToken = process.env.DISCORD_BOT_TOKEN?.trim();
+const discordClientSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
 
 // Deployment-stable secret for OAuth/link `state` signing. Shared by the
 // factory's integration signer and the channel-account-link deep link so both
 // sign/verify with the same key: webhook secret first, then the WorkOS cookie
-// password, then a Slack transport secret so a Slack-only deployment still has
-// a stable signer. Unset → per-process random secret (single-process local dev
+// password, then a Slack or Discord secret so a deployment with only one of
+// those still has a stable signer. Unset → per-process random secret (single-process local dev
 // only).
 const stateSecret =
   process.env.GITHUB_APP_WEBHOOK_SECRET ||
   process.env.WORKOS_COOKIE_PASSWORD ||
   slackSigningSecret ||
   slackAppToken ||
+  discordClientSecret ||
   undefined;
 
 // Slack channels + account linking. Socket Mode is selected when an app-level
@@ -420,6 +425,17 @@ const slack =
       })
     : undefined;
 
+// Discord channels + account linking. A Factory runs one chat platform, so
+// configuring this next to Slack stops the boot.
+const discord =
+  discordApplicationId && discordBotToken && discordClientSecret
+    ? new DiscordIntegration({
+        applicationId: discordApplicationId,
+        botToken: discordBotToken,
+        clientSecret: discordClientSecret,
+      })
+    : undefined;
+
 const integrations = [
   ...(github ? [github] : []),
   ...(gitlab ? [gitlab] : []),
@@ -428,6 +444,7 @@ const integrations = [
   ...(incidentio ? [incidentio] : []),
   ...(vanta ? [vanta] : []),
   ...(slack ? [slack] : []),
+  ...(discord ? [discord] : []),
 ];
 
 export const factoryConfigVersion = 'mastracode-web-v1';
