@@ -3832,7 +3832,8 @@ ${workingMemory}`;
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
       const record = omRecord;
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record });
+      const loadMessages = () =>
+        omEngine.loadUnobservedMessages({ threadId, resourceId, record, includeWorkingMemoryState: true });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`

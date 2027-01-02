@@ -62,34 +62,57 @@ export function getLatestStepParts(parts: MastraDBMessage['content']['parts']): 
 }
 
 /**
- * Returns true for persisted Working Memory state signals (`role: 'signal'`,
+ * Reads persisted Working Memory state signals (`role: 'signal'`,
  * `signal.type: 'state'`, `state.id: 'working-memory'`). OM must not observe these:
  * they mirror memory OM itself manages, and re-observing them creates a self-feedback
  * loop that can overwrite stored working memory (#21961). Only the working-memory lane
  * is filtered — other state lanes are outside OM's write path, so re-observing them
  * cannot corrupt OM-managed state; excluding them broadly is a separate decision.
  */
-function isWorkingMemoryStateSignal(message: MastraDBMessage): boolean {
-  if (message.role !== 'signal') return false;
+function workingMemoryState(message: MastraDBMessage): Record<string, unknown> | undefined {
+  if (message.role !== 'signal') return undefined;
 
   const signal = message.content.metadata?.signal;
-  if (!signal || typeof signal !== 'object' || Array.isArray(signal)) return false;
+  if (!signal || typeof signal !== 'object' || Array.isArray(signal)) return undefined;
 
   const signalRecord = signal as Record<string, unknown>;
   // Mirror core's mastraDBMessageToSignal: signal.type with fallback to top-level message.type
   const signalType = signalRecord.type ?? (message as { type?: unknown }).type;
-  if (signalType !== 'state') return false;
+  if (signalType !== 'state') return undefined;
 
   const metadata = signalRecord.metadata;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
 
   const state = (metadata as Record<string, unknown>).state;
-  return (
-    !!state &&
-    typeof state === 'object' &&
-    !Array.isArray(state) &&
-    (state as Record<string, unknown>).id === WORKING_MEMORY_STATE_ID
-  );
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return undefined;
+  const fields = state as Record<string, unknown>;
+  return fields.id === WORKING_MEMORY_STATE_ID ? fields : undefined;
+}
+
+/** Only the prompt needs persisted state, and only for its own thread. */
+function selectHistory(messages: MastraDBMessage[], promptThreadId?: string): MastraDBMessage[] {
+  return messages.filter(message => {
+    if (message.role === 'system') return false;
+    const state = workingMemoryState(message);
+    return !state || (promptThreadId !== undefined && state.threadId === promptThreadId);
+  });
+}
+
+/** Older chats can contain a full copy of the same snapshot on every turn. */
+function dropRepeatedWorkingMemorySnapshots(messages: MastraDBMessage[]): MastraDBMessage[] {
+  let previousKey: string | undefined;
+  let hasSnapshot = false;
+  return messages.filter(message => {
+    const state = workingMemoryState(message);
+    if (!state) return true;
+    const key = typeof state.cacheKey === 'string' ? state.cacheKey : undefined;
+    if (state.mode === 'snapshot') {
+      if (hasSnapshot && key && key === previousKey) return false;
+      hasSnapshot = true;
+    }
+    previousKey = key;
+    return true;
+  });
 }
 
 function messageHasVisibleContent(msg: MastraDBMessage): boolean {
@@ -1913,6 +1936,17 @@ export class ObservationalMemory {
   getUnobservedMessages(
     allMessages: MastraDBMessage[],
     record: ObservationalMemoryRecord,
+    opts?: {
+      excludeBuffered?: boolean;
+      fallbackCursor?: { createdAt: string; id: string };
+    },
+  ): MastraDBMessage[] {
+    return this.messagesAfterCursor(selectHistory(allMessages), record, opts);
+  }
+
+  private messagesAfterCursor(
+    allMessages: MastraDBMessage[],
+    record: ObservationalMemoryRecord,
     opts?: { excludeBuffered?: boolean; fallbackCursor?: { createdAt: string; id: string } },
   ): MastraDBMessage[] {
     const lastObservedAt = record.lastObservedAt;
@@ -1939,10 +1973,6 @@ export class ObservationalMemory {
     const result: MastraDBMessage[] = [];
 
     for (const msg of allMessages) {
-      if (msg.role === 'system' || isWorkingMemoryStateSignal(msg)) {
-        continue;
-      }
-
       // First check: skip if this message ID was already observed (safeguard against re-observation)
       if (observedMessageIds?.has(msg.id)) {
         continue;
@@ -2434,6 +2464,16 @@ export class ObservationalMemory {
     if (updates.length > 0) await this.storage.updateMessages({ messages: updates });
   }
 
+  private async loadMessagesFromStorage(
+    threadId: string,
+    resourceId: string | undefined,
+    record?: ObservationalMemoryRecord,
+    participation?: Awaited<ReturnType<typeof getThreadBranchParticipation>>,
+  ): Promise<MastraDBMessage[]> {
+    const history = await this.readHistory(threadId, resourceId, record, participation);
+    return selectHistory(history);
+  }
+
   /**
    * Load messages from storage that haven't been observed yet.
    * Uses cursor-based query with lastObservedAt timestamp for efficiency.
@@ -2445,7 +2485,7 @@ export class ObservationalMemory {
    * Resource scope loads non-branch threads across the resource. A branch participant
    * loads only its reachable path so parent and sibling tails cannot leak into OM.
    */
-  private async loadMessagesFromStorage(
+  private async readHistory(
     threadId: string,
     resourceId: string | undefined,
     record?: ObservationalMemoryRecord,
@@ -2459,7 +2499,9 @@ export class ObservationalMemory {
         ? {
             tokenCounter: this.tokenCounter,
             windowTokens: this.getHistoryWindowTokens(record),
-            skip: (msg: MastraDBMessage) => msg.role === 'system' || isWorkingMemoryStateSignal(msg),
+            skip: (msg: MastraDBMessage) => msg.role === 'system',
+            // State preserves the prompt prefix but never contributes to the observation threshold.
+            keepUncounted: (msg: MastraDBMessage) => !!workingMemoryState(msg),
           }
         : undefined;
 
@@ -2546,10 +2588,7 @@ export class ObservationalMemory {
       messages = result.messages;
     }
 
-    // Exclude working-memory state signals so storage-loaded paths (e.g. observe()
-    // without explicit messages, buffering token counts) never re-observe stored
-    // working memory (#21961).
-    return messages.filter(msg => msg.role !== 'system' && !isWorkingMemoryStateSignal(msg));
+    return messages;
   }
 
   /**
@@ -3490,11 +3529,11 @@ ${formattedMessages}
           : await readThreadWindow(this.storage, thread.id, undefined, {
               tokenCounter: this.tokenCounter,
               windowTokens: this.getHistoryWindowTokens(record),
-              skip: message => message.role === 'system' || isWorkingMemoryStateSignal(message),
+              skip: message => message.role === 'system' || !!workingMemoryState(message),
             });
 
       const filtered = threadMessages.filter(
-        message => !persistedObservedMessageIds.has(message.id) && !isWorkingMemoryStateSignal(message),
+        message => !persistedObservedMessageIds.has(message.id) && !workingMemoryState(message),
       );
 
       if (filtered.length > 0) {
@@ -3703,7 +3742,7 @@ ${formattedMessages}
       unobservedMessages = this.getUnobservedMessages(messages, record);
     } else {
       const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
-      unobservedMessages = this.getUnobservedMessages(rawMessages, record);
+      unobservedMessages = this.messagesAfterCursor(rawMessages, record);
     }
 
     // Count tokens
@@ -3880,13 +3919,17 @@ ${formattedMessages}
     resourceId?: string;
     /** The record the caller just read, to skip reading it again. */
     record?: ObservationalMemoryRecord;
+    /** @internal Also return this thread's own working-memory state, for the agent's prompt. */
+    includeWorkingMemoryState?: boolean;
   }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId } = opts;
     const record = opts.record ?? (await this.getOrCreateRecord(threadId, resourceId));
-    const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
-    return this.getUnobservedMessages(rawMessages, record, {
-      fallbackCursor: await this.getBoundaryCursor(record, rawMessages),
+    const history = await this.readHistory(threadId, resourceId, record);
+    const messages = selectHistory(history, opts.includeWorkingMemoryState ? threadId : undefined);
+    const unobserved = this.messagesAfterCursor(messages, record, {
+      fallbackCursor: await this.getBoundaryCursor(record, messages),
     });
+    return opts.includeWorkingMemoryState ? dropRepeatedWorkingMemorySnapshots(unobserved) : unobserved;
   }
 
   /**
@@ -4028,7 +4071,7 @@ ${formattedMessages}
         const participation = await getThreadBranchParticipation(this.storage, threadId);
         branchParticipant = participation.participant;
         const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record, participation);
-        candidateMessages = this.getUnobservedMessages(rawMessages, record, {
+        candidateMessages = this.messagesAfterCursor(rawMessages, record, {
           excludeBuffered: true,
           fallbackCursor: await this.getBoundaryCursor(record, rawMessages),
         });
@@ -4676,8 +4719,10 @@ ${formattedMessages}
           generationBefore = freshRecord.generationCount;
 
           // The load starts at the boundary millisecond, so stored messages need the same filter.
-          const candidates = messages ?? (await this.loadMessagesFromStorage(threadId, resourceId, freshRecord));
-          const unobservedMessages = this.getUnobservedMessages(candidates, freshRecord, {
+          const candidates = messages
+            ? selectHistory(messages)
+            : await this.loadMessagesFromStorage(threadId, resourceId, freshRecord);
+          const unobservedMessages = this.messagesAfterCursor(candidates, freshRecord, {
             fallbackCursor: await this.getBoundaryCursor(freshRecord, candidates),
           });
 

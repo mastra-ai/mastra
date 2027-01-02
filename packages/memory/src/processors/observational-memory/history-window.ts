@@ -18,6 +18,8 @@ export interface HistoryWindowOptions {
   windowTokens: number;
   /** Messages OM never observes; they are dropped and not counted. */
   skip: (message: MastraDBMessage) => boolean;
+  /** Rows that belong in history but do not use the token budget. */
+  keepUncounted?: (message: MastraDBMessage) => boolean;
 }
 
 export interface HistoryWindowPage {
@@ -44,6 +46,10 @@ export async function readNewestWindow(
     for (const row of [...rows].sort((a, b) => compareMessageTuples(b, a))) {
       if (seen.has(row.id)) continue;
       seen.add(row.id);
+      if (options.keepUncounted?.(row)) {
+        window.push(row);
+        continue;
+      }
       if (options.skip(row) || isMarkerOnly(row)) continue;
       window.push(row);
       tokens += await options.tokenCounter.countMessageAsync(row);
@@ -79,9 +85,12 @@ export async function trimToNewestWindow(
   messages: MastraDBMessage[],
   options: HistoryWindowOptions,
 ): Promise<MastraDBMessage[]> {
-  const kept = messages.filter(message => !options.skip(message) && !isMarkerOnly(message));
+  const kept = messages.filter(
+    message => options.keepUncounted?.(message) || (!options.skip(message) && !isMarkerOnly(message)),
+  );
   let tokens = 0;
   for (let index = kept.length - 1; index >= 0; index--) {
+    if (options.keepUncounted?.(kept[index]!)) continue;
     tokens += await options.tokenCounter.countMessageAsync(kept[index]!);
     if (tokens >= options.windowTokens) return kept.slice(index);
   }
