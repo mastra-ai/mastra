@@ -972,7 +972,15 @@ interface AgentConfigBase<
    * The agent gets its tools, usage instructions and pins without needing Memory.
    * @experimental
    */
-  knowledge?: Knowledge | string;
+  knowledge?:
+    | Knowledge
+    | string
+    | {
+        /** Knowledge instance or its registered key. */
+        source: Knowledge | string;
+        /** Continue without Knowledge if the scope service is unavailable at startup. Defaults to `throw`. */
+        onScopeReadError?: 'throw' | 'continue';
+      };
   /**
    * Input processors that can modify or validate messages before they are processed by the agent.
    * These can be individual processors (implementing `processInput` or `processInputStep`) or

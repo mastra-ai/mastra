@@ -45,10 +45,14 @@ export class KnowledgeInstructionsProcessor implements Processor<typeof KNOWLEDG
   readonly id = KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID;
   readonly name = 'Knowledge Instructions Processor';
 
-  constructor(private readonly instructions: string) {}
+  constructor(
+    private readonly instructions: string,
+    private readonly availability?: { unavailable: boolean },
+  ) {}
 
   processInputStep({ messageList }: ProcessInputStepArgs) {
-    if (this.instructions) messageList.addSystem({ role: 'system', content: this.instructions });
+    if (this.instructions && !this.availability?.unavailable)
+      messageList.addSystem({ role: 'system', content: this.instructions });
     return { messageList };
   }
 }
