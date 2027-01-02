@@ -12,6 +12,8 @@ import {
   getServerlessOptions,
   mergeBodyRequestContext,
   requireEffectiveResourceId,
+  sanitizeBody,
+  SERVER_ONLY_EXECUTION_OPTIONS,
   validateBody,
 } from './utils';
 
@@ -65,7 +67,8 @@ export const STREAM_WORKFLOW_BUILDER_ROUTE = createRoute({
       if (!builder?.enabled) throw new HTTPException(404, { message: 'Workflow builder is not enabled' });
       const agent = builder.getAgent();
 
-      const { messages, memory: memoryOption, requestContext: bodyRequestContext, scopes: _scopes, ...rest } = params;
+      const { messages, memory: memoryOption, requestContext: bodyRequestContext, ...rest } = params;
+      sanitizeBody(rest, SERVER_ONLY_EXECUTION_OPTIONS);
       validateBody({ messages });
       stripClientAuthoredTurnMarks(messages);
       stripClientAuthoredTurnMarks((rest as { context?: unknown }).context);

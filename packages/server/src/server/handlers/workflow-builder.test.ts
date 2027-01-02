@@ -93,6 +93,30 @@ describe('POST /editor/workflow-builder/stream', () => {
     );
   });
 
+  it('ignores server-only execution options in the body', async () => {
+    const stream = vi.fn().mockResolvedValue({ fullStream: Symbol('fullStream') });
+    const mastra = createEnabledMastra({ stream, getMemory: vi.fn() });
+
+    await STREAM_WORKFLOW_BUILDER_ROUTE.handler({
+      mastra,
+      messages: [{ role: 'user', content: 'Create a workflow' }],
+      requestContext: new RequestContext(),
+      maxSteps: 2,
+      tools: { injected: {} },
+      actor: { id: 'admin' },
+      scopes: ['*'],
+      inputProcessors: [],
+      outputProcessors: [],
+      errorProcessors: [],
+    } as any);
+
+    const options = stream.mock.calls[0]![1];
+    expect(options.maxSteps).toBe(2);
+    for (const key of ['tools', 'actor', 'scopes', 'inputProcessors', 'outputProcessors', 'errorProcessors']) {
+      expect(options).not.toHaveProperty(key);
+    }
+  });
+
   it('returns 400 when memory is requested but no resource ID is resolvable', async () => {
     const stream = vi.fn();
     const agent = { stream, getMemory: vi.fn().mockResolvedValue(undefined) };
