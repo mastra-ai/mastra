@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { posix as posixPath } from 'node:path';
 
 import {
   ATTACH_TIMEOUT_MS,
@@ -31,6 +30,7 @@ import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
 import { DEFAULT_REQUEST_TIMEOUT_MS, PlatformApiError, PlatformClient } from './client.js';
+import { commandInCwd, shellQuote } from './command-in-cwd.js';
 import { COMPUTER_VIEWER_PORT, createLazyPlatformComputer } from './computer-loader.js';
 import type { PlatformComputer } from './computer.js';
 import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
@@ -41,6 +41,8 @@ import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './templa
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
 
 export type PlatformSandboxNetworkIsolation = 'ISOLATED' | 'PRIVATE';
+
+export { commandInCwd };
 
 export type PlatformSandboxTemplate =
   | SandboxTemplateBuilder
@@ -291,38 +293,6 @@ export class SandboxDestroyedError extends SandboxGoneError {
 
 /** Cap on one file command (a recursive copy can be large) when the sandbox sets no timeout. */
 const FILE_COMMAND_TIMEOUT_MS = 10 * 60_000;
-
-function shellQuote(arg: string): string {
-  if (/^[a-zA-Z0-9._\-/=:@]+$/.test(arg)) return arg;
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
-/**
- * `command` run from `cwd` by a leading shell `cd`, with the transports left to
- * start in the working directory. The exec transports report a `cwd` that
- * doesn't exist as a broken connection (retried, then "transport failed"), so
- * changing directory in the shell turns it into an ordinary failed command.
- *
- * A relative `cwd` resolves under `workingDirectory`. An absolute one outside it
- * that doesn't exist falls back to the same path under `workingDirectory`: the
- * workspace file tools read absolute paths that way (`/repo` is
- * `<workingDirectory>/repo`), so agents pass command `cwd`s the same way.
- */
-export function commandInCwd(command: string, cwd: string | undefined, workingDirectory: string | undefined): string {
-  if (!cwd) return command;
-  const normalize = (dir: string) => posixPath.normalize(dir).replace(/(.)\/$/, '$1');
-  const base = workingDirectory ? normalize(workingDirectory) : undefined;
-  const target = normalize(base && !cwd.startsWith('/') ? posixPath.join(base, cwd) : cwd);
-  if (target === base) return command;
-  const candidates = [target];
-  if (base && cwd.startsWith('/') && !target.startsWith(`${base}/`)) candidates.push(posixPath.join(base, target));
-  const branches = candidates.map(
-    (dir, i) => `${i === 0 ? 'if' : 'elif'} [ -d ${shellQuote(dir)} ]; then cd -- ${shellQuote(dir)} || exit 1`,
-  );
-  const tried = candidates.length > 1 ? ` (also tried ${candidates[1]})` : '';
-  const notFound = shellQuote(`Working directory not found: ${target}${tried}`);
-  return `${branches.join('; ')}; else echo ${notFound} >&2; exit 1; fi\n${command}`;
-}
 
 /** Reaches the sandbox's commands handle without making it part of the class's public API. */
 const withCommands = Symbol('withCommands');
