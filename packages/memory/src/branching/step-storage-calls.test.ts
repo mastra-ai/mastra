@@ -102,7 +102,10 @@ function summarize(calls: StorageCall[]) {
   };
 }
 
-const SAVE_CHECKS_TOGETHER = ['getThreadById', 'listMessagesById', 'listThreads'];
+const STEP_BATCHES = [
+  ['getThreadById', 'getThreadById', 'setPendingMessageTokens'], // thread creation check, hints and progress
+  ['getThreadById', 'listMessagesById', 'listThreads'], // branch checks under the save lock
+];
 
 type Fixtures = { lookups?: number; suspendFirst?: boolean; resultChars?: number };
 
@@ -330,8 +333,8 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 5,
-            together: [SAVE_CHECKS_TOGETHER],
+            inSequence: 3,
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -354,8 +357,8 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 12,
-            together: [SAVE_CHECKS_TOGETHER],
+            inSequence: 10,
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -378,8 +381,8 @@ describe('storage calls of one model step after the first', () => {
               saveMessages: 1,
               setPendingMessageTokens: 1,
             },
-            inSequence: 10,
-            together: [SAVE_CHECKS_TOGETHER],
+            inSequence: 8,
+            together: STEP_BATCHES,
           });
         }
         expect(savedToolResults).toBe(TOOL_STEPS);
@@ -413,10 +416,10 @@ describe('storage calls of a step on an instance that has never seen the run', (
           saveMessages: 1,
           setPendingMessageTokens: 1,
         },
-        inSequence: recordReads + 10,
-        together: [SAVE_CHECKS_TOGETHER],
+        inSequence: recordReads + 8,
+        together: STEP_BATCHES,
       });
-      expect(nextStep).toMatchObject({ total: 7, inSequence: 5, together: [SAVE_CHECKS_TOGETHER] });
+      expect(nextStep).toMatchObject({ total: 7, inSequence: 3, together: STEP_BATCHES });
     });
   }
 });

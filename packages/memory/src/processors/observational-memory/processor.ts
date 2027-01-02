@@ -530,8 +530,16 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           const resaveCounted = resaveCountedMessagesFor(messageList, threadId);
           stepPhasesMs = step.phasesMs;
           let ctx;
+          let earlyCount: number | undefined;
+          let countSaved = false;
           try {
-            ctx = await step.prepare();
+            ctx = await step.prepareWithTokenWrite(async (recordId, pendingTokens) => {
+              earlyCount = pendingTokens;
+              await timed('pendingTokens', () =>
+                this.engine.writePendingMessageTokens({ recordId, threadId, resourceId, pendingTokens, abortSignal }),
+              );
+              countSaved = true;
+            });
           } catch (error) {
             // Map observation errors through abort (processor-specific concern)
             const err = error instanceof Error ? error : new Error(String(error));
@@ -589,16 +597,22 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           // prepare() already counted the current unobserved window and resource context.
           const finalTotalPending = ctx.status.pendingTokens;
           try {
-            await timed('pendingTokens', () =>
-              this.engine.setPendingMessageTokens({
-                recordId: turnRecord.id,
-                threadId,
-                resourceId,
-                pendingTokens: finalTotalPending,
-                abortSignal,
-              }),
-            );
-            this.turn.patchRecord({ pendingMessageTokens: finalTotalPending });
+            // A background result can change the live count while the save is in flight.
+            if (earlyCount === finalTotalPending) {
+              await timed('pendingTokens', () => this.engine.waitForFlagWrites({ threadId, resourceId, abortSignal }));
+            } else {
+              await timed('pendingTokens', () =>
+                this.engine.setPendingMessageTokens({
+                  recordId: turnRecord.id,
+                  threadId,
+                  resourceId,
+                  pendingTokens: finalTotalPending,
+                  abortSignal,
+                }),
+              );
+              countSaved = true;
+            }
+            if (countSaved) this.turn.patchRecord({ pendingMessageTokens: finalTotalPending });
           } catch {
             // Token persistence is intentionally non-fatal for streaming UX.
           }

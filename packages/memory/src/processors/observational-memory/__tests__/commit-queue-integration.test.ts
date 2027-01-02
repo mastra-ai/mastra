@@ -5,7 +5,9 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import { MessageList } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent';
+import { RequestContext } from '@mastra/core/di';
 import { InMemoryDB, InMemoryMemory } from '@mastra/core/storage';
 import type { SwapBufferedToActiveResult } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +22,9 @@ import {
   waitingOMCommits,
 } from '../commit-queue';
 import { AsyncBufferObservationStrategy } from '../observation-strategies/async-buffer';
+import { ObservationTurn } from '../observation-turn/turn';
 import { ObservationalMemory } from '../observational-memory';
+import { ObservationalMemoryProcessor } from '../processor';
 
 const SECRET = 'QUEUED_FACT_51d2';
 
@@ -673,5 +677,168 @@ describe('every OM storage write runs inside a queued op', () => {
 
     expect(unqueued).toEqual([]);
     expect([...called].sort()).toEqual([...GUARDED].sort());
+  });
+});
+
+it.each(['observe', 'buffer'] as const)(
+  'direct %s after a crash only covers persisted messages even if the pending count ran ahead',
+  async method => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const ids = await setupThread(storage);
+    const { threadId, resourceId } = ids;
+    const { record } = await seed(storage, createOM(storage), ids);
+    await storage.setPendingMessageTokens(record.id, 100_000);
+    const om = createOM(storage);
+    observerReturns(om, `- ${SECRET}`);
+    expect((await om.getStatus({ threadId, resourceId })).shouldObserve).toBe(false);
+    if (method === 'buffer') {
+      await om.buffer({ threadId, resourceId });
+      await om.waitForBuffering(threadId, resourceId, 5000);
+      expect((await om.activate({ threadId, resourceId })).activated).toBe(true);
+    } else {
+      expect((await om.observe({ threadId, resourceId })).observed).toBe(true);
+    }
+    expect((await om.getRecord(threadId, resourceId))?.activeObservations).toContain(SECRET);
+    const later = message(threadId, resourceId, 'later', 'still pending', new Date());
+    await storage.saveMessages({ messages: [later] });
+    expect((await om.getStatus({ threadId, resourceId })).pendingTokens).toBeGreaterThan(0);
+    expect((await om.getStatus({ threadId, resourceId })).shouldObserve).toBe(false);
+  },
+);
+
+describe('processor step storage ordering', () => {
+  async function setup(text = 'next') {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const { threadId, resourceId, key } = await setupThread(storage);
+    const om = createOM(storage, { bufferTokens: false });
+    const processor = new ObservationalMemoryProcessor(om, {
+      getContext: async () => ({
+        systemMessage: undefined,
+        messages: [],
+        hasObservations: false,
+        omRecord: null,
+        continuationMessage: undefined,
+        otherThreadsContext: undefined,
+      }),
+      persistMessages: async () => {},
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: threadId }, resourceId });
+    const messageList = new MessageList({ threadId, resourceId });
+    const state = {};
+    const step = (stepNumber: number) =>
+      processor.processInputStep({
+        messageList,
+        messages: messageList.get.all.db(),
+        requestContext,
+        stepNumber,
+        state,
+        durableState: {},
+        steps: [],
+        systemMessages: [],
+        model: {
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'actor',
+          supportedUrls: {},
+          doGenerate: async () => {
+            throw new Error('unexpected model call');
+          },
+          doStream: async () => {
+            throw new Error('unexpected model call');
+          },
+        },
+        retryCount: 0,
+        abort: (reason?: string): never => {
+          throw new Error(reason);
+        },
+        abortSignal: new AbortController().signal,
+      });
+    await step(0);
+    if (text) messageList.add(message(threadId, resourceId, 'next', text, new Date()), 'input');
+    const save = vi.spyOn(om, 'persistMessages');
+    const read = vi.spyOn(storage, 'getThreadById');
+    const write = vi.spyOn(storage, 'setPendingMessageTokens');
+    return { key, om, save, read, write, run: () => step(1) };
+  }
+
+  it('starts both calls during the save but waits for a flag queued after it starts', async () => {
+    const { save, read, write, run, key } = await setup();
+    const held = deferred();
+    const flag = deferred();
+    save.mockImplementationOnce(() => held.promise);
+    let done = false;
+    const result = run().finally(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    const queued = runOMFlagWrite(key, () => flag.promise);
+    const started = [read.mock.calls.length, write.mock.calls.length];
+    held.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    const finishedEarly = done;
+    flag.resolve();
+    await Promise.all([queued, result]);
+    expect(started).toEqual([1, 1]);
+    expect(finishedEarly).toBe(false);
+  });
+  it('overlaps the read and write even without messages to save', async () => {
+    const { save, read, write, run } = await setup('');
+    const held = deferred();
+    read.mockImplementationOnce(async () => {
+      await held.promise;
+      return null;
+    });
+    const result = run();
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    const started = write.mock.calls.length;
+    held.resolve();
+    await result;
+    expect(save).not.toHaveBeenCalled();
+    expect(started).toBe(1);
+  });
+  it('settles both calls before reporting a failed save and retrying drained messages', async () => {
+    const { save, read, write, run } = await setup();
+    const held = deferred();
+    save.mockRejectedValueOnce(new Error('save failed'));
+    read.mockRejectedValueOnce(new Error('read failed'));
+    write.mockImplementationOnce(async () => {
+      await held.promise;
+      throw new Error('write failed');
+    });
+    let done = false;
+    const result = expect(run())
+      .rejects.toThrow('save failed')
+      .finally(() => {
+        done = true;
+      });
+    await new Promise(resolve => setImmediate(resolve));
+    const finishedEarly = done;
+    held.resolve();
+    await result;
+    expect(finishedEarly).toBe(false);
+    expect(read).toHaveBeenCalled();
+    expect(write).toHaveBeenCalled();
+    expect(save.mock.calls[1]?.[0].map(m => m.id)).toContain('next');
+  });
+  it('continues after a token error', async () => {
+    const { write, run } = await setup();
+    const patch = vi.spyOn(ObservationTurn.prototype, 'patchRecord');
+    write.mockRejectedValueOnce(new Error('write failed'));
+    await run();
+    expect(write).toHaveBeenCalledOnce();
+    expect(patch).not.toHaveBeenCalledWith(expect.objectContaining({ pendingMessageTokens: expect.any(Number) }));
+  });
+  it('still fails on a thread read error', async () => {
+    const { read, run } = await setup();
+    read.mockRejectedValueOnce(new Error('read failed'));
+    await expect(run()).rejects.toThrow('read failed');
+  });
+  it('writes the post-observation count only after saving and observing', async () => {
+    const { om, save, write, run } = await setup('word '.repeat(2000));
+    observerReturns(om, '- retained');
+    await run();
+    expect(save).toHaveBeenCalledBefore(vi.mocked(om.observer.call));
+    expect(vi.mocked(om.observer.call)).toHaveBeenCalledBefore(write);
   });
 });
