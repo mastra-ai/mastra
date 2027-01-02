@@ -65,6 +65,7 @@ export type SankeyChartCurveSelection = {
     column: SankeyChartColumn;
     value: string | number;
   };
+  /** The records behind the curve; empty for aggregated links (`Sankey`'s `nodes` and `links`). */
   records: Array<SankeyChartRecord>;
 };
 
@@ -200,6 +201,106 @@ export function buildSankeyChartGraph(
         });
       }
     }
+  }
+
+  return { nodes, links: [...linksById.values()] };
+}
+
+/** A node of an aggregated flow: one value in one column, e.g. a theme in a stage. */
+export type SankeyFlowNode = {
+  id: string;
+  columnId: string;
+  /** Shown on the node; defaults to `id`. */
+  label?: string;
+  /** The node's own total, when it differs from the links touching it (e.g. traces that stop here). */
+  value?: number;
+};
+
+/** An aggregated link between two nodes, by node id: how many records go from `source` to `target`. */
+export type SankeyFlowLink = {
+  source: string;
+  target: string;
+  value: number;
+};
+
+/**
+ * The graph from pre-counted links instead of one record per trace. Like record data, links only
+ * join neighbouring columns in the current order: a link between columns that hiding or reordering
+ * pulled apart isn't drawn, and nodes without a drawn link are left out.
+ */
+export function buildSankeyChartGraphFromLinks(
+  flowNodes: Array<SankeyFlowNode>,
+  flowLinks: Array<SankeyFlowLink>,
+  columns: Array<SankeyChartColumn>,
+): SankeyChartGraph {
+  if (columns.length < 2 || flowLinks.length === 0) return EMPTY_GRAPH;
+
+  const columnIndexes = new Map(columns.map((column, index) => [column.id, index]));
+  const flowNodesById = new Map(flowNodes.map(node => [node.id, node]));
+  const nodes: Array<SankeyChartNode> = [];
+  const nodeIndexes = new Map<string, number>();
+  const linksById = new Map<string, SankeyChartLink>();
+
+  // Links between neighbouring columns, with their nodes.
+  const drawnLinks = flowLinks.flatMap(flowLink => {
+    if (!Number.isFinite(flowLink.value) || flowLink.value <= 0) return [];
+    const source = flowNodesById.get(flowLink.source);
+    const target = flowNodesById.get(flowLink.target);
+    const sourceColumnIndex = source ? columnIndexes.get(source.columnId) : undefined;
+    const targetColumnIndex = target ? columnIndexes.get(target.columnId) : undefined;
+    if (!source || !target || sourceColumnIndex === undefined || targetColumnIndex !== sourceColumnIndex + 1) {
+      return [];
+    }
+    return [{ source, target, value: flowLink.value }];
+  });
+  const drawnNodeIds = new Set(drawnLinks.flatMap(link => [link.source.id, link.target.id]));
+
+  // Nodes column by column, in the order they were given within a column.
+  const orderedFlowNodes = flowNodes
+    .filter(node => drawnNodeIds.has(node.id))
+    .toSorted((left, right) => (columnIndexes.get(left.columnId) ?? 0) - (columnIndexes.get(right.columnId) ?? 0));
+  for (const flowNode of orderedFlowNodes) {
+    if (nodeIndexes.has(flowNode.id)) continue;
+    const column = columns[columnIndexes.get(flowNode.columnId) ?? -1];
+    if (!column) continue;
+    const displayValue =
+      flowNode.value !== undefined && Number.isFinite(flowNode.value) && flowNode.value >= 0
+        ? flowNode.value
+        : undefined;
+    nodeIndexes.set(flowNode.id, nodes.length);
+    nodes.push({
+      id: createNodeId(column.id, flowNode.id),
+      name: flowNode.id,
+      label: flowNode.label ?? flowNode.id,
+      column,
+      value: flowNode.id,
+      displayValue,
+    });
+  }
+
+  for (const drawnLink of drawnLinks) {
+    const sourceIndex = nodeIndexes.get(drawnLink.source.id);
+    const targetIndex = nodeIndexes.get(drawnLink.target.id);
+    const sourceNode = sourceIndex === undefined ? undefined : nodes[sourceIndex];
+    const targetNode = targetIndex === undefined ? undefined : nodes[targetIndex];
+    if (sourceIndex === undefined || targetIndex === undefined || !sourceNode || !targetNode) continue;
+    const id = `${sourceNode.id}->${targetNode.id}`;
+    const existingLink = linksById.get(id);
+    if (existingLink) {
+      existingLink.value += drawnLink.value;
+      existingLink.displayValue += drawnLink.value;
+      continue;
+    }
+    linksById.set(id, {
+      id,
+      source: sourceIndex,
+      target: targetIndex,
+      value: drawnLink.value,
+      displayValue: drawnLink.value,
+      sourceNode,
+      targetNode,
+      records: [],
+    });
   }
 
   return { nodes, links: [...linksById.values()] };
