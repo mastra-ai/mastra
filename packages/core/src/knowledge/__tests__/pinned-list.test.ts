@@ -8,6 +8,7 @@ import { knowledgeMemoryScopes } from '../declarations';
 import type { KnowledgePinnedList } from '../declarations';
 import { Knowledge } from '../index';
 import { PIN_LIST_ID_PREFIX } from '../pinned';
+import { PinnedStateProcessor } from '../pinned-state-processor';
 
 const host = { author: 'host' };
 
@@ -107,6 +108,37 @@ describe('Knowledge pinned listings', () => {
   it('reaches only runs that can read the listed page', async () => {
     const { knowledge, context } = await seed([{ list: 'docs:$orgId#guides' }]);
     expect(await knowledge.__deliveredPins(context(['org:globex']))).toEqual([]);
+  });
+
+  // #32656: the snapshot carries only the index, so the preamble must say so in terms the entry matches.
+  it('delivers a listing whose entry matches how the preamble describes listings: refs and names, no bodies', async () => {
+    const { knowledge, context } = await seed([{ list: 'docs:$orgId#guides', depth: 2 }]);
+    const processor = new PinnedStateProcessor({
+      principalsKey: run => knowledge.__principalsKey(run),
+      readPins: run => knowledge.__deliveredPins(run),
+    });
+    const { requestContext } = context(['org:acme']) as unknown as { requestContext: RequestContext };
+    const snapshot = await processor.computeStateSignal({
+      threadId: 't-1',
+      resourceId: 'u-1',
+      stepNumber: 0,
+      requestContext,
+      contextWindow: { hasSnapshot: false },
+      lastSnapshot: undefined,
+      deltasSinceSnapshot: [],
+    } as never);
+    const [entry] = (snapshot as unknown as { value: { pins: Array<{ text: string }> } }).value.pins;
+    expect(entry!.text.startsWith('Pages under Guides (docs:acme#guides, depth 2):')).toBe(true);
+    // Seeded bodies are `<name>.`; none reach the listing.
+    expect(entry!.text).not.toMatch(/(Agents|Tools|Memory|Workflows)\./);
+
+    const preamble = (
+      processor.processInput({ messages: [], systemMessages: [] } as never) as never as {
+        systemMessages: Array<{ content: string }>;
+      }
+    ).systemMessages.at(-1)!.content;
+    expect(preamble).toContain('its entry starts with "Pages under"');
+    expect(preamble).toContain('it holds no page bodies');
   });
 
   it('cuts a listing at whole lines inside the token budget and points at knowledge_list for the rest', async () => {
