@@ -528,7 +528,12 @@ describe('PlatformFactorySandbox', () => {
         { cpuCount: 4 },
         'tpl_1',
       );
-      expect(polled).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'ready' });
+      expect(polled).toEqual({
+        buildId: 'tpl_1',
+        templateId: 'tpl_1',
+        status: 'ready',
+        finishedAt: '2026-11-30T00:00:00.000Z',
+      });
       expect(calls).toHaveLength(1);
       expect(calls[0]!.method).toBe('GET');
       expect(calls[0]!.url).toContain('/projects/proj_1/sandbox/templates/builds/tpl_1?environmentId=env_1');
@@ -546,8 +551,19 @@ describe('PlatformFactorySandbox', () => {
         buildId: 'tpl_1',
         templateId: 'tpl_1',
         status: 'failed',
+        finishedAt: '2026-11-30T00:00:00.000Z',
         error: 'apt-get exited 100',
       });
+    });
+
+    it('reports when a finished build finished, and no finish time for one still running', async () => {
+      const { fetchMock } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'building' },
+        { templateId: 'tpl_2', status: 'ready' },
+      ]);
+      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+      expect(await sandbox.builds!.get(listContext(), {}, 'tpl_1')).not.toHaveProperty('finishedAt');
+      expect((await sandbox.builds!.get(listContext(), {}, 'tpl_2')).finishedAt).toBe('2026-11-30T00:00:00.000Z');
     });
 
     it("reads one page of a failed build's log from the offset", async () => {
@@ -582,6 +598,7 @@ describe('PlatformFactorySandbox', () => {
         buildId: 'tpl_1',
         templateId: 'tpl_1',
         status: 'failed',
+        finishedAt: '2026-11-30T00:00:00.000Z',
         error: 'Template build failed',
         failedStep: '8',
         logs: ['[2026-11-30T00:00:00.000Z] [error] step 1', '[2026-11-30T00:00:00.000Z] [error] step 2'],
