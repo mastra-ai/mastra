@@ -19,7 +19,12 @@ export {
   isSessionNotStartedError,
   isSessionStartupCancelledError,
 } from './errors';
-export type { ReservedThreadMetadataKey, SessionBeforeAgentEndListener, SuspensionAddress } from './session';
+export type {
+  ReservedThreadMetadataKey,
+  SessionBeforeAgentEndListener,
+  SuspensionAddress,
+  ToolSuspensionResponseResult,
+} from './session';
 export type { MessageAuthor } from './message-author';
 export { CONTROLLER_RUN_BINDING_KEY } from './worker-run-binding';
 export type { ControllerRunBinding } from './worker-run-binding';
