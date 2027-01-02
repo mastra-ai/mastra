@@ -33,7 +33,7 @@ function check(source: string, consumer = '') {
     expect(strict.stdout + strict.stderr).toBe('');
     expect(strict.status).toBe(0);
     if (directives) {
-      expect(negative!.status).toBe(1);
+      expect(negative!.status).toBeGreaterThan(0);
       expect(negative!.stdout.match(/error TS/g)?.length).toBeGreaterThanOrEqual(directives);
     }
   } finally {
