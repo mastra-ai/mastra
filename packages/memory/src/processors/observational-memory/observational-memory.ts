@@ -346,6 +346,7 @@ import { ObservationStrategy } from './observation-strategies/index';
 import { resolveThreadTitleUpdate } from './observation-strategies/thread-title';
 import type { ObservationRunResult } from './observation-strategies/types';
 import { ObservationTurn } from './observation-turn/index';
+import { hasPendingToolCall } from './observation-turn/safe-buffer-prefix';
 import type { ObservationTurnHooks } from './observation-turn/types';
 import { optimizeObservationsForContext, formatMessagesForObserver } from './observer-agent';
 import { ObserverRunner } from './observer-runner';
@@ -4073,7 +4074,9 @@ ${formattedMessages}
       if (opts.beforeBuffer) {
         await opts.beforeBuffer(candidateMessages);
       } else if (opts.messages) {
-        this.sealMessagesForBuffering(candidateMessages);
+        // The step already sealed its own pending calls. Other pending calls may
+        // still be running, and this path has no ownership information.
+        this.sealMessagesForBuffering(candidateMessages.filter(message => !hasPendingToolCall(message)));
       }
 
       // Generate cycle ID
