@@ -7,10 +7,6 @@ import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconChip } from '@mastra/playground-ui/icons/central/IconChip';
-import { IconCodeBrackets } from '@mastra/playground-ui/icons/central/IconCodeBrackets';
-import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
-import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { JsonSchemaProperty } from '@mastra/playground-ui/utils/json-schema';
 import { useCompareAgentVersions } from '@mastra/react/hooks/agents';
@@ -23,14 +19,13 @@ import { useStoredPromptBlock } from '@/domains/prompt-blocks';
 
 type AgentConfigTab = 'variables' | 'instructions' | 'tools';
 
-function ConfigTabLabel({ title, icon, badge }: { title: string; icon: React.ReactNode; badge?: React.ReactNode }) {
+function ConfigTabLabel({ title, badge }: { title: string; badge?: React.ReactNode }) {
   return (
     <>
-      <Icon size="xs">{icon}</Icon>
       <Txt as="span" variant="caption">
         {title}
       </Txt>
-      {badge !== undefined && badge !== null ? <> {badge}</> : null}
+      {badge && <> {badge}</>}
     </>
   );
 }
@@ -529,15 +524,15 @@ function ReadOnlyConfigWithDiff({
 
   return (
     <Tabs<AgentConfigTab> defaultTab="variables" layout="flow" className="min-h-full">
-      <TabList variant="pill-ghost" className="shrink-0">
+      <TabList variant="pill-ghost" className="mx-4 shrink-0">
         <Tab value="variables">
-          <ConfigTabLabel title="Variables" icon={<IconCodeBrackets />} badge={variablesBadge} />
+          <ConfigTabLabel title="Variables" badge={variablesBadge} />
         </Tab>
         <Tab value="instructions">
-          <ConfigTabLabel title="System Prompt" icon={<IconChip />} badge={instructionsBadge} />
+          <ConfigTabLabel title="System Prompt" badge={instructionsBadge} />
         </Tab>
         <Tab value="tools">
-          <ConfigTabLabel title="Tools" icon={<IconMaintenance />} badge={toolsBadge} />
+          <ConfigTabLabel title="Tools" badge={toolsBadge} />
         </Tab>
       </TabList>
 
@@ -607,8 +602,6 @@ export function AgentPlaygroundConfig({ agentId, selectedVersionId, latestVersio
 
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b border-border px-4 py-3" />
-
       <ScrollArea className="min-h-0 flex-1">
         {showDiff ? (
           <ReadOnlyConfigWithDiff
@@ -618,17 +611,16 @@ export function AgentPlaygroundConfig({ agentId, selectedVersionId, latestVersio
           />
         ) : (
           <Tabs<AgentConfigTab> defaultTab="variables" layout="flow" className="min-h-full">
-            <TabList variant="pill-ghost" className="shrink-0">
+            <TabList variant="pill-ghost" className="mx-4 shrink-0">
               <Tab value="variables">
-                <ConfigTabLabel title="Variables" icon={<IconCodeBrackets />} />
+                <ConfigTabLabel title="Variables" />
               </Tab>
               <Tab value="instructions">
-                <ConfigTabLabel title="System Prompt" icon={<IconChip />} />
+                <ConfigTabLabel title="System Prompt" />
               </Tab>
               <Tab value="tools">
                 <ConfigTabLabel
                   title="Tools"
-                  icon={<IconMaintenance />}
                   badge={toolCount > 0 ? <Badge size="sm">{`${toolCount}`}</Badge> : undefined}
                 />
               </Tab>

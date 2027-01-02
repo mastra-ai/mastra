@@ -19,6 +19,7 @@ import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { InfoTooltip } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useIsMobile } from '@mastra/playground-ui/hooks/use-is-mobile';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconChatBubble7 } from '@mastra/playground-ui/icons/central/IconChatBubble7';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
@@ -26,6 +27,7 @@ import { IconChevronDownMedium } from '@mastra/playground-ui/icons/central/IconC
 import { IconFloppyDisk1 } from '@mastra/playground-ui/icons/central/IconFloppyDisk1';
 import { IconPullRequest } from '@mastra/playground-ui/icons/central/IconPullRequest';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
+import { PanelToggleButton } from '@mastra/playground-ui/resize/panel-toggle-button';
 import { formatDate } from '@mastra/playground-ui/utils/date-format';
 import { useAgentVersions } from '@mastra/react/hooks/agents';
 import { useMemo, useState, useCallback } from 'react';
@@ -50,6 +52,7 @@ interface AgentPlaygroundVersionBarProps {
   onOpenPr?: () => Promise<void>;
   /** Whether the user is viewing a previous (non-latest) version that can be published */
   isViewingPreviousVersion?: boolean;
+  onHidePanel?: () => void;
 }
 
 export function AgentPlaygroundVersionBar({
@@ -71,7 +74,9 @@ export function AgentPlaygroundVersionBar({
   onDownloadJson,
   onOpenPr,
   isViewingPreviousVersion = false,
+  onHidePanel,
 }: AgentPlaygroundVersionBarProps) {
+  const isMobile = useIsMobile();
   const [showMessageDialog, setShowMessageDialog] = useState(false);
   const [changeMessage, setChangeMessage] = useState('');
 
@@ -129,7 +134,7 @@ export function AgentPlaygroundVersionBar({
 
   return {
     versionSelector: (
-      <div className="flex items-center gap-2 border-b border-border bg-card px-4 py-3">
+      <div className="flex items-center gap-2 border-b border-border bg-card py-2 pr-2 pl-4">
         {versions.length > 0 ? (
           <Combobox
             options={versionOptions}
@@ -154,6 +159,9 @@ export function AgentPlaygroundVersionBar({
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {readOnly && <Badge variant="warning">Read-only</Badge>}
           {!readOnly && hasDraft && !isCodeSourceAgent && <Badge variant="info">Unpublished</Badge>}
+          {onHidePanel && !isMobile && (
+            <PanelToggleButton side="left" label="Hide configuration panel" shortcut="{" onClick={onHidePanel} />
+          )}
         </div>
       </div>
     ),

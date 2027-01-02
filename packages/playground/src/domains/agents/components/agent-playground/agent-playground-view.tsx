@@ -1,4 +1,5 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useThreadsPanel } from '@mastra/playground-ui/domains/agents/chat';
 
 import { SidebarPanel } from '@mastra/playground-ui/domains/agents/chat/sidebar-panel';
 import { AgentLayout } from '../agent-layout';
@@ -73,6 +74,7 @@ function LeftPanel({
   onOpenPr?: () => Promise<void>;
   isViewingPreviousVersion?: boolean;
 }) {
+  const configPanel = useThreadsPanel();
   const { versionSelector, actionBar } = AgentPlaygroundVersionBar({
     agentId,
     activeVersionId,
@@ -92,13 +94,14 @@ function LeftPanel({
     onDownloadJson,
     onOpenPr,
     isViewingPreviousVersion,
+    onHidePanel: configPanel?.collapse,
   });
 
   return (
     <SidebarPanel>
       {versionSelector}
 
-      <div className="px-4 pt-3">
+      <div className="border-b border-border px-4 py-3">
         <Txt variant="caption" tone="muted">
           Edit your agent's system prompt, tools, and variables below.
         </Txt>

@@ -7,7 +7,6 @@ import { usePinnedThreads } from './use-pinned-threads';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { Kbd } from '@/ds/components/Kbd';
 import {
   ThreadList,
   ThreadListEmpty,
@@ -16,15 +15,12 @@ import {
   ThreadListNewItem,
   ThreadListSeparator,
 } from '@/ds/components/ThreadList';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { Icon } from '@/ds/icons/Icon';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { useLinkComponent } from '@/lib/framework';
-import { PanelEdgeIcon } from '@/lib/resize/panel-edge-icon';
-import { panelIconButtonClass } from '@/lib/resize/panel-icon-button';
-import { cn } from '@/utils/cn';
+import { PanelToggleButton } from '@/lib/resize/panel-toggle-button';
 import { formatDate } from '@/utils/date-format';
 
 export interface ChatThreadsProps {
@@ -65,7 +61,6 @@ export const ChatThreads = ({
   const { isCollapsed, toggle } = useCollapsedThreadSections();
   // The mobile drawer has its own close control, so no hide button there.
   const isMobile = useIsMobile();
-  const canHidePanel = Boolean(onHidePanel) && !isMobile;
 
   const threadsById = new Map(threads.map(thread => [thread.id, thread]));
   const pinnedThreads = pinnedIds.flatMap(id => threadsById.get(id) ?? []);
@@ -111,27 +106,14 @@ export const ChatThreads = ({
             </Icon>
             New Thread
           </ThreadListNewItem>
-          {canHidePanel && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Hide threads panel"
-                  className={cn(panelIconButtonClass, 'shrink-0')}
-                  onClick={onHidePanel}
-                >
-                  <Icon>
-                    <PanelEdgeIcon side="left" />
-                  </Icon>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">
-                <span className="inline-flex items-center gap-1.5">
-                  Hide threads panel
-                  <Kbd size="xs">{'{'}</Kbd>
-                </span>
-              </TooltipContent>
-            </Tooltip>
+          {onHidePanel && !isMobile && (
+            <PanelToggleButton
+              side="left"
+              label="Hide threads panel"
+              shortcut="{"
+              onClick={onHidePanel}
+              className="shrink-0"
+            />
           )}
         </div>
 
