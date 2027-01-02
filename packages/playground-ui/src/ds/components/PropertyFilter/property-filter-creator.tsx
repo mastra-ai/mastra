@@ -20,6 +20,7 @@ import {
   menuItemButtonClass,
   menuItemTrailingIconClass,
 } from '@/ds/primitives/menu-item';
+import { MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { cn } from '@/lib/utils';
@@ -175,7 +176,7 @@ export function PropertyFilterCreator({
       <PopoverContent
         align="start"
         sideOffset={MENU_SIDE_OFFSET}
-        className={cn('w-64', selectedField ? 'p-3' : 'p-1')}
+        className={cn('w-64', selectedField ? 'p-3' : 'p-0')}
         initialFocus={false}
         finalFocus={() => {
           if (skipCloseFocusRef.current) {
@@ -202,81 +203,83 @@ export function PropertyFilterCreator({
           )}
 
           {!selectedField && (
-            <div
-              role="menu"
-              className="max-h-[80dvh] overflow-auto"
-              onKeyDown={e => {
-                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
-                const buttons = Array.from(
-                  e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-filter-item]:not([disabled])'),
-                );
-                if (buttons.length === 0) return;
-                e.preventDefault();
-                const active = document.activeElement as HTMLElement | null;
-                const current = buttons.findIndex(b => b === active);
-                let next: number;
-                if (e.key === 'Home') next = 0;
-                else if (e.key === 'End') next = buttons.length - 1;
-                else if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length;
-                else next = current <= 0 ? buttons.length - 1 : current - 1;
-                buttons[next]?.focus();
-              }}
-            >
-              <>
-                {visibleFields.length > 0 ? (
-                  visibleFields.map(f => {
-                    const used = singleUseFieldIds.has(f.id);
-                    if (f.kind === 'pick-multi') {
+            // 80dvh of rows plus the padding the popover had around them.
+            <MenuScrollArea maxHeight="calc(80dvh + 0.5rem)">
+              <div
+                role="menu"
+                onKeyDown={e => {
+                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+                  const buttons = Array.from(
+                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-filter-item]:not([disabled])'),
+                  );
+                  if (buttons.length === 0) return;
+                  e.preventDefault();
+                  const active = document.activeElement as HTMLElement | null;
+                  const current = buttons.findIndex(b => b === active);
+                  let next: number;
+                  if (e.key === 'Home') next = 0;
+                  else if (e.key === 'End') next = buttons.length - 1;
+                  else if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length;
+                  else next = current <= 0 ? buttons.length - 1 : current - 1;
+                  buttons[next]?.focus();
+                }}
+              >
+                <>
+                  {visibleFields.length > 0 ? (
+                    visibleFields.map(f => {
+                      const used = singleUseFieldIds.has(f.id);
+                      if (f.kind === 'pick-multi') {
+                        return (
+                          <PickMultiMenuItem
+                            key={f.id}
+                            field={f}
+                            tokens={tokens}
+                            onChange={replacePickMultiToken}
+                            open={openPickMultiFieldId === f.id}
+                            onToggle={togglePickMulti}
+                            onClose={closePickMulti}
+                          />
+                        );
+                      }
                       return (
-                        <PickMultiMenuItem
+                        <FilterMenuButton
                           key={f.id}
-                          field={f}
-                          tokens={tokens}
-                          onChange={replacePickMultiToken}
-                          open={openPickMultiFieldId === f.id}
-                          onToggle={togglePickMulti}
-                          onClose={closePickMulti}
-                        />
+                          className={cn(menuItemButtonClass, 'group')}
+                          disabled={used}
+                          onClick={() => {
+                            setError(undefined);
+                            if (f.kind === 'text') {
+                              onTokensChange([...tokens, { fieldId: f.id, value: '' }]);
+                              onStartTextFilter?.(f.id);
+                              skipCloseFocusRef.current = true;
+                              setOpen(false);
+                              return;
+                            }
+                            setFieldId(f.id);
+                          }}
+                        >
+                          <span className="truncate">{f.label}</span>
+                          {used ? (
+                            <span className="ml-auto text-muted-foreground">In use</span>
+                          ) : (
+                            <span
+                              className={cn(
+                                menuItemTrailingIconClass,
+                                'text-muted-foreground opacity-0 group-hover:opacity-100 group-focus:opacity-100',
+                              )}
+                            >
+                              <IconPlusMedium />
+                            </span>
+                          )}
+                        </FilterMenuButton>
                       );
-                    }
-                    return (
-                      <FilterMenuButton
-                        key={f.id}
-                        className={cn(menuItemButtonClass, 'group')}
-                        disabled={used}
-                        onClick={() => {
-                          setError(undefined);
-                          if (f.kind === 'text') {
-                            onTokensChange([...tokens, { fieldId: f.id, value: '' }]);
-                            onStartTextFilter?.(f.id);
-                            skipCloseFocusRef.current = true;
-                            setOpen(false);
-                            return;
-                          }
-                          setFieldId(f.id);
-                        }}
-                      >
-                        <span className="truncate">{f.label}</span>
-                        {used ? (
-                          <span className="ml-auto text-muted-foreground">In use</span>
-                        ) : (
-                          <span
-                            className={cn(
-                              menuItemTrailingIconClass,
-                              'text-muted-foreground opacity-0 group-hover:opacity-100 group-focus:opacity-100',
-                            )}
-                          >
-                            <IconPlusMedium />
-                          </span>
-                        )}
-                      </FilterMenuButton>
-                    );
-                  })
-                ) : (
-                  <div className={menuEmptyClass}>No matching property.</div>
-                )}
-              </>
-            </div>
+                    })
+                  ) : (
+                    <div className={menuEmptyClass}>No matching property.</div>
+                  )}
+                </>
+              </div>
+            </MenuScrollArea>
           )}
 
           {selectedField && (

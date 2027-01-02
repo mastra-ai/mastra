@@ -9,6 +9,7 @@ import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMe
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
+import { MenuScrollArea } from '@mastra/playground-ui/primitives/menu-scroll-area';
 import { passwordManagerOptOutProps } from '@mastra/playground-ui/primitives/password-manager-autofill';
 import { controlStateColorTransition, focusRing } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -230,25 +231,27 @@ export function ToolsPage() {
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" padding="flush" fill className="w-80">
-                  <div className="max-h-72 overflow-y-auto pt-4">
-                    {unselectedOptions.map(tool => (
-                      <button
-                        key={tool.value}
-                        type="button"
-                        onClick={() => handleAddTool(tool.value)}
-                        className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-white/10 focus:bg-white/10 focus-visible:ring-0 focus-visible:outline-hidden"
-                      >
-                        <Txt as="span" tone="ink">
-                          {tool.label}
-                        </Txt>
-                        {tool.description && (
-                          <Txt as="span" variant="meta" tone="muted">
-                            {tool.description}
+                  <MenuScrollArea maxHeight="18rem" padded={false}>
+                    <div className="pt-4">
+                      {unselectedOptions.map(tool => (
+                        <button
+                          key={tool.value}
+                          type="button"
+                          onClick={() => handleAddTool(tool.value)}
+                          className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-white/10 focus:bg-white/10 focus-visible:ring-0 focus-visible:outline-hidden"
+                        >
+                          <Txt as="span" tone="ink">
+                            {tool.label}
                           </Txt>
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                          {tool.description && (
+                            <Txt as="span" variant="meta" tone="muted">
+                              {tool.description}
+                            </Txt>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </MenuScrollArea>
                 </PopoverContent>
               </Popover>
             )}
