@@ -579,7 +579,12 @@ export class ImportOverlay {
         if (!this.typed && (input.record || hasPageFacts(page)))
           throw new KnowledgeImportBatchUnsupportedError('structured update');
         if (input.record || hasPageFacts(page))
-          checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
+          checkPageRecordPlacement(
+            input.record,
+            page.parentId ? this.#livePage(page.parentId) : undefined,
+            page,
+            input.rewrite,
+          );
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (input.name !== undefined && !input.name.trim())
           throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
@@ -590,6 +595,7 @@ export class ImportOverlay {
           version: page.version + 1,
           updatedBy: structuredClone(input.provenance),
         };
+        if (input.rewrite && input.record?.type === undefined) delete next.type;
         next.updatedAt = now();
         if (input.name !== undefined) next.name = input.name;
         if (input.description !== undefined) {
@@ -602,6 +608,7 @@ export class ImportOverlay {
         this.#setPage(page.id, next);
         this.#state.writes.push({
           op: 'update',
+          ...(input.rewrite && { rewrite: true }),
           id: page.id,
           scopeId: page.scopeId,
           expectedVersion: input.expectedVersion,

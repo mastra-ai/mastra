@@ -25,6 +25,7 @@ import type { KnowledgeNote, KnowledgePage, KnowledgeProvenance } from '../../st
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceItemPropertiesError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
@@ -345,6 +346,8 @@ export function knowledgeImportItemProblem(
   targetDepth: number,
   limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
 ): string | null {
+  if (item.rewriteFrom && (!item.schema || !item.properties || !item.rewriteFrom.length))
+    return 'rewriteFrom requires a schema, complete properties and predecessors';
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
   }
@@ -379,7 +382,7 @@ export function knowledgeImportItemProblem(
   return knowledgePagePathProblem(path, targetDepth, limit);
 }
 
-const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint']);
+const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint', 'rewriteFrom']);
 /** The field a {@link knowledgeImportItemProblem} message is about, from a fixed list. */
 function problemField(problem: string): string | undefined {
   if (problem.startsWith('link rel')) return 'links';
@@ -494,6 +497,7 @@ function fallbackReason(reason: string): ImportWork['fallbackReason'] {
 export interface KnowledgeImportSinkInput {
   work?: ImportWork;
   schemas?: KnowledgeSchemaRuntime;
+  registrations?: Record<string, unknown>;
   /** A transaction view. */
   storage: KnowledgeStorage;
   importers: KnowledgeImportersStorage;
@@ -517,8 +521,12 @@ type PageOpsInput = KnowledgeImportSinkInput & {
 };
 
 class RefusedFlush extends Error {
-  constructor(readonly result: KnowledgeImportSinkResult) {
+  readonly result: KnowledgeImportSinkResult;
+
+  constructor(result: KnowledgeImportSinkResult) {
     super('Every page operation was refused.');
+    // The savepoint rolls back page writes. Discard the work queued for after it commits, too.
+    this.result = { ...result, applied: false, embeds: [], waits: { drop: [], declared: [] } };
   }
 }
 
@@ -538,7 +546,7 @@ export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput)
   // The store's registrations are read once for the whole flush, so the definitions it stores are the
   // ones its items are checked against. Definitions of earlier revisions are read once for each schema.
   const { storage } = flush;
-  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  let registrations = flush.registrations ? Promise.resolve(flush.registrations) : undefined;
   const earlier = new Map<string, ReturnType<NonNullable<KnowledgeStorage['listSchemaDefinitions']>>>();
   const input = {
     ...flush,
@@ -706,16 +714,23 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
     parent?: KnowledgePage,
+    rewrite = false,
   ) => {
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
     if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, input.schemas, item, {
-        current,
-        parent,
-        expectedVersion: current?.version,
-        definitions: input.definitions,
-      });
+      return await pageRecord(
+        storage,
+        input.schemas,
+        { ...item, rewrite },
+        {
+          importer: true,
+          current,
+          parent,
+          expectedVersion: current?.version,
+          definitions: input.definitions,
+        },
+      );
     } catch (error) {
       if (
         !(
@@ -726,7 +741,13 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         )
       )
         throw error;
-      throw new KnowledgeImportRefusalError('invalid');
+      if (rewrite && error instanceof KnowledgeSequenceItemPropertiesError) {
+        throw new KnowledgeImportRefusalError('invalid', error.invalidType ? 'type' : `properties.${error.key}`);
+      }
+      throw new KnowledgeImportRefusalError(
+        'invalid',
+        rewrite && error instanceof PageRecordInvalidError ? error.field : undefined,
+      );
     }
   };
   const preserve = (current: KnowledgePage, parent?: KnowledgePage) => validateRecord({}, current, parent);
@@ -880,7 +901,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
   if (typeof anchor === 'string') {
     for (const op of ops)
       result.refused.push({ sourceId: op.op === 'remove' ? op.sourceId : op.item.sourceId, reason: anchor });
-    if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+    if (anchorChanged) throw new RefusedFlush(result);
     return result;
   }
   const anchorPage = anchor?.page ?? null;
@@ -1404,7 +1425,13 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     // Where it goes: its parent's page, else its holding item's page, else the anchor. Placed
     // anywhere but under its parent, it waits for a settle slice to move it there.
     const original = existing ? (await owned(existing.pageId, item.sourceId)).page : undefined;
-    const validate = (current?: KnowledgePage, parent?: KnowledgePage) => validateRecord(item, current, parent);
+    const rewrite =
+      !!original?.schemaBinding &&
+      !!item.rewriteFrom?.some(
+        pair => pair.revision === (original.schemaBinding?.revision ?? null) && pair.type === (original.type ?? null),
+      );
+    const validate = (current?: KnowledgePage, parent?: KnowledgePage) =>
+      validateRecord(item, current, parent, rewrite);
     const awaits = !hasBody && !!input.awaiting?.has(item.sourceId);
     let revived = false;
     if (item.path) await validate(original);
@@ -1611,6 +1638,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         fields = { ...fields, body: '' };
       }
       const same =
+        (!rewrite || (record?.type === page.type && isDeepStrictEqual(record?.schemaBinding, page.schemaBinding))) &&
         (item.properties === undefined || isDeepStrictEqual(item.properties, page.properties)) &&
         fields.name === page.name &&
         (fields.description === undefined || fields.description === (page.description ?? '')) &&
@@ -1623,6 +1651,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
           id: page.id,
           expectedVersion: page.version,
           ...(record && { record }),
+          ...(rewrite && { rewrite: true }),
           ...fieldsChanging(fields, page),
           provenance,
         });
@@ -1992,7 +2021,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     // A removal never needs a new target. Keep the anchor only for an accepted write.
     const refused = new Set(result.refused.map(item => item.sourceId));
     if (!input.ops.some(op => op.op !== 'remove' && !refused.has(op.item.sourceId))) {
-      throw new RefusedFlush({ ...result, applied: false, embeds: [] });
+      throw new RefusedFlush(result);
     }
   }
   if (input.settle) {

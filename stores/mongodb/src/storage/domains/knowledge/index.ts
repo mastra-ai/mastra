@@ -120,6 +120,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      pageRewrites: true,
       supportsIndexRecords: this.#supportsExpectedParent,
       supportsExpectedParent: this.#supportsExpectedParent,
     } as const;

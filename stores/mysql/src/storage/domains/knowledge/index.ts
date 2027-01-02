@@ -78,6 +78,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      pageRewrites: true,
       supportsExpectedParent: true,
     } as const;
   }

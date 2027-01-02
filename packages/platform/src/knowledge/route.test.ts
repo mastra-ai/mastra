@@ -61,6 +61,47 @@ it('uses the project-scoped operation route with bearer auth', async () => {
   expect(store.getCapabilities().pageRecordsV1).toBe(true);
 });
 
+it('sends rewrite intent without a binding only after the service advertises it', async () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ result: {} }))
+    .mockResolvedValueOnce(Response.json({ result: {}, pageRewrites: true }))
+    .mockResolvedValueOnce(Response.json({ result: { id: 'one' } }));
+  try {
+    const store = await new PlatformKnowledge({
+      apiUrl: 'http://localhost',
+      instanceId: 'kn_1',
+      accessToken: 'token',
+    }).getStorage();
+    const input = {
+      id: 'one',
+      expectedVersion: 1,
+      rewrite: true,
+      clear: ['note'],
+      record: {
+        schema: 'tickets',
+        properties: { count: 1 },
+        schemaBinding: { version: 1 as const, name: 'tickets', strict: false, typeId: null, fingerprint: 'local' },
+      },
+      provenance: { author: 'host' },
+    };
+    await store.getScopeDeclarations();
+    await expect(store.updatePage(input)).rejects.toThrow(KnowledgeUnsupportedCapabilityError);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await store.getScopeDeclarations();
+    await store.updatePage(input);
+    const sent = JSON.parse(String(fetchSpy.mock.calls[2]![1]!.body)).input;
+    expect(sent).toMatchObject({
+      rewrite: true,
+      clear: ['note'],
+      record: { schema: 'tickets', type: null, properties: { count: 1 } },
+    });
+    expect(sent.record).not.toHaveProperty('schemaBinding');
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
 it('calls an access token getter before every operation', async () => {
   const auth: (string | null)[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {

@@ -357,7 +357,13 @@ Creates or updates the page at `path` (keys joined by `/`, such as `guides/insta
 
 Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
 
-On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and values that don't fit the current schema definition.
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Ordinary edits keep the page's schema, type and revision. Knowledge rejects stale versions and values that don't fit the pinned definition.
+
+To switch to the current revision or another declared type, pass `rewrite: true`, `expected`, the same `schema`, the target `type` and complete `properties`. Use `type: null` to remove a type where the schema permits it. Include every required property. For a populated optional property that still exists, supply a value or list its name in `clear`, for example `clear: ['note']`. Properties absent from the new definition disappear.
+
+The `knowledge_page` tool accepts the same rewrite on `write` with the page ID and `expectedVersion` instead of `expected`. Review each value before copying it because its meaning can change.
+
+Hosted setup blocks conflicting changes to instance schemas that pages use. You can change types within the current revision and publish [importer revisions](/docs/knowledge/importers#rewrite-a-page-in-place).
 
 You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. For configured schemas, Knowledge compares the current definition with the one the page started with, if stored. Knowledge warns once about risky differences under the same `revision`, such as a new required property, but doesn't track intermediate edits.
 

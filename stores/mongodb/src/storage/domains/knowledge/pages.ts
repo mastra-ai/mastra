@@ -1109,6 +1109,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         input.record,
         parentId ? await this.#requireLivePage(parentId, session) : undefined,
         page,
+        input.rewrite,
       );
       const now = new Date();
       const set: Document = { updatedAt: now, updatedBy: input.provenance };

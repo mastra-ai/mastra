@@ -28,6 +28,7 @@ import {
   knowledgeLinkRefKey,
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   KNOWLEDGE_SEQUENCE_POSITION,
   knowledgeSequenceTitleFits,
@@ -2250,7 +2251,9 @@ function writtenBody(
 
 type PageInput = {
   schema?: string;
-  type?: string;
+  type?: string | null;
+  rewrite?: boolean;
+  clear?: string[];
   properties?: Record<string, unknown>;
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
@@ -2317,7 +2320,17 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
         },
         schema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_REF.source },
-        type: { type: 'string', minLength: 1 },
+        type: { type: ['string', 'null'], minLength: 1 },
+        rewrite: {
+          type: 'boolean',
+          description:
+            'Switch revision or type on an existing page. Pass expectedVersion, schema, type (null removes it) and all properties. Review each value for changes in meaning.',
+        },
+        clear: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional properties deliberately dropped by a rewrite.',
+        },
         properties: {
           type: 'object',
           additionalProperties: true,
@@ -2388,6 +2401,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
+      if (args.rewrite && (!args.page || args.range || args.parent || args.key || args.expectedVersion === undefined))
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_REWRITE_INVALID',
+          'A rewrite requires an existing page and expectedVersion, without a range or placement.',
+        );
       if (hasPageFacts(args) && args.op !== 'write')
         throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_FACTS_NOT_WRITE', 'Page facts require a write.');
       if (args.sequence && (args.op !== 'write' || args.page)) {
@@ -2557,7 +2575,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               await checkPlace(existing);
             }
           }
-          const page = await run.page(args.page, 'editor');
+          const page = await run.page(args.page, 'editor', args.rewrite ? { createsNothing: true } : undefined);
+          if (args.rewrite && args.page !== page.id)
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_REWRITE_INVALID',
+              'Use the page ID you read for a rewrite.',
+            );
+          if (args.rewrite && page.version !== args.expectedVersion) throw new KnowledgeConflictError(page.id);
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');
           await checkScope(home);
@@ -2579,6 +2603,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             expectedVersion: args.expectedVersion,
           });
           const updated = await storage.updatePage({
+            ...(args.rewrite && { rewrite: true, clear: args.clear }),
             ...(record && { record }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,

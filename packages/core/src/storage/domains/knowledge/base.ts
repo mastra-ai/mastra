@@ -51,6 +51,8 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
+  /** Validated record replacement on a versioned update. */
+  pageRewrites?: boolean;
   /**
    * `applyPageWrites` saves the page record a write carries. Adapters from before it don't report it,
    * and would drop the record, so core saves typed pages one at a time on them.

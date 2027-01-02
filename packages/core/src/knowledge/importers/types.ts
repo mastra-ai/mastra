@@ -12,6 +12,8 @@ export interface KnowledgeImportLink {
 
 /** Page fields shared by declarations and upserts. The runner sends a separate op for a deferred body. */
 export interface KnowledgeImportDeclaration {
+  /** Switch only these predecessor bindings to the declared schema and type. Supply complete properties. */
+  rewriteFrom?: { revision: string | null; type: string | null }[];
   schema?: string;
   type?: string;
   properties?: Record<string, unknown>;

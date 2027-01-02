@@ -23,9 +23,14 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
   function setup(
     bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
     propertySchemas?: KnowledgeConfig['propertySchemas'],
+    importerSchemas?: KnowledgeConfig['propertySchemas'],
   ) {
     let work: Import = async () => {};
-    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+    class Notes extends KnowledgeImporter({
+      id: 'notes',
+      label: 'Notes',
+      ...(importerSchemas ? { propertySchemas: importerSchemas } : {}),
+    }) {
       async import(ctx: Context) {
         if (!ctx.items.bodies) throw new Error('no tree-first support');
         await work(ctx, ctx.items.bodies);
@@ -76,6 +81,37 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
     };
 
   describe('saving the page tree before its text', () => {
+    it('keeps the title and rewritten revision when a later run fills the body', async () => {
+      const deploy = (revision: string) =>
+        setup(undefined, undefined, {
+          ticket: {
+            revision,
+            types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+          },
+        });
+      const item = { sourceId: 'one', deferBody: true, schema: 'ticket', type: 'issue', properties: { count: 1 } };
+      const first = deploy('r1');
+      await first.run(ctx => ctx.items.declare({ ...item, title: 'First' }));
+      const before = (await first.page('notion/one'))!;
+      const next = deploy('r3');
+      await next.run(ctx =>
+        ctx.items.declare({ ...item, title: ' ', rewriteFrom: [{ revision: 'r1', type: 'issue' }] }),
+      );
+      expect(await next.page('notion/one')).toMatchObject({
+        id: before.id,
+        name: 'First',
+        schemaBinding: { revision: 'r3' },
+      });
+      await next.run(fillAll());
+      expect(await next.page('notion/one')).toMatchObject({
+        id: before.id,
+        name: 'First',
+        body: 'Text of one.',
+        properties: item.properties,
+        schemaBinding: { revision: 'r3' },
+      });
+    });
+
     it('fills a typed page using its stored definition after the schema revision changes', async () => {
       const schema = (revision: string, type: 'number' | 'string') => ({
         ticket: {
@@ -389,6 +425,37 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
   });
 
   describe('a page that is already there', () => {
+    it('keeps a pending body when every write after anchor recovery is refused', async () => {
+      const { knowledge, run, page } = setup([{ id: 'b1', target: 'docs:acme#ticket' }]);
+      await run(declare({ sourceId: 'ticket' }));
+      const ticket = (await page('ticket/ticket'))!;
+      const anchor = (await page('ticket'))!;
+      const storage = await knowledge.getStorage();
+      await storage.createPage({
+        parentId: ticket.id,
+        key: 'occupied',
+        name: 'Mine',
+        body: '',
+        provenance: { author: 'user:ada' },
+      });
+
+      // As after a rebind, the binding's own unfinished item now occupies the target.
+      await knowledge.upsertPage({ scope: 'docs:acme', path: 'old', name: 'Old' });
+      await knowledge.movePage({ scope: 'docs:acme', path: 'ticket', parent: 'old' });
+      await knowledge.movePage({ scope: 'docs:acme', path: 'old/ticket/ticket' });
+      await storage.transaction(tx =>
+        tx.importers!.setBindingAnchor({ bindingId: 'b1', expected: anchor.id, pageId: null }),
+      );
+      const receipt = await run(declare({ sourceId: 'occupied' }));
+      expect(receipt.refused).toEqual([{ sourceId: 'occupied', reason: 'occupied' }]);
+      expect(await storage.importers!.getNode('b1', 'ticket')).toMatchObject({ pageId: ticket.id });
+
+      const seen: string[] = [];
+      await run(fillAll(seen));
+      expect(seen).toEqual(['ticket']);
+      expect(await page('ticket')).toMatchObject({ id: ticket.id, body: 'Text of ticket.' });
+    });
+
     it("is refused when someone else's page holds the path", async () => {
       const { knowledge, run, page } = setup();
       await run(declare({ sourceId: 'a' }));

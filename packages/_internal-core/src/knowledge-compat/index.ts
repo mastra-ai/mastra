@@ -817,15 +817,19 @@ export function checkPageRecordPlacement(
   record: StoredPageFacts | undefined,
   parent?: StoredPageFacts,
   current?: StoredPageFacts,
+  rewrite = false,
 ) {
+  if (rewrite && (!current?.schemaBinding || !record?.schemaBinding || !record.properties))
+    throw new Error('A rewrite needs two bound records and complete properties.');
   if (
     current &&
     ((current.schemaBinding && !record) ||
       (record &&
         (record.requireStrictPages !== current.requireStrictPages ||
           record.schema !== current.schema ||
-          record.type !== current.type ||
-          record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
+          (!rewrite &&
+            (record.type !== current.type ||
+              record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))))
   )
     throw new Error('Page record must preserve the validated binding and collection policy.');
   if (parent?.requireStrictPages && !isStrictPageRecord(record))
