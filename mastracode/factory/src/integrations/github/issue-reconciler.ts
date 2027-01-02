@@ -1,9 +1,11 @@
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { IntegrationContext } from '../base.js';
+import type { GithubIssueIntake } from './intake.js';
 import { githubIssueIntakeSelected } from './issue-intake.js';
 import {
   githubItemSources,
+  issueMetadata,
   githubRulesOptions,
   reconcilableIssueNumber,
   reconciledIssueClosedEvent,
@@ -47,6 +49,7 @@ export function createGithubIssueReconciler(
   options: GithubRulesOptions,
   fetchIssue: GithubIssueFetcher,
   listOpenIssues?: GithubOpenIssueLister,
+  intake?: GithubIssueIntake,
 ): GithubIssueReconciler {
   const rules = new GithubRules(options);
   return async repositories => {
@@ -111,7 +114,8 @@ export function createGithubIssueReconciler(
             const issueNumber = reconcilableIssueNumber(item, repository);
             if (!issueNumber) continue;
             carded.add(issueNumber);
-            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(item), item)?.kind === 'terminal') continue;
+            if (workItemPhaseSemantics(toBoardSource(options.boards).forProject(item), item)?.kind === 'terminal')
+              continue;
             let list = itemsByNumber.get(issueNumber);
             if (!list) {
               list = [];
@@ -155,7 +159,8 @@ export function createGithubIssueReconciler(
             const createdAt = issue.createdAt ? Date.parse(issue.createdAt) : Number.NaN;
             if (!Number.isFinite(createdAt) || createdAt < linkedAt) continue;
             try {
-              const result = await rules.ingest(reconciledIssueOpenedEvent(repository, issue.number, issue));
+              const arrival = reconciledIssueOpenedEvent(repository, issue.number, issue);
+              const result = intake ? await intake.accept(arrival, true) : await rules.ingest(arrival);
               if (result.status === 'committed') summary.created += 1;
             } catch (error) {
               recordFailure(repository, error, issue.number);
@@ -174,6 +179,42 @@ export function createGithubIssueReconciler(
             if (!state) continue; // missing or PR-backed
             summary.checked += 1;
 
+            if (intake) {
+              const closed = state.state === 'closed';
+              const trusted = !closed && state.author
+                ? await authorTrust(state.author).catch(error => {
+                    recordFailure(repository, error, issueNumber);
+                    return undefined;
+                  })
+                : undefined;
+              if (!closed && !items.some(item => issueMetadata(item, repository.id, issueNumber, state, trusted)))
+                continue;
+              const observation =
+                state.state === 'closed'
+                  ? reconciledIssueClosedEvent(repository, issueNumber, state)
+                  : reconciledIssueRelabeledEvent(repository, issueNumber, state);
+              await intake.accept(
+                {
+                  ...observation,
+                  deliveryId: `${observation.deliveryId}:${closed && state.updatedAt ? state.updatedAt : crypto.randomUUID()}`,
+                },
+                true,
+              );
+              if (closed) summary.closed++;
+              else {
+                summary.updated++;
+                if (
+                  state.labels &&
+                  items.some(
+                    item =>
+                      Array.isArray(item.workItem.metadata?.labels) &&
+                      !sameStrings(item.workItem.labels, state.labels!),
+                  )
+                )
+                  summary.relabeled++;
+              }
+              continue;
+            }
             // Close detection: replay through rules ingress
             if (state.state === 'closed') {
               await rules.ingest(reconciledIssueClosedEvent(repository, issueNumber, state));
@@ -181,15 +222,6 @@ export function createGithubIssueReconciler(
               continue; // card transitions, skip metadata patch
             }
 
-            // Metadata sync for open issues
-            const desiredMetadata = {
-              githubRepositoryId: repository.id,
-              githubIssueNumber: issueNumber,
-              state: 'open' as const,
-              ...(state.author === undefined ? {} : { author: state.author }),
-              ...(state.assignees === undefined ? {} : { assignees: state.assignees }),
-              ...(state.labels === undefined ? {} : { labels: state.labels }),
-            };
             // Re-stamped on every sweep so revoked write access reads untrusted
             // within one cycle; a failed lookup keeps the last stamp and retries.
             let authorTrusted: boolean | undefined;
@@ -209,7 +241,8 @@ export function createGithubIssueReconciler(
             if (
               state.labels !== undefined &&
               items.some(
-                item => Array.isArray(item.workItem.metadata?.labels) && !sameStrings(item.workItem.labels, state.labels),
+                item =>
+                  Array.isArray(item.workItem.metadata?.labels) && !sameStrings(item.workItem.labels, state.labels),
               )
             ) {
               await rules.ingest(reconciledIssueRelabeledEvent(repository, issueNumber, state));
@@ -217,24 +250,13 @@ export function createGithubIssueReconciler(
             }
 
             for (const item of items) {
-              const current = { ...item.workItem.metadata, ...item.metadata };
-              const trustStale = authorTrusted !== undefined && current.authorTrusted !== authorTrusted;
-              const metadataChanged =
-                trustStale ||
-                current.githubRepositoryId !== desiredMetadata.githubRepositoryId ||
-                current.githubIssueNumber !== desiredMetadata.githubIssueNumber ||
-                current.state !== desiredMetadata.state ||
-                (state.author !== undefined && current.author !== state.author) ||
-                (state.assignees !== undefined && !sameStrings(current.assignees, state.assignees)) ||
-                (state.labels !== undefined && !sameStrings(current.labels, state.labels));
-
-              if (!metadataChanged) continue;
-
+              const metadata = issueMetadata(item, repository.id, issueNumber, state, authorTrusted);
+              if (!metadata) continue;
               await options.storage.syncCard({
                 orgId: item.orgId,
                 id: item.id,
                 userId: 'factory-rule-dispatcher',
-                patch: { metadata: { ...desiredMetadata, ...(trustStale ? { authorTrusted } : {}) } },
+                patch: { metadata },
               });
               summary.updated += 1;
             }
@@ -256,9 +278,10 @@ export function attachGithubIssueReconciler(
   context: IntegrationContext,
   fetchIssue: GithubIssueFetcher,
   listOpenIssues?: GithubOpenIssueLister,
+  intake?: GithubIssueIntake,
 ): GithubIssueReconciler | undefined {
   if (!context.runtime) return undefined;
   const options = githubRulesOptions(github, context);
   if (!options) return undefined;
-  return createGithubIssueReconciler(options, fetchIssue, listOpenIssues);
+  return createGithubIssueReconciler(options, fetchIssue, listOpenIssues, intake);
 }

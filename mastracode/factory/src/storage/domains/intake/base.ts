@@ -11,6 +11,7 @@ import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage
 import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 
 import { ensureLegacyCollections } from '../../legacy-collections.js';
+import { deliveries } from './deliveries.js';
 
 export class FactoryProjectNotFoundError extends Error {
   constructor() {
@@ -348,6 +349,7 @@ export class IntakeStorage extends FactoryStorageDomain {
       INTAKE_ORG_SETTINGS_SCHEMA,
       INTAKE_SOURCE_SUBSCRIPTIONS_SCHEMA,
       INTAKE_DATA_MIGRATIONS_SCHEMA,
+      deliveries,
     ]);
     this.#legacy = {
       userSettings: await ensureLegacyCollections(this.storage, [LEGACY_INTAKE_USER_SETTINGS_SCHEMA]),

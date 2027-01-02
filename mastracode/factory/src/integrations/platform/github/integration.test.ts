@@ -1784,7 +1784,7 @@ describe('PlatformGithubIntegration', () => {
     ).resolves.toMatchObject({ title: 'Item 5', url: 'https://github.com/acme/app/issues/5', state: 'open' });
     await expect(
       integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 6 }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBeNull();
   });
 
   it('rejects the removed rules option', () => {
