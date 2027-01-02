@@ -172,34 +172,64 @@ function mergeBackgroundTasks(
   return merged;
 }
 
+function advancesToolPart(current: MastraToolInvocationPart, incoming: MastraToolInvocationPart): boolean {
+  if (advancesToolInvocationState(current.toolInvocation.state, incoming.toolInvocation.state)) return true;
+  const currentTask = current.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  const incomingTask = incoming.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  return (
+    currentTask?.status === 'running' && (incomingTask?.status === 'completed' || incomingTask?.status === 'failed')
+  );
+}
+
+/** Whether `incoming` holds an earlier state of a tool call that `current` has already moved past. */
+function hasOlderToolState(incoming: MastraDBMessage, current: MastraDBMessage): boolean {
+  const held = new Map<string, MastraToolInvocationPart>();
+  for (const part of current.content.parts) {
+    if (part.type === 'tool-invocation') held.set(part.toolInvocation.toolCallId, part);
+  }
+  return incoming.content.parts.some(part => {
+    if (part.type !== 'tool-invocation') return false;
+    const currentPart = held.get(part.toolInvocation.toolCallId);
+    return currentPart !== undefined && advancesToolPart(part, currentPart);
+  });
+}
+
 /**
  * Returns `live` with every tool part that would not move its stored counterpart forward turned
  * into a bare call. The merger then uses it only to anchor surrounding parts: a stored outcome
  * stays canonical, and a stale or edited echo can't overwrite it. Live state may fill in a
  * pending call or advance a background result from running to completed or failed.
  */
-function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage): MastraDBMessage {
+function withoutStaleToolStates(
+  stored: MastraDBMessage,
+  live: MastraDBMessage,
+  held: 'stored' | 'live',
+): MastraDBMessage {
   const storedParts = new Map<string, MastraToolInvocationPart>();
   for (const part of stored.content.parts) {
     if (part.type === 'tool-invocation') storedParts.set(part.toolInvocation.toolCallId, part);
   }
   if (storedParts.size === 0) return live;
 
+  // The merger copies metadata wholesale. On ties the held record may have an unsaved suspension time.
+  const tasks = live.content.metadata?.backgroundTasks;
+  const acceptedTasks = isPlainRecord(tasks) ? { ...tasks } : undefined;
   let changed = false;
   const parts = live.content.parts.map(part => {
     if (part.type !== 'tool-invocation') return part;
     const storedPart = storedParts.get(part.toolInvocation.toolCallId);
-    if (!storedPart || advancesToolInvocationState(storedPart.toolInvocation.state, part.toolInvocation.state))
-      return part;
-    const storedTask = storedPart.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-    const liveTask = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-    if (storedTask?.status === 'running' && (liveTask?.status === 'completed' || liveTask?.status === 'failed')) {
-      return part;
-    }
+    if (!storedPart || advancesToolPart(storedPart, part)) return part;
+    if (acceptedTasks && (held === 'stored' || advancesToolPart(part, storedPart)))
+      delete acceptedTasks[part.toolInvocation.toolCallId];
     changed = true;
     const { toolCallId, toolName, args } = part.toolInvocation;
     return { type: 'tool-invocation' as const, toolInvocation: { state: 'call' as const, toolCallId, toolName, args } };
   });
+  if (acceptedTasks) {
+    const previous = stored.content.metadata?.backgroundTasks;
+    const backgroundTasks = mergeBackgroundTasks(isPlainRecord(previous) ? previous : undefined, acceptedTasks);
+    return { ...live, content: { ...live.content, parts, metadata: { ...live.content.metadata, backgroundTasks } } };
+  }
   return changed ? { ...live, content: { ...live.content, parts } } : live;
 }
 
@@ -3046,7 +3076,7 @@ export class MessageList {
           );
           if (storedPart?.type === 'text') storedPart.text = incomingPart.text;
         }
-        MessageMerger.merge(messageV2, withoutStaleToolStates(messageV2, replacementTarget));
+        MessageMerger.merge(messageV2, withoutStaleToolStates(messageV2, replacementTarget, 'live'));
       }
       this.stateManager.removeMessage(replacementTarget);
       this.replaceMessageAt(replacementIndex, messageV2);
@@ -3067,6 +3097,34 @@ export class MessageList {
         if (messagesAreEqual(existingMessage, messageV2) || isPersistedCopy(existingMessage, messageV2)) {
           return;
         }
+      }
+
+      // This run did not write the message in the list, so this is the same message at two points in time, never new
+      // output. Keep the newer one under its own id, even at or before a sealed message.
+      const ownMessage =
+        replacementTarget &&
+        (replacementTargetSource ||
+          this.newResponseMessagesPersisted.has(replacementTarget) ||
+          this.newUserMessagesPersisted.has(replacementTarget));
+      if (replacementTarget && hasOlderToolState(messageV2, replacementTarget)) {
+        // Storage can lag on one call but already have another result or new text. Keep the current seal.
+        const { metadata, ...content } = messageV2.content;
+        const backgroundTasks = metadata?.backgroundTasks;
+        const incoming = backgroundTasks ? { ...content, metadata: { backgroundTasks } } : content;
+        MessageMerger.merge(
+          replacementTarget,
+          withoutStaleToolStates(replacementTarget, { ...messageV2, content: incoming }, 'stored'),
+        );
+        return this;
+      }
+      if (shouldReplace && replacementTarget && !ownMessage) {
+        const index = this.messages.indexOf(replacementTarget);
+        this.stateManager.removeMessage(replacementTarget);
+        this.replaceMessageAt(index, messageV2);
+        this.pushMessageToSource(messageV2, 'memory');
+        this.updateLastCreatedAt(messageV2);
+        this.sortMessages();
+        return this;
       }
     }
 
@@ -3155,6 +3213,20 @@ export class MessageList {
             messageV2.id = this.generateMessageId?.({ idType: 'message', source: 'memory' }) ?? randomUUID();
             // Replace the parts with only the new ones
             messageV2.content.parts = newParts;
+            // Legacy projections must describe only the suffix, not replay the sealed prefix.
+            delete messageV2.content.reasoning;
+            delete messageV2.content.experimental_attachments;
+            if (messageV2.content.toolInvocations) {
+              const callIds = new Set(
+                newParts.flatMap(part => (part.type === 'tool-invocation' ? [part.toolInvocation.toolCallId] : [])),
+              );
+              messageV2.content.toolInvocations = messageV2.content.toolInvocations.filter(call =>
+                callIds.has(call.toolCallId),
+              );
+            }
+            if (messageV2.content.content !== undefined) {
+              messageV2.content.content = newParts.map(part => (part.type === 'text' ? part.text : '')).join('');
+            }
             // Ensure the new message has a timestamp after the sealed message
             if (messageV2.createdAt <= existingMessage.createdAt) {
               messageV2.createdAt = new Date(existingMessage.createdAt.getTime() + 1);
