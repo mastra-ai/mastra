@@ -5,7 +5,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PoolAdapter } from '../../client';
 import { PgDB } from '../../db';
 import { PostgresStore } from '../../index';
-import { workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './index';
+import {
+  workflowSnapshotStatusIndexName,
+  workflowSnapshotStatusOnlyIndexName,
+  workflowSnapshotThreadIdIndexName,
+} from './index';
 
 const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';
 
@@ -17,7 +21,11 @@ const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@l
 describe('workflow snapshot expression index build on an existing table', () => {
   const schemaName = `wf_concurrent_idx_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const table = `"${schemaName}".${TABLE_WORKFLOW_SNAPSHOT}`;
-  const indexNames = [workflowSnapshotStatusIndexName(schemaName), workflowSnapshotThreadIdIndexName(schemaName)];
+  const indexNames = [
+    workflowSnapshotStatusIndexName(schemaName),
+    workflowSnapshotStatusOnlyIndexName(schemaName),
+    workflowSnapshotThreadIdIndexName(schemaName),
+  ];
   let admin: Client;
 
   const insertRunSQL = `INSERT INTO ${table} (workflow_name, run_id, snapshot, "createdAt", "updatedAt")
