@@ -12,7 +12,10 @@ createOpenAICompatible({
   baseURL: 'https://api.myprovider.com/v1',
   includeUsage: true,
   metadataExtractor: {
-    extractMetadata: async ({ parsedBody }) => ({ 'my-provider': { cost: parsedBody.usage.cost } }),
+    extractMetadata: async ({ parsedBody }) => {
+      const cost = (parsedBody as { usage?: { cost?: number } }).usage?.cost;
+      return cost === undefined ? undefined : { 'my-provider': { cost } };
+    },
     // ...
   },
 });
