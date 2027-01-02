@@ -308,6 +308,17 @@ const REPLAYABLE_REASONING_KEYS = [
   'thoughtSignature',
 ];
 
+/** Newest message with this role that belongs to the thread; shared memory also loads other chats' rows. */
+export function findNewestOwnMessage(
+  messages: MastraDBMessage[],
+  role: MastraDBMessage['role'],
+  threadId: string,
+): MastraDBMessage | undefined {
+  return messages.findLast(
+    m => m?.role === role && Array.isArray(m.content?.parts) && (!threadId || !m.threadId || m.threadId === threadId),
+  );
+}
+
 /**
  * Get the messages Observational Memory is allowed to work with.
  *

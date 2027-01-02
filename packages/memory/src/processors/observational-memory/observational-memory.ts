@@ -329,6 +329,7 @@ import {
 import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
 import { createBufferingStartMarker, createActivationMarker } from './markers';
 import {
+  findNewestOwnMessage,
   findLastCompletedObservationBoundary,
   getUnobservedParts,
   getBufferedChunks,
@@ -1653,37 +1654,28 @@ export class ObservationalMemory {
   ): Promise<boolean> {
     if (abortSignal?.aborted) return false;
     if (!messageList) return false;
-    const allMsgs = messageList.get.all.db();
     const markerData = marker.data as { cycleId?: string; operationType?: string } | undefined;
     const targetRole = markerData?.operationType === 'reflection' ? 'user' : 'assistant';
-    for (let i = allMsgs.length - 1; i >= 0; i--) {
-      const msg = allMsgs[i];
-      if (msg?.role === targetRole && msg.content?.parts && Array.isArray(msg.content.parts)) {
-        // Only push if the marker isn't already in the parts array.
-        // writer.custom() adds the marker to the stream, and the AI SDK may have
-        // already appended it to the message's parts before this runs.
-        const alreadyPresent =
-          markerData?.cycleId &&
-          msg.content.parts.some((p: any) => p?.type === marker.type && p?.data?.cycleId === markerData.cycleId);
-        if (!alreadyPresent) {
-          msg.content.parts.push(marker as any);
-        }
-        // Upsert the modified message to DB so the marker part is persisted.
-        // On failure, return false so the caller can fall back to storage.
-        try {
-          await this.messageHistory.persistMessages({
-            messages: [msg],
-            threadId,
-            resourceId,
-          });
-        } catch (e) {
-          omDebug(`[OM:persistMarker] failed to save marker to DB: ${e}`);
-          return false;
-        }
-        return true;
-      }
+    // Resource-scoped records have no thread ID, but their message list belongs to the active chat.
+    const activeThreadId = messageList.serialize().memoryInfo?.threadId ?? threadId;
+    const msg = findNewestOwnMessage(messageList.get.all.db(), targetRole, activeThreadId);
+    if (!msg) return false;
+    // writer.custom() adds the marker to the stream, and the AI SDK may have
+    // already appended it to the message's parts before this runs.
+    const alreadyPresent =
+      markerData?.cycleId &&
+      msg.content.parts.some((p: any) => p?.type === marker.type && p?.data?.cycleId === markerData.cycleId);
+    if (!alreadyPresent) {
+      msg.content.parts.push(marker as any);
     }
-    return false;
+    // On failure, return false so the caller can fall back to storage.
+    try {
+      await this.messageHistory.persistMessages({ messages: [msg], threadId, resourceId });
+    } catch (e) {
+      omDebug(`[OM:persistMarker] failed to save marker to DB: ${e}`);
+      return false;
+    }
+    return true;
   }
 
   /**
