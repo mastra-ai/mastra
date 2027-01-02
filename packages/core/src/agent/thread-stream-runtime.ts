@@ -916,6 +916,11 @@ type EndedThreadRun = Pick<
     checkId?: string;
     /** No run ended: only messages with a turn of their own may start, since others continue as the ended run. */
     startsQueuedTurnsOnly?: boolean;
+    /**
+     * After a crash: the options of who sent each message from here, by its id. Without them, a sent message starts no
+     * turn. It would run as somebody else, and the server it was sent through starts it.
+     */
+    senderOptions?: Map<string, AgentExecutionOptions<any>>;
   };
 
 /** A run's store, or a resolution of it that settles in a write of the thread's stored signals. */
@@ -975,11 +980,8 @@ type AgentThreadRuntimeState = {
    * still waits. This only counts them for listeners and keeps their live options, for a turn that starts here.
    */
   storedQueuedTurns: Map<string, Map<string, PendingIdleSignal<any>>>;
-  /**
-   * Threads where this process waits to see whether a run of another server crashed, with the options of who sent the
-   * newest message: that run can have read the ones before.
-   */
-  crashWatches: Map<string, AgentExecutionOptions<any> | undefined>;
+  /** Threads where this process waits to see whether a run of another server crashed. See `senderOptions`. */
+  crashWatches: Map<string, Map<string, AgentExecutionOptions<any>>>;
   /**
    * Idle messages this runtime forwarded to another process's lease-owning run, keyed by thread key and then
    * signal ID. A forward can reach the owner after its run has finished locally, and the owner then drops it, so
@@ -9115,7 +9117,9 @@ export class AgentThreadStreamRuntime {
       // A message for an agent this server doesn't have waits for one that does.
       const queued = leftovers.filter(({ id }) => turns.get(id) && agentFor(id) !== undefined);
       // First what was sent to the ended run: after a queued turn, it would continue as that turn's sender.
-      const sentToEndedRun = previousRun.startsQueuedTurnsOnly ? [] : leftovers.filter(({ id }) => !turns.get(id));
+      const { startsQueuedTurnsOnly, senderOptions } = previousRun;
+      const mayStart = (id: string) => !turns.get(id) && (!senderOptions || senderOptions.has(id));
+      const sentToEndedRun = startsQueuedTurnsOnly ? [] : leftovers.filter(({ id }) => mayStart(id));
       const checkId = previousRun.checkId ?? previousRun.runId;
       const leftover = state.storedSignals.takeFollowUpInput(key, [...sentToEndedRun, ...queued], rows, checkId);
       if (!leftover || !store) return { next: undefined };
@@ -9128,7 +9132,8 @@ export class AgentThreadStreamRuntime {
       const start = { signal, cancelled: false, handedOff: false, runId, store, takesRowOnEntry };
       const draining: typeof start & DrainingSignal = start;
       // Queued input runs as its sender. Other leftovers were sent to the ended run and continue as that run.
-      const ownOptions = live?.streamOptions ?? (turn && queuedTurnOptions(turn));
+      const sentWith = live?.streamOptions ?? senderOptions?.get(leftover.id);
+      const ownOptions = sentWith ?? (turn && queuedTurnOptions(turn));
       // Cancellation of the ended run is not for its follow-up, while a queued message keeps its sender's.
       const streamOptions = ownOptions ?? { ...previousRun.streamOptions, abortSignal: undefined };
       const agent = live?.agent ?? agentFor(signal.id)!;
@@ -12463,23 +12468,26 @@ export class AgentThreadStreamRuntime {
     agent: Agent<any, any, any, any>,
     picked: PickedThreadHold,
     runId: string,
-    streamOptions?: AgentExecutionOptions<any>,
+    /** Not set for a queued message, which is saved with its sender. */
+    signalId?: string,
+    streamOptions: AgentExecutionOptions<any> = {},
   ): void {
     if (agent.__hasDurableExecution?.()) return;
 
-    const isWatched = state.crashWatches.has(key);
-    state.crashWatches.set(key, streamOptions ?? state.crashWatches.get(key));
-    if (isWatched) return;
+    const watched = state.crashWatches.get(key);
+    const senderOptions = watched ?? new Map<string, AgentExecutionOptions<any>>();
+    if (signalId) senderOptions.set(signalId, streamOptions);
+    if (watched) return;
+    state.crashWatches.set(key, senderOptions);
 
     const watch = async () => {
       const hold = await picked;
       const store = (await hold.leavesSilently?.(runId)) ? hold.signalsStore : undefined;
       if (!store) return;
-      const streamOptions = state.crashWatches.get(key) ?? {};
       state.crashWatches.delete(key);
       this.forgetRemoteRun({ pubsub: this.#getPubSub(pubsub), key }, runId);
       const { threadId, resourceId } = store;
-      const run = { agent, hold, threadId, resourceId, signalsStore: store, streamOptions };
+      const run = { agent, hold, threadId, resourceId, signalsStore: store, streamOptions: {}, senderOptions };
       const checked = { ...run, runId: globalThis.crypto.randomUUID() };
       await this.#checkStoredEndOfRun(state, pubsub, key, checked, store, false);
     };
@@ -13025,7 +13033,7 @@ export class AgentThreadStreamRuntime {
           const watch = ({ action }: { action: string }) => {
             if (action !== 'deliver') return;
             const picked = this.#startHold(agent, heldKey, options, pubsub);
-            this.#answerIfRunCrashed(state, pubsub, heldKey, agent, picked, heldRunId, options ?? {});
+            this.#answerIfRunCrashed(state, pubsub, heldKey, agent, picked, heldRunId, signal.id, options);
           };
           void accepted.then(watch).catch(() => {});
           return { signal, accepted };
@@ -13295,8 +13303,8 @@ export class AgentThreadStreamRuntime {
 
         const { action } = answer.accepted;
         if (action === 'deliver') {
-          const options = target.ifIdle?.streamOptions ?? {};
-          this.#answerIfRunCrashed(state, pubsub, reservedKey, agent, hold, answer.holderRunId, options);
+          const options = target.ifIdle?.streamOptions;
+          this.#answerIfRunCrashed(state, pubsub, reservedKey, agent, hold, answer.holderRunId, signal.id, options);
         }
         if (action === 'discard' || action === 'persist') keptFromRunId = answer.holderRunId;
         return answer.accepted;

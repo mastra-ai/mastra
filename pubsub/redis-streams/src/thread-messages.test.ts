@@ -260,7 +260,8 @@ describe.concurrent('plain: a message right after the server of the running repl
       const sent = await Promise.all(servers.map(server => server.ask({ cmd, text: 'direct: hello' }, reply)));
       for (const answer of sent) expect(answer.accepted).toMatchObject({ action: 'deliver' });
 
-      await until(async () => (await d.storedCount('B aPaid', 'assistant')) > 0, 'the saved answer');
+      servers[0]!.send({ cmd: 'subscribe' });
+      await until(() => servers[0]!.all('sub').some(event => event.status === 'success'), 'the answer to succeed');
       await until(async () => (await d.threadRun()) === null, 'the thread to be free');
       await new Promise(resolve => setTimeout(resolve, 3_000));
       expect(d.events('model-open', 'B')).toHaveLength(1);

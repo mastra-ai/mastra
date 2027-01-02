@@ -1,6 +1,7 @@
 /** Messages to a plain agent after the server that ran a reply died. Nobody can go on with that reply. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RequestContext } from '../../request-context';
+import type { Agent } from '../agent';
 import { Conversation, instances, memory, readAll, SOON, stopServers, target } from './plain-conversation';
 
 // How long the claim of a dead run looks live. Without news, a wait looks at the thread this often.
@@ -162,6 +163,57 @@ describe('a server that waits to see whether a reply crashed', () => {
       expect([...new Set(seen)]).toEqual([user]);
     },
   );
+});
+
+describe('the turn that answers after a crash runs as who sent the message it starts with', () => {
+  const as = (user: string) => ({
+    ...target,
+    ifIdle: { streamOptions: { requestContext: new RequestContext([['user', user]]) } },
+  });
+  /** Each turn that `agent` starts, as "<message> as <user>". */
+  function startsOf(agent: Agent<any, any, any>) {
+    const stream = vi.spyOn(agent, 'stream');
+    return () =>
+      stream.mock.calls.map(([signal, options]) => {
+        const user = (options as { requestContext?: RequestContext } | undefined)?.requestContext?.get('user');
+        return `${(signal as unknown as { contents: string }).contents} as ${user}`;
+      });
+  }
+
+  it.each([
+    ['Ann', 'Bob'],
+    ['Bob', 'Ann'],
+  ])('when %s and then %s sent one on the same server', async (first, second) => {
+    const chat = new Conversation();
+    const agent = chat.server('A');
+    const starts = startsOf(agent);
+    await crashedReply(chat);
+
+    await agent.sendMessage(`from ${first}`, as(first)).accepted;
+    await agent.sendMessage(`from ${second}`, as(second)).accepted;
+
+    await expect.poll(() => chat.prompts.join(), SOON).toContain(`from ${second}`);
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    expect(starts()).toEqual([`from ${first} as ${first}`]);
+  });
+
+  it.each(['is there', 'is gone'] as const)('when the server of the first message %s', async fate => {
+    const chat = new Conversation();
+    const [b, c] = [chat.server('B'), chat.server('C')];
+    const [startsOnB, startsOnC] = [startsOf(b), startsOf(c)];
+    await crashedReply(chat);
+
+    await b.sendMessage('from Ann', as('Ann')).accepted;
+    await c.sendMessage('from Bob', as('Bob')).accepted;
+    if (fate === 'is gone') await instances[0]!.shutdown();
+
+    const answered = () => ['from Ann', 'from Bob'].every(text => chat.prompts.join().includes(text));
+    await expect.poll(answered, SOON).toBe(true);
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    for (const start of startsOnB()) expect(start).toBe('from Ann as Ann');
+    for (const start of startsOnC()) expect(start).toBe('from Bob as Bob');
+    expect(chat.calls).toHaveLength(1);
+  });
 });
 
 describe('a message from another server to a reply that is alive', () => {
