@@ -11186,10 +11186,10 @@ export class Agent<
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
-    const { expectedRunId, localOnly } = options;
+    const { expectedRunId, localOnly, clearPendingSignals } = options;
     if (expectedRunId !== undefined && !localOnly) {
       const isOnThread = agentThreadStreamRuntime.getActiveThreadRunId(options, this.getPubSub()) === expectedRunId;
-      if (isOnThread) await this.__endParkedPlainRun(expectedRunId);
+      if (isOnThread) await this.__endParkedPlainRun(expectedRunId, clearPendingSignals);
     }
     const { stopped, pending } = this.#stopThread(options);
     return pending ?? stopped;
@@ -11305,13 +11305,7 @@ export class Agent<
     const runId = isParked ? expectedRunId : await hold.parkedRun();
     if (!runId || (expectedRunId !== undefined && expectedRunId !== runId)) return undefined;
 
-    const { store } = hold.signalsStore;
-    const cancelled = await this.#closeParkedPlainRun(runId, hold, { threadId, resourceId }, async () => {
-      if (!clearPendingSignals) return;
-      const waiting = await store.listPendingSignals({ threadId });
-      // A run that took the thread over meanwhile keeps what was sent to it.
-      await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id), forRunId: runId });
-    });
+    const cancelled = await this.#closeParkedPlainRun(runId, hold, { threadId, resourceId }, clearPendingSignals);
     // Its own server was faster, or an approval was. Then it works again, or still waits for the thread.
     if (!cancelled) return this.#requestStopAcknowledged(runId);
 
@@ -11329,14 +11323,14 @@ export class Agent<
 
   /**
    * Gives back the thread of a parked plain run, under the run's claim, so that no approval gets in between.
-   * `beforeRelease` is skipped when the run is not parked any more. Resolves `false` while an approval has the run.
-   * Rejects when the run may still be approved, and it keeps its thread then.
+   * With `clearPendingSignals`, what waits is deleted before another run can have the thread. Resolves `false` while an
+   * approval has the run. Rejects when the run may still be approved, and it keeps its thread then.
    */
   async #closeParkedPlainRun(
     runId: string,
     hold: ThreadHold,
     target: { resourceId?: string; threadId: string } | undefined,
-    beforeRelease?: () => Promise<unknown>,
+    clearPendingSignals = false,
   ): Promise<boolean> {
     const engine = this.#plainEngine();
     let fence: ExecutionFence;
@@ -11354,26 +11348,35 @@ export class Agent<
       parkedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
       const isDeleted = await this.#deleteAbortedSuspendedRun(runId, undefined, target);
       if (!isDeleted) throw new Error(`Could not delete the snapshot of run ${runId}, so it is still parked`);
-      await beforeRelease?.();
+      if (!clearPendingSignals || !hold.signalsStore) return;
+
+      const { store, threadId } = hold.signalsStore;
+      const waiting = await store.listPendingSignals({ threadId });
+      // A run that took the thread over meanwhile keeps what was sent to it.
+      await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id), forRunId: runId });
     });
   }
 
   /** @internal Ends a plain run parked here in storage, before it is released here. When that fails, it stays parked. */
-  async __endParkedPlainRun(runId: string): Promise<void> {
+  async __endParkedPlainRun(runId: string, clearPendingSignals?: boolean): Promise<void> {
     const isParked = agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
-    if (isParked && !this.__hasDurableExecution()) await this.__closeParkedRunSignals(runId);
+    if (!isParked || this.__hasDurableExecution()) return;
+
+    const target = agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub());
+    await this.#cancelParkedRunHeldHere(runId, target, clearPendingSignals);
   }
 
   /** For a parked run that a stop ends here. An approval on another server that was faster is stopped there. */
   #cancelParkedRunHeldHere(
     runId: string,
     target: { resourceId?: string; threadId: string } | undefined,
+    clearPendingSignals?: boolean,
   ): Promise<boolean> | undefined {
     const hold = this.#engine().durable ? undefined : agentThreadStreamRuntime.holdOfRun(runId, this.getPubSub());
     if (!hold?.signalsStore) return this.#closeParkedRunSignals(runId);
 
     const cancel = async () => {
-      const cancelled = await this.#closeParkedPlainRun(runId, hold, target);
+      const cancelled = await this.#closeParkedPlainRun(runId, hold, target, clearPendingSignals);
       if (!cancelled) await this.requestRemoteAbort(runId);
       return cancelled;
     };

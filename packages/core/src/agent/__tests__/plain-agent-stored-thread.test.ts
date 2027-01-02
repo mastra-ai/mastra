@@ -1359,6 +1359,30 @@ describe('a stop of a plain reply', () => {
     expect(await asked[0]!.cancelled).toEqual([]);
   }, 30_000);
 
+  it.each(['its own server', 'another server'] as const)(
+    'for a named run deletes the cleared queue before another run can have the thread, from %s',
+    async from => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const { runId } = await askToPay(a);
+      await a.queueMessage('later', target).accepted;
+      const store = chat.storage.stores.memory!;
+      const close = store.closeSignalRun.bind(store);
+      const waiting: number[] = [];
+      vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+        waiting.push((await store.listPendingSignals({ threadId: memory.thread })).length);
+        return close(args);
+      });
+
+      const agent = from === 'its own server' ? a : b;
+      expect(await stopOn(agent, { expectedRunId: runId, clearPendingSignals: true })).toBe(true);
+
+      expect(waiting[0]).toBe(0);
+      expect(chat.calls).toEqual(['A: pay']);
+    },
+    30_000,
+  );
+
   // Otherwise the approval would still run the tool after a stop that was reported as done.
   describe.each(['deleted', 'read'] as const)('of a reply whose approval cannot be %s', failure => {
     const ways = {
