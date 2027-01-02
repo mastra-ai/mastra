@@ -35,10 +35,6 @@ type Story = StoryObj<typeof CreateButton>;
 
 export const Default: Story = {};
 
-export const Primary: Story = {
-  args: { variant: 'primary' },
-};
-
 export const Disabled: Story = {
   args: { disabled: true },
   parameters: {

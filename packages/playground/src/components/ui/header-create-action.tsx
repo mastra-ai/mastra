@@ -12,7 +12,7 @@ export interface HeaderCreateActionProps {
 export function HeaderCreateAction({ href, tooltip, children }: HeaderCreateActionProps) {
   const { Link } = useLinkComponent();
   return (
-    <CreateButton render={<Link href={href} />} tooltip={tooltip} variant="ghost" size="sm">
+    <CreateButton render={<Link href={href} />} tooltip={tooltip}>
       {children}
     </CreateButton>
   );

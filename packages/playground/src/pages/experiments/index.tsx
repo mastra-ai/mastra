@@ -1,5 +1,5 @@
 import type { DatasetExperiment, DatasetRecord } from '@mastra/client-js';
-import { Button } from '@mastra/playground-ui/components/Button';
+import { CreateButton } from '@mastra/playground-ui/components/Button';
 import {
   ExperimentsList,
   ExperimentsPageError,
@@ -11,7 +11,6 @@ import {
   NoExperimentsInfo,
 } from '@mastra/playground-ui/domains/experiments';
 import type { ExperimentsFilters, ExperimentsSortKey } from '@mastra/playground-ui/domains/experiments';
-import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { useDatasetMutations, useAllDatasets } from '@mastra/react/hooks/datasets';
@@ -169,9 +168,9 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
 
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
   const runButton = (
-    <Button variant="primary" size="sm" icon={<IconPlusMedium />} onClick={onRunExperiment}>
+    <CreateButton tooltip="Run a new experiment" onClick={onRunExperiment}>
       New experiment
-    </Button>
+    </CreateButton>
   );
   const toolbar = (
     <ExperimentsPageToolbar
