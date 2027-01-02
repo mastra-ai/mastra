@@ -6,16 +6,11 @@ import { ConsoleLogger } from 'chat';
 
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
 import { createAccountLinkingRoutes } from '../account-linking.js';
-import {
-  channelAgentTools,
-  createPullRequestAnnouncer,
-  FACTORY_REPLY_OPTIONS,
-  factoryReplyInstructions,
-} from '../agent-tools.js';
+import { channelAgentTools, createPullRequestAnnouncer, FACTORY_REPLY_OPTIONS } from '../agent-tools.js';
 import { createChannelsConfig } from '../handlers.js';
 import type { ChannelPlatform } from '../platform.js';
 import { channelRunErrorCard } from '../run-error-card.js';
-import { GatewayDiscordAdapter } from './adapter.js';
+import { GatewayDiscordAdapter, typedText } from './adapter.js';
 import { DISCORD_ACCOUNT_SCOPE, discordSignIn } from './sign-in.js';
 
 /** How runs show in a Discord thread, and whether this process connects to Discord (`gateway`). */
@@ -46,22 +41,11 @@ export interface DiscordIntegrationConfig {
   adapterOptions?: DiscordAdapterOptions;
 }
 
-const DISCORD_REPLY_OPTIONS = {
-  ...FACTORY_REPLY_OPTIONS,
-  replyMode: {
-    instructions: (options: { canReply: boolean }) => [
-      ...factoryReplyInstructions(options),
-      'Keep each reply under 1,700 characters: Discord cuts messages at 2,000.',
-    ],
-  },
-  formatError: channelRunErrorCard,
-};
-
 const discordPlatform: ChannelPlatform = {
   id: 'discord',
   name: 'Discord',
   accountScope: () => DISCORD_ACCOUNT_SCOPE,
-  typedText: message => message.text.replace(/<@[!&]?\d+>/g, ' ').trim(),
+  typedText: message => typedText(message.text),
   muteReactions: { muted: '🔇', unmuted: '🔊' },
 };
 
@@ -88,7 +72,7 @@ export class DiscordIntegration implements FactoryIntegration {
     this.#applicationId = applicationId;
     this.#botToken = botToken;
     this.#clientSecret = clientSecret;
-    this.#adapterOptions = { ...DISCORD_REPLY_OPTIONS, ...adapterOptions };
+    this.#adapterOptions = { ...FACTORY_REPLY_OPTIONS, formatError: channelRunErrorCard, ...adapterOptions };
     this.processors = { output: [createPullRequestAnnouncer({ channels: this.#channels })] };
   }
 

@@ -6693,9 +6693,15 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "type": "string"
           }
         },
-        "discord": {
-          "type": "boolean",
-          "const": true
+        "chatPlatforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "slack",
+              "discord"
+            ]
+          }
         },
         "owners": {
           "type": "array",

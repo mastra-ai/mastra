@@ -173,12 +173,21 @@ describe('session filters', () => {
     const rows = [userRow('web'), userRow('discord', {}, { branch: 'discord/1298' })];
 
     expect(sessionIds(rows, { source: 'discord' })).toEqual(['discord']);
-    expect(listed(rows, { source: 'user' }).discord).toBe(true);
-    expect(listed([userRow('web')]).discord).toBeUndefined();
     expect(sessionIds(rows, { source: 'user' })).toEqual(['web']);
     expect(listed(rows, { groupBy: 'board' }).groups.map(group => group.key)).toEqual(
       expect.arrayContaining(['discord', 'user']),
     );
+  });
+
+  it.each([
+    { started: [], platforms: [] },
+    { started: ['slack'], platforms: ['slack'] },
+    { started: ['discord'], platforms: ['discord'] },
+    { started: ['discord', 'slack'], platforms: ['slack', 'discord'] },
+  ])('names the chat platforms sessions started on, whatever the filters: $started', ({ started, platforms }) => {
+    const rows = [userRow('web'), ...started.map(platform => userRow(platform, {}, { branch: `${platform}/1298` }))];
+
+    expect(listed(rows, { source: 'user' }).chatPlatforms).toEqual(platforms);
   });
 
   it('refuses a source that is neither a board, user nor slack', () => {

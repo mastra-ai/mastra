@@ -4,6 +4,7 @@
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 
 import type { ModelPack } from '../model-packs.js';
+import type { ChatPlatform } from '../work-item-branch.js';
 
 export interface FactoryUserSessionOwner {
   id: string;
@@ -46,7 +47,7 @@ export interface FactoryUserSession {
 }
 
 /** Why a session the viewer doesn't own keeps its owner. */
-export type SessionOwnershipLock = 'card' | 'slack-thread' | 'discord-thread' | 'side-session';
+export type SessionOwnershipLock = 'card' | `${ChatPlatform}-thread` | 'side-session';
 
 /**
  * Where a Factory's sessions and runs get their model and credentials: `factory` uses the organization's for both,

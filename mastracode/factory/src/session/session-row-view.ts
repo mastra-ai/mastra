@@ -1,4 +1,5 @@
 import {
+  CHAT_PLATFORMS,
   chatPlatformOf,
   SESSION_ROW_ALL_OWNERS,
   SESSION_ROW_MY_SESSIONS,
@@ -141,7 +142,7 @@ export function sessionRowsView(
     boards: [...new Set(rows.flatMap(row => (row.board === undefined ? [] : [row.board])))].toSorted((a, b) =>
       a.localeCompare(b),
     ),
-    ...(rows.some(row => chatPlatformOf(row.session.branch) === 'discord') ? { discord: true } : {}),
+    chatPlatforms: CHAT_PLATFORMS.filter(platform => rows.some(row => chatPlatformOf(row.session.branch) === platform)),
     owners: [...owners.values()].toSorted((a, b) => a.userId.localeCompare(b.userId)),
   };
 }

@@ -23,6 +23,7 @@ import type { ModelCredentialsStorage } from '../../../storage/domains/credentia
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import { GithubIntegration } from '../../github/integration.js';
 import { DiscordIntegration } from './integration.js';
+import type { DiscordAdapterOptions } from './integration.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -38,10 +39,16 @@ const STRANGER = '199';
 /** As long as a real provider's. With a short id, every button here would fit. */
 const LONG_CALL_ID = `call_${'x'.repeat(25)}`;
 const LONG_COMMAND = 'pnpm --filter ./packages/database migrate --environment production';
+const LONG_REPLY = Array.from({ length: 200 }, (_, i) => `- finding ${1000 + i} of the run`).join('\n');
 
 /** Everything the bot sent to Discord. */
 const discord = {
-  posts: [] as Array<{ channel: string; body: string }>,
+  /** Posts and edits. */
+  posts: [] as Array<{ channel: string; id: string; body: string }>,
+  /** The latest body of each message that isn't deleted. */
+  messages: new Map<string, string>(),
+  /** Messages it opened a thread on. */
+  threads: [] as string[],
   reactions: [] as string[],
   exchanges: 0,
   threadsAllowed: true,
@@ -50,21 +57,34 @@ const discord = {
 const API = 'https://discord.com/api/v10';
 let posted = 0;
 const recordPost = async ({ params, request }: { params: Record<string, unknown>; request: Request }) => {
-  discord.posts.push({ channel: String(params.channel), body: await request.text() });
-  return HttpResponse.json({ id: String(8000 + ++posted) });
+  const body = await request.text();
+  // An edit names its message.
+  const id = String(params.message ?? 8000 + ++posted);
+  discord.posts.push({ channel: String(params.channel), id, body });
+  discord.messages.set(id, body);
+  return HttpResponse.json({ id });
 };
+/** What the messages the bot has in Discord say, in order. */
+const shownTexts = () => [...discord.messages.values()].map(body => JSON.parse(body).content as string);
 /** Discord's HTTP API. A sign-in code is the id of the user who approved it, and so is their token. */
 const discordApi = setupServer(
   http.post(`${API}/channels/:channel/messages`, recordPost),
   http.patch(`${API}/channels/:channel/messages/:message`, recordPost),
+  http.delete(`${API}/channels/:channel/messages/:message`, ({ params }) =>
+    discord.messages.delete(String(params.message))
+      ? new HttpResponse(null, { status: 204 })
+      : HttpResponse.json({ code: 10008, message: 'Unknown Message' }, { status: 404 }),
+  ),
   http.get(`${API}/channels/:channel/messages`, () => HttpResponse.json([])),
   http.get(`${API}/channels/:channel`, ({ params }) => HttpResponse.json({ id: params.channel, parent_id: CHANNEL })),
   http.post(`${API}/channels/:channel/typing`, () => new HttpResponse(null, { status: 204 })),
-  http.post(`${API}/channels/:channel/messages/:message/threads`, ({ params }) =>
-    discord.threadsAllowed
-      ? HttpResponse.json({ id: params.message, name: 'Thread' })
-      : HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 }),
-  ),
+  http.post(`${API}/channels/:channel/messages/:message/threads`, ({ params }) => {
+    if (!discord.threadsAllowed) {
+      return HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 });
+    }
+    discord.threads.push(String(params.message));
+    return HttpResponse.json({ id: params.message, name: 'Thread' });
+  }),
   http.put(`${API}/channels/:channel/messages/:message/reactions/:emoji/@me`, ({ params }) => {
     discord.reactions.push(`${params.emoji} on ${params.message}`);
     return new HttpResponse(null, { status: 204 });
@@ -124,7 +144,14 @@ beforeAll(() =>
 );
 afterAll(() => discordApi.close());
 beforeEach(() => {
-  Object.assign(discord, { posts: [], reactions: [], exchanges: 0, threadsAllowed: true });
+  Object.assign(discord, {
+    posts: [],
+    messages: new Map(),
+    threads: [],
+    reactions: [],
+    exchanges: 0,
+    threadsAllowed: true,
+  });
   vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
@@ -133,12 +160,13 @@ beforeEach(() => {
   vi.stubEnv('OPENAI_API_KEY', 'sk-test');
 });
 afterEach(() => {
+  discordApi.resetHandlers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
 /** A real Factory with the real Discord adapter. Only the model, Discord's HTTP API and its Gateway socket are fake. */
-async function boot() {
+async function boot(adapterOptions?: DiscordAdapterOptions) {
   let gateway: Client | undefined;
   vi.spyOn(Client.prototype, 'login').mockImplementation(async function (this: Client) {
     this.user = { id: APP } as Client['user'];
@@ -166,7 +194,7 @@ async function boot() {
   llm.on(
     { ...says('tell me everything'), hasToolResult: false },
     {
-      toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: 'long '.repeat(600) }) }],
+      toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: LONG_REPLY }) }],
     },
   );
   llm.onMessage(/.*/, { content: 'Done.' });
@@ -189,7 +217,12 @@ async function boot() {
     mcp: false,
     integrations: [
       github,
-      new DiscordIntegration({ applicationId: APP, botToken: 'bot-token', clientSecret: 'client-secret' }),
+      new DiscordIntegration({
+        applicationId: APP,
+        botToken: 'bot-token',
+        clientSecret: 'client-secret',
+        adapterOptions,
+      }),
     ],
     sandbox: () => new NoopSandbox(),
     stateSecret: STATE_SECRET,
@@ -272,15 +305,22 @@ async function boot() {
     channel: { id: dm ?? thread ?? CHANNEL, type: thread ? 11 : 0, parentId: CHANNEL, isThread: () => !!thread },
   });
   let messages = 5000;
-  /** Send a message, returning its id. Discord gives the thread a mention opens that same id. */
-  const say = (user: string, content: string, where: { thread?: string; dm?: string } = {}) => {
+  /**
+   * Send a message, returning its id. Discord gives the thread a mention opens that same id.
+   * `pings` is a reply to the bot, which mentions it without saying so in the text.
+   */
+  const say = (
+    user: string,
+    content: string,
+    { pings, ...where }: { thread?: string; dm?: string; pings?: boolean } = {},
+  ) => {
     const id = String(++messages);
     gateway!.emit(Events.MessageCreate, {
       ...place(where),
       id,
       content,
       author: { id: user, username: `user${user}`, bot: false },
-      mentions: { has: () => content.includes(`<@${APP}>`), roles: new Map(), everyone: false },
+      mentions: { has: () => pings || content.includes(`<@${APP}>`), roles: new Map(), everyone: false },
       attachments: new Map(),
       createdAt: new Date(),
       editedAt: null,
@@ -293,15 +333,15 @@ async function boot() {
     const customId = JSON.parse(card.body)
       .components.flatMap((row: { components: Array<{ custom_id: string }> }) => row.components)
       .find((button: { custom_id: string }) => button.custom_id.startsWith(action)).custom_id;
-    press(user, customId, where);
+    press(user, customId, where, card.id);
   };
-  const press = (user: string, customId: string, where: { thread?: string; dm?: string } = {}) => {
+  const press = (user: string, customId: string, where: { thread?: string; dm?: string } = {}, messageId = '8999') => {
     gateway!.emit(Events.InteractionCreate, {
       ...place(where),
       id: String(++messages),
       type: 3,
       customId,
-      message: { id: '8999' },
+      message: { id: messageId },
       user: { id: user, username: `user${user}`, bot: false },
       appPermissions: { bitfield: 0n },
       entitlements: [],
@@ -386,7 +426,6 @@ describe('talking to the agent on Discord', () => {
     const thread = factory.say(ADA, `${BOT} summarize the forecast`);
     await factory.ran('summarize the forecast');
     await factory.wasPosted('Done.', thread);
-    expect(factory.heard('Keep each reply under 1,700 characters')).toBe(true);
     const { thread: stored, session } = await factory.sessionOf(threadId(thread));
     expect(session).toMatchObject({
       branch: `discord/${thread}`,
@@ -444,6 +483,23 @@ describe('talking to the agent on Discord', () => {
 
     factory.click(ADA, 'tool_approve', { thread });
     await vi.waitFor(() => expect(factory.deploys).toHaveLength(1), { timeout: 20_000 });
+  });
+
+  it.each([
+    ['tool_approve', 'Approved by'],
+    ['tool_deny', 'Denied by'],
+  ])('replaces the card and its buttons once answered with %s', async (action, answer) => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} deploy it`);
+    const card = await factory.wasPosted('tool_approve:call_1', thread);
+
+    factory.click(ADA, action, { thread });
+    await factory.wasPosted(answer);
+    // Discord keeps what an edit leaves out.
+    const shown = discord.messages.get(card.id)!;
+    expect(shown).toContain(answer);
+    expect(JSON.parse(shown)).toMatchObject({ embeds: [], components: [] });
   });
 
   it('keeps what tells a late click apart on approval buttons it shortens', async () => {
@@ -530,19 +586,215 @@ describe('talking to the agent on Discord', () => {
     await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
     factory.say(ADA, 'just us talking', { thread });
     await settle();
-    const unmute = factory.say(ADA, `${BOT} unmute`, { thread });
+    const unmute = factory.say(ADA, 'unmute', { thread, pings: true });
     await vi.waitFor(() => expect(discord.reactions).toContain(`🔊 on ${unmute}`));
     factory.say(ADA, 'back to work', { thread });
     await factory.ran('back to work');
     expect(factory.heard('just us talking')).toBe(false);
   });
 
-  it('still posts a reply that is over the limit, cut to it', async () => {
+  it('opens no thread for a mute or unmute in a channel', async () => {
     const factory = await boot();
+    factory.say(ADA, `${BOT} mute`);
+    factory.say(ADA, `${BOT} Unmute.`);
+    const mention = factory.say(ADA, `${BOT} mute the alerts`);
+    await factory.wasPosted('Connect your Discord account', mention);
+    expect(discord.threads).toEqual([mention]);
+  });
+
+  it('keeps headings, showing the levels Discord lacks as its smallest one', async () => {
+    const { adapter } = await boot();
+    const markdown = '# One\n\n## Two\n\n### Three\n\n##### Five\n\n```sh\n# a comment\n```';
+    await adapter.postMessage(threadId('5000'), { markdown });
+    expect(JSON.parse(discord.posts.at(-1)!.body).content).toBe(markdown.replace('#####', '###'));
+  });
+
+  it.each([
+    ['posts', undefined],
+    ['streams', { streaming: true } as const],
+  ])('%s a long reply whole, as several messages with the session link in the last', async (_how, options) => {
+    const factory = await boot(options);
     await factory.connect('ada', ADA);
     const thread = factory.say(ADA, `${BOT} tell me everything`);
-    const { body } = await factory.wasPosted('long long', thread);
-    expect(JSON.parse(body).content).toHaveLength(2000);
+    await factory.wasPosted('https://factory.example/', thread);
+    // The run ends with a message of its own.
+    await factory.wasPosted('Done.', thread);
+    const contents = shownTexts().filter(content => content !== 'Done.');
+    expect(contents.length).toBeGreaterThan(1);
+    expect(contents.every(content => content.length <= 2000)).toBe(true);
+    expect(contents.join('\n')).toMatch(new RegExp(`^${LONG_REPLY}\\s+\\[.+\\]\\(https://factory\\.example/\\S+\\)$`));
+  });
+
+  it('sends the text of a long reply as it is, whatever the backticks in it', async () => {
+    const { adapter } = await boot();
+    const markdown = `- a stray \\\` and \`@scope/pkg\`\n${LONG_REPLY}`;
+    await adapter.postMessage(threadId('5000'), { markdown });
+    const contents = discord.posts.map(({ body }) => JSON.parse(body).content);
+    expect(contents.join('\n')).toBe(`- a stray \` and \`@scope/pkg\`\n${LONG_REPLY}`);
+  });
+
+  it('sends what is left of a text that starts with too many spaces, once and with its files', async () => {
+    const { adapter } = await boot();
+    const files = [{ filename: 'plan.txt', data: Buffer.from('the plan') }];
+    await adapter.postMessage(threadId('5000'), { raw: `${' '.repeat(3000)}hello`, files } as never);
+    expect(discord.posts).toHaveLength(1);
+    expect(discord.posts[0]!.body).toContain('hello');
+    expect(discord.posts[0]!.body).toContain('plan.txt');
+  });
+
+  it('deletes every message of a long reply, even when someone already deleted one', async () => {
+    const { adapter } = await boot();
+    const sent = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+    discord.messages.delete(sent.id.split(',')[0]!);
+    expect(shownTexts()).not.toEqual([]);
+    await expect(adapter.deleteMessage(threadId('5000'), sent.id)).rejects.toThrow('Unknown Message');
+    await vi.waitFor(() => expect(shownTexts()).toEqual([]));
+  });
+
+  describe('streaming a reply', () => {
+    /** Chunks that arrive some seconds apart, on a clock that doesn't make the test wait. */
+    async function* written(chunks: string[] = LONG_REPLY.match(/(?:.*\n?){1,20}/g)!, seconds = 2) {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => void vi.useRealTimers());
+      for (const chunk of chunks) {
+        vi.setSystemTime(Date.now() + seconds * 1000);
+        yield chunk;
+      }
+    }
+
+    it('updates at most every 1.5 seconds', async () => {
+      const { adapter } = await boot();
+      await adapter.stream!(threadId('5000'), written([...'abcdefghij'], 1));
+      // One for every second chunk.
+      expect(discord.posts.map(({ body }) => JSON.parse(body).content)).toEqual([
+        'ab',
+        'abcd',
+        'abcdef',
+        'abcdefgh',
+        'abcdefghij',
+      ]);
+    });
+
+    it('fills one message after the other, and edits them as one', async () => {
+      const { adapter } = await boot();
+      const sent = await adapter.stream!(threadId('5000'), written());
+      const ids = [...discord.messages.keys()];
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+      expect(ids.length).toBeGreaterThan(1);
+      expect(sent!.id).toBe(ids.join(','));
+      expect(discord.posts.length).toBeGreaterThan(ids.length);
+      // A full message isn't touched again.
+      const order = discord.posts.map(({ id }) => id);
+      expect(order).toEqual(order.toSorted());
+
+      await adapter.editMessage(threadId('5000'), sent!.id, { markdown: `${LONG_REPLY}\nThe end.` });
+      expect(shownTexts().join('\n')).toBe(`${LONG_REPLY}\nThe end.`);
+      await adapter.editMessage(threadId('5000'), sent!.id, { markdown: 'Short.' });
+      expect(shownTexts()).toEqual(['Short.']);
+    });
+
+    it('makes up for an update that fails', async () => {
+      const { adapter } = await boot();
+      let edits = 0;
+      discordApi.use(
+        http.patch(`${API}/channels/:channel/messages/:message`, () =>
+          ++edits === 1 ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
+        ),
+      );
+      await adapter.stream!(threadId('5000'), written());
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+    });
+
+    it('tries a short reply, which is only posted at the end, twice before it throws', async () => {
+      const { adapter } = await boot();
+      let failures = 1;
+      discordApi.use(
+        http.post(`${API}/channels/:channel/messages`, () =>
+          failures-- > 0 ? HttpResponse.json({ message: 'Internal error' }, { status: 500 }) : undefined,
+        ),
+      );
+      await adapter.stream!(threadId('5000'), written(['All good.'], 1));
+      expect(shownTexts()).toEqual(['All good.']);
+
+      // The caller then knows that Discord doesn't show it.
+      failures = 2;
+      await expect(adapter.stream!(threadId('5000'), written(['All good.'], 1))).rejects.toThrow('500');
+      expect(shownTexts()).toEqual(['All good.']);
+    });
+
+    it('posts nothing for a reply without text, and says so', async () => {
+      const { adapter } = await boot();
+      async function* blank() {
+        yield ' \n';
+      }
+      await expect(adapter.stream!(threadId('5000'), blank())).rejects.toThrow('no text');
+      expect(discord.posts).toEqual([]);
+    });
+  });
+
+  describe('when Discord asks to slow down between the messages of a reply', () => {
+    /** Answers these posts with a 429, counting from 1. */
+    const limitPosts = (limited: number[], retryAfter: number) => {
+      let posts = 0;
+      discordApi.use(
+        http.post(`${API}/channels/:channel/messages`, () =>
+          limited.includes(++posts)
+            ? HttpResponse.json({ message: 'You are being rate limited.', retry_after: retryAfter }, { status: 429 })
+            : undefined,
+        ),
+      );
+    };
+    const files = [{ filename: 'plan.txt', data: Buffer.from('the plan') }];
+
+    it('waits and goes on, with files on the last message only', async () => {
+      const { adapter } = await boot();
+      limitPosts([2], 0.05);
+      const sent = await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY, files } as never);
+      const bodies = discord.posts.map(({ body }) => body);
+      expect(bodies.length).toBeGreaterThan(1);
+      expect(bodies.map(body => body.includes('plan.txt'))).toEqual(bodies.map((_, i) => i === bodies.length - 1));
+      for (const line of LONG_REPLY.split('\n')) expect(bodies.filter(body => body.includes(line))).toHaveLength(1);
+      expect(sent.id).toBe([...discord.messages.keys()].join(','));
+    });
+
+    it('gives up at once on a long wait before the first message', async () => {
+      const { adapter } = await boot();
+      limitPosts([1], 600);
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      expect(discord.posts).toEqual([]);
+    });
+
+    it('goes on where it stopped when a later message fails once', async () => {
+      const { adapter } = await boot();
+      limitPosts([2], 600);
+      await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+      expect(shownTexts().join('\n')).toBe(LONG_REPLY);
+      expect(discord.posts).toHaveLength(discord.messages.size);
+    });
+
+    it('takes back what it sent when a later message fails twice, so that a retry posts the reply once', async () => {
+      const { adapter } = await boot();
+      limitPosts([2, 3], 600);
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      expect(discord.posts).toHaveLength(1);
+
+      await adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY });
+      await vi.waitFor(() => expect(shownTexts().join('\n')).toBe(LONG_REPLY));
+    });
+
+    it('throws the error of the post even while Discord leaves the deletes unanswered', async () => {
+      const { adapter } = await boot();
+      limitPosts([2, 3], 600);
+      let deletes = 0;
+      discordApi.use(
+        http.delete(`${API}/channels/:channel/messages/:message`, () => {
+          deletes++;
+          return new Promise<never>(() => {});
+        }),
+      );
+      await expect(adapter.postMessage(threadId('5000'), { markdown: LONG_REPLY })).rejects.toThrow('429');
+      await vi.waitFor(() => expect(deletes).toBe(1));
+    });
   });
 
   it('answers in the channel, as one session, when it may not open threads', async () => {
@@ -568,6 +820,11 @@ describe('talking to the agent on Discord', () => {
     expect(factory.heard(CONTINUE_RUN_MESSAGE)).toBe(false);
     factory.press(ADA, encodeDiscordCustomId(CONTINUE_RUN_ACTION_ID));
     await factory.ran(CONTINUE_RUN_MESSAGE);
+
+    const mute = factory.say(ADA, `${BOT} mute`);
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
+    const unmute = factory.say(ADA, 'unmute', { pings: true });
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔊 on ${unmute}`));
   });
 
   it('ignores the word "@bot", which may name another app', async () => {
