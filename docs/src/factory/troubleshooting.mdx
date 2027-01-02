@@ -70,7 +70,11 @@ For Linear, confirm the issue is active in the intended project or team. Check w
 
 After correcting the settings, create a new issue to verify that new issues sync. Match its title, number, and source link in Factory.
 
-With [health metrics](/configure/metrics#intake) on, `mastra_factory_intake_events_total{outcome=error}` shows events that reached Factory and failed, and `mastra_factory_intake_replayed_total` shows GitHub pull request events that only arrived through reconciliation.
+With [health metrics](/configure/metrics#intake) on, `mastra_factory_intake_events_total{outcome=error}` shows events that reached Factory and failed, and `mastra_factory_intake_replayed_total` counts changes committed through GitHub discovery. A repair doesn't prove that a webhook was lost.
+
+If deliveries succeed but Factory creates no card, check the [worker allowlist](/deployment#run-intake-workers), shared storage and encryption keys. Check whether the source was disconnected or reassigned after delivery. Don't replay an import to fix a stopped worker.
+
+On a trusted local Studio instance, inspect `factory-intake` and `factory-intake-discovery` for run outcomes. Authenticated Factory deployments restrict access because runs can span organizations. You can't manually start these workflows through the API. Factory retains the newest 288 terminal runs per workflow and protects active and recoverable runs. After three unsuccessful launches, Factory quarantines the delivery so later observations can proceed. Correct the underlying error and request redelivery from the provider. Factory retains quarantined payloads for seven days. Completed delivery payloads are cleared and duplicate receipts expire after seven days. This isn't an exactly-once delivery guarantee.
 
 ## Linear connection or intake fails
 

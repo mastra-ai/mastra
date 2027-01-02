@@ -99,7 +99,7 @@ Use these variables with the storage module and import shown above to connect Fa
 
 ## Other storage providers
 
-A Factory adapter connects a Mastra runtime store to the collection and transaction APIs required by `FactoryStorage`. Use `PgFactoryStorage` or `LibSQLFactoryStorage` as an example when adding another backend.
+A Factory adapter connects a Mastra runtime store to the collection and transaction APIs required by `FactoryStorage`. For intake, the workflow store must support conditional run deletion and return `true` from `supportsGuardedRunDeletes()`. Otherwise, Factory fails to start. Use `PgFactoryStorage` or `LibSQLFactoryStorage` as an example when adding another backend.
 
 See the [Mastra storage guide](https://mastra.ai/docs/storage) for runtime providers and the [Factory storage source](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/storage/factory-storage.ts) for the adapter contract.
 
