@@ -215,6 +215,58 @@ async function captureDependenciesToOptimize(
     });
   }
 
+  // #tools is a generated dependency, we don't want our analyzer to handle it
+  const dynamicImports = output.dynamicImports.filter(d => !DEPS_TO_IGNORE.includes(d));
+  if (dynamicImports.length) {
+    for (const dynamicImport of dynamicImports) {
+      if (!depsToOptimize.has(dynamicImport) && isBareModuleSpecifier(dynamicImport)) {
+        // Try to resolve version for dynamic imports as well
+        const pkgName = getPackageName(dynamicImport);
+        let version: string | undefined;
+        let packageSpec: string | undefined;
+        let rootPath: string | null = null;
+
+        if (pkgName) {
+          const metadata = await getPackageMetadata(dynamicImport, entryRootPath);
+          rootPath = metadata.rootPath;
+          version = metadata.version;
+          packageSpec = metadata.packageSpec;
+        }
+
+        const importers = dynamicImporters.get(dynamicImport) ?? [];
+        if (pkgName && !rootPath && !version && !packageSpec) {
+          // The bundler resolves the import from the importing file, so a package installed only there is installed.
+          for (const importer of importers) {
+            if (!isAbsolute(importer)) continue;
+            const metadata = await getPackageMetadata(dynamicImport, importer);
+            if (metadata.rootPath || metadata.version || metadata.packageSpec) {
+              ({ rootPath, version, packageSpec } = metadata);
+              break;
+            }
+          }
+        }
+
+        if (pkgName && !rootPath && !version && !packageSpec && !isUserListedExternal(dynamicImport, externals)) {
+          // Not installed: leave it out only when every importing package declares it as an optional peer.
+          const optionalPeerChecks = await Promise.all(
+            importers.map(importer => isOptionalPeerOfImporter(pkgName, importer)),
+          );
+          if (optionalPeerChecks.length && optionalPeerChecks.every(Boolean)) {
+            continue;
+          }
+        }
+
+        depsToOptimize.set(dynamicImport, {
+          exports: ['*'],
+          rootPath: rootPath ? slash(rootPath) : null,
+          isWorkspace: !!pkgName && workspaceMap.has(pkgName),
+          version,
+          packageSpec,
+        });
+      }
+    }
+  }
+
   const processedWorkspaceEntries = new Set<string>();
 
   /**
@@ -297,58 +349,6 @@ async function captureDependenciesToOptimize(
 
   if (shouldCheckTransitiveDependencies) {
     await checkTransitiveDependencies();
-  }
-
-  // #tools is a generated dependency, we don't want our analyzer to handle it
-  const dynamicImports = output.dynamicImports.filter(d => !DEPS_TO_IGNORE.includes(d));
-  if (dynamicImports.length) {
-    for (const dynamicImport of dynamicImports) {
-      if (!depsToOptimize.has(dynamicImport) && isBareModuleSpecifier(dynamicImport)) {
-        // Try to resolve version for dynamic imports as well
-        const pkgName = getPackageName(dynamicImport);
-        let version: string | undefined;
-        let packageSpec: string | undefined;
-        let rootPath: string | null = null;
-
-        if (pkgName) {
-          const metadata = await getPackageMetadata(dynamicImport, entryRootPath);
-          rootPath = metadata.rootPath;
-          version = metadata.version;
-          packageSpec = metadata.packageSpec;
-        }
-
-        const importers = dynamicImporters.get(dynamicImport) ?? [];
-        if (pkgName && !rootPath && !version && !packageSpec) {
-          // The bundler resolves the import from the importing file, so a package installed only there is installed.
-          for (const importer of importers) {
-            if (!isAbsolute(importer)) continue;
-            const metadata = await getPackageMetadata(dynamicImport, importer);
-            if (metadata.rootPath || metadata.version || metadata.packageSpec) {
-              ({ rootPath, version, packageSpec } = metadata);
-              break;
-            }
-          }
-        }
-
-        if (pkgName && !rootPath && !version && !packageSpec && !isUserListedExternal(dynamicImport, externals)) {
-          // Not installed: leave it out only when every importing package declares it as an optional peer.
-          const optionalPeerChecks = await Promise.all(
-            importers.map(importer => isOptionalPeerOfImporter(pkgName, importer)),
-          );
-          if (optionalPeerChecks.length && optionalPeerChecks.every(Boolean)) {
-            continue;
-          }
-        }
-
-        depsToOptimize.set(dynamicImport, {
-          exports: ['*'],
-          rootPath: rootPath ? slash(rootPath) : null,
-          isWorkspace: false,
-          version,
-          packageSpec,
-        });
-      }
-    }
   }
 
   return depsToOptimize;

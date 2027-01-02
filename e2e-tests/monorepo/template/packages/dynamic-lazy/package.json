@@ -1,0 +1,11 @@
+{
+  "name": "@inner/dynamic-lazy",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@inner/dynamic-leaf": "workspace:*"
+  }
+}
