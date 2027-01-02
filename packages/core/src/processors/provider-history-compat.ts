@@ -785,6 +785,37 @@ export const anthropicStripEmptySignedReasoningContent: CompatRule = {
 };
 
 /**
+ * Newer Claude models bind each signed thinking block to the system prompt,
+ * tools and messages that came before it. Replaying the block after one of
+ * those changed (e.g. an approved plan switches to a mode with other tools)
+ * is rejected with a "bound to a different conversation" 400.
+ *
+ * Drops all Anthropic reasoning, including from the trailing assistant
+ * message: a changed prefix also invalidates every later block.
+ *
+ * @see https://github.com/mastra-ai/mastra/issues/31812
+ */
+export const anthropicStripMismatchedThinking: CompatRule = {
+  name: 'anthropic-strip-mismatched-thinking',
+  errorPatterns: [/block is bound to a different conversation/i],
+  fix(messages) {
+    let mutated = false;
+
+    for (const message of messages) {
+      const parts = message.content?.parts;
+      if (message.role !== 'assistant' || !parts?.length) continue;
+
+      const kept = parts.filter(part => part.type !== 'reasoning' || !isAnthropicReasoningPart(part));
+      if (kept.length === parts.length) continue;
+      parts.splice(0, parts.length, ...kept);
+      mutated = true;
+    }
+
+    return mutated;
+  },
+};
+
+/**
  * Anthropic accepts its own thinking/reasoning history, but rejects reasoning
  * parts emitted by other providers. Strip only foreign reasoning parts at the
  * Anthropic provider boundary so persisted history remains intact and native
@@ -1253,6 +1284,7 @@ export const DEFAULT_COMPAT_RULES: CompatRule[] = [
   // valid (Claude 5.x), so it must only run when no orphaned step explains the 400.
   anthropicOrphanedThinkingStep,
   anthropicStripEmptySignedReasoningContent,
+  anthropicStripMismatchedThinking,
   anthropicStripForeignReasoningContent,
   anthropicStripForeignSignedReasoning,
   azureSystemReminderTransform,
@@ -1294,6 +1326,9 @@ export const DEFAULT_COMPAT_RULES: CompatRule[] = [
  *   Reactive (matches the "thinking blocks cannot be modified" 400), because
  *   Claude 5.x returns empty-text signed blocks as normal output and they must
  *   be replayed untouched to keep the prompt cache.
+ * - **anthropic-strip-mismatched-thinking** — drops Anthropic reasoning after
+ *   the API rejects it as "bound to a different conversation", which happens
+ *   when the system prompt, tools or earlier messages changed. Reactive.
  * - **anthropic-strip-foreign-reasoning-content** — strips non-Anthropic
  *   `reasoning` parts from assistant messages in the outbound prompt when the
  *   resolved model is Anthropic. Anthropic-native reasoning parts are kept.
