@@ -853,7 +853,15 @@ export function getPartKeys(msg: MastraDBMessage): string[] {
       } = part as typeof part & {
         createdAt?: unknown;
         updatedAt?: unknown;
+        metadata?: { mastra?: Record<string, unknown> };
       };
+      // Buffering can re-seal a part between drains. Only the stamp is invisible to the model.
+      if (rest.metadata?.mastra?.sealedAt !== undefined) {
+        const { sealedAt: _sealedAt, ...mastra } = rest.metadata.mastra;
+        rest.metadata = { ...rest.metadata, mastra };
+        if (!Object.keys(mastra).length) delete rest.metadata.mastra;
+        if (!Object.keys(rest.metadata).length) delete rest.metadata;
+      }
       identity = JSON.stringify(rest);
     }
     // Ordinal keeps identical parts within one message distinct.
