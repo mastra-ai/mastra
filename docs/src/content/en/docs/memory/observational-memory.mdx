@@ -324,6 +324,31 @@ To observe synchronously instead, set `observation.bufferTokens: false`. That tu
 
 `shareTokenBudget: true` lets message history borrow the unused part of the observation budget, so up to about 70,000 tokens of messages stay before observation starts while the log is small. It requires `observation.bufferTokens: false`. See [shared token budget](/reference/memory/observational-memory#shared-token-budget).
 
+### Match text estimates to your model
+
+If your provider consistently counts more tokens than OM, observation can start too late. Compare representative conversations first. The gap can vary with language and format, so a single multiplier may not work across your inputs.
+
+If you have a local tokenizer for your model, pass it to OM. Keep the function fast and synchronous because OM can call it many times per turn.
+
+```ts
+import { Memory } from '@mastra/memory'
+
+export function createMemory(tokenizer: { encode(text: string): number[] }) {
+  return new Memory({
+    options: {
+      observationalMemory: {
+        tokenEstimator: {
+          id: 'my-tokenizer-v1',
+          countString: text => tokenizer.encode(text).length,
+        },
+      },
+    },
+  })
+}
+```
+
+Change the ID when you change the tokenizer. See [custom text estimates](/reference/memory/observational-memory#custom-text-estimates) for cache and fallback behavior.
+
 ## Threads and cross-thread memory
 
 ### Thread scope (default)

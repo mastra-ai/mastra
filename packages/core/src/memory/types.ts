@@ -890,6 +890,14 @@ export interface ObservationalMemoryReflectionConfig {
   inputProcessors?: InputProcessorOrWorkflow[];
 }
 
+/** Estimates text tokens for Observational Memory. */
+export interface TokenEstimator {
+  /** Stable cache identifier. Change it when the counting algorithm changes. */
+  id: string;
+  /** Return a finite, non-negative count synchronously. */
+  countString(text: string): number;
+}
+
 /**
  * Configuration for Observational Memory.
  *
@@ -917,6 +925,9 @@ export interface ObservationalMemoryReflectionConfig {
  * ```
  */
 export interface ObservationalMemoryOptions {
+  /** Synchronous text token estimator. Defaults to tokenx. Not serialized. */
+  tokenEstimator?: TokenEstimator;
+
   /**
    * Enable or disable Observational Memory.
    * When omitted, defaults to `true` (enabled).

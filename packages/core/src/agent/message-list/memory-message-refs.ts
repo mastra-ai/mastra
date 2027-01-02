@@ -198,7 +198,7 @@ function withoutEstimate(metadata: Record<string, any> | undefined): Record<stri
   const estimate = mastra.tokenEstimate;
   const isFrameworkEstimate = (value: any) =>
     typeof value?.source === 'string' &&
-    /^v\d+:tokenx$/.test(value.source) &&
+    /^v\d+:(?:tokenx|custom(?::[\s\S]*)?)$/.test(value.source) &&
     typeof value.key === 'string' &&
     typeof value.tokens === 'number' &&
     typeof value.v === 'number';

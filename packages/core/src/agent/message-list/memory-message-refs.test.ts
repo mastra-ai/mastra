@@ -134,6 +134,22 @@ describe('MemoryMessageRefs', () => {
     expect(restored.messages[1]).toEqual(JSON.parse(JSON.stringify(state.messages[1])));
   });
 
+  it.each(['part', 'content', 'message'])('keeps references after custom token counting at %s level', async level => {
+    const { load } = storage();
+    const refs = new MemoryMessageRefs();
+    const state = runTranscript().serialize();
+    await refs.verify(state, load);
+    const first = state.messages[0]! as any;
+    const estimate = { v: 9, key: level, tokens: 5, source: 'v9:custom:my-tokenizer-v1' };
+    const metadata = { mastra: { tokenEstimate: estimate } };
+    if (level === 'part') first.content.parts[0].providerMetadata = metadata;
+    else if (level === 'content') first.content.metadata = metadata;
+    else first.metadata = metadata;
+    expect(isMemoryMessageRef(refs.dehydrate(state).messages[0])).toBe(true);
+    estimate.source = 'v9:customer';
+    expect(isMemoryMessageRef(refs.dehydrate(state).messages[0])).toBe(false);
+  });
+
   it('preserves client token estimates and other metadata edits', async () => {
     const { load } = storage();
     const refs = new MemoryMessageRefs();

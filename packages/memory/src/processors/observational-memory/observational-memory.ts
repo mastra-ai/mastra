@@ -442,6 +442,7 @@ type InvocationModelResolution<TModel> = {
 export class ObservationalMemory {
   private storage: MemoryStorage;
   private tokenCounter: TokenCounter;
+  private readonly hasCustomEstimator: boolean;
   private readonly liveDateHints: boolean;
   readonly scope: 'resource' | 'thread';
   /** Whether retrieval-mode observation groups are enabled. */
@@ -858,7 +859,9 @@ export class ObservationalMemory {
       }),
     };
 
+    this.hasCustomEstimator = !!config.tokenEstimator;
     this.tokenCounter = new TokenCounter({
+      tokenEstimator: config.tokenEstimator,
       model: typeof observationModel === 'string' ? observationModel : undefined,
       apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
@@ -3096,7 +3099,8 @@ ${formattedMessages}
     const removalOrder: string[] = [];
     let skipped = 0;
     let backoffTriggered = false;
-    const retentionCounter = typeof retentionFloor === 'number' ? new TokenCounter() : null;
+    const retentionCounter =
+      typeof retentionFloor === 'number' ? (this.hasCustomEstimator ? this.tokenCounter : new TokenCounter()) : null;
 
     // A transcript's token count is the sum of its per-message counts plus a fixed
     // overhead (zero when empty), so the retention check tracks the remaining

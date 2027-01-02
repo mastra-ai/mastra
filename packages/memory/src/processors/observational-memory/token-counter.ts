@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
+import type { TokenEstimator } from '@mastra/core/memory';
 import { estimateTokenCount } from 'tokenx';
 
 import { countPdfPages } from './count-pdf-pages';
@@ -31,6 +32,7 @@ export type TokenCountingApiKeys = {
 };
 
 type TokenCounterOptions = {
+  tokenEstimator?: TokenEstimator;
   model?: string | TokenCounterModelContext;
   /** Keys for provider token-count endpoints. A key set here is used instead of the provider's env var. */
   apiKeys?: TokenCountingApiKeys;
@@ -180,9 +182,7 @@ function buildEstimateKey(kind: string, text: string): string {
   return `${kind}:${payloadHash}`;
 }
 
-function resolveEstimatorId(): string {
-  return 'tokenx';
-}
+const warnedEstimators = new Set<string>();
 
 const ATTACHMENT_CONTENT_PART_TYPES = new Set(['image', 'image-data', 'media', 'audio', 'file-data']);
 
@@ -1447,14 +1447,15 @@ async function fetchGoogleAttachmentTokenEstimate(
  * undercounted as generic JSON blobs.
  */
 export class TokenCounter {
-  /**
-   * Stored counts belong to the stock estimator. A subclass or instance that overrides `countString`
-   * reads and writes its own namespace, so it never reuses a count the stock estimator saved.
-   */
+  private readonly tokenEstimator?: TokenEstimator;
+  // A composite estimate can include multiple text calls. If any fell back, neither
+  // the persisted estimate nor the in-process memo may hide a later recovery.
+  private fallbacks = 0;
+
   private get cacheSource(): string {
-    return this.countString === TokenCounter.prototype.countString
-      ? `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`
-      : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
+    const prefix = `v${TOKEN_ESTIMATE_CACHE_VERSION}:`;
+    if (this.countString !== TokenCounter.prototype.countString) return `${prefix}custom`;
+    return this.tokenEstimator ? `${prefix}custom:${this.tokenEstimator.id}` : `${prefix}tokenx`;
   }
   private readonly defaultModelContext?: ParsedModelContext;
   private readonly apiKeys?: TokenCountingApiKeys;
@@ -1470,6 +1471,10 @@ export class TokenCounter {
   constructor(options?: TokenCounterOptions) {
     this.defaultModelContext = parseModelContext(options?.model);
     this.apiKeys = options?.apiKeys;
+    this.tokenEstimator = options?.tokenEstimator;
+    if (this.tokenEstimator && (typeof this.tokenEstimator.id !== 'string' || !this.tokenEstimator.id.trim())) {
+      throw new Error('tokenEstimator.id must be a non-empty string');
+    }
   }
 
   runWithModelContext<T>(model: string | TokenCounterModelContext | undefined, fn: () => T): T {
@@ -1487,6 +1492,21 @@ export class TokenCounter {
    */
   countString(text: string): number {
     if (!text) return 0;
+    const estimator = this.tokenEstimator;
+    if (estimator) {
+      let reason = 'returned an invalid count';
+      try {
+        const count = estimator.countString(text);
+        if (Number.isFinite(count) && count >= 0) return Math.ceil(count);
+      } catch {
+        reason = 'threw an error';
+      }
+      this.fallbacks++;
+      if (!warnedEstimators.has(estimator.id)) {
+        warnedEstimators.add(estimator.id);
+        console.warn(`Token estimator "${estimator.id}" ${reason}; using tokenx for this text.`);
+      }
+    }
     return estimateTokenCount(text);
   }
 
@@ -1497,7 +1517,9 @@ export class TokenCounter {
       return cached.tokens;
     }
 
+    const before = this.fallbacks;
     const tokens = this.countString(payload);
+    if (this.fallbacks !== before) return tokens;
     setPartCacheEntry(part, key, {
       v: TOKEN_ESTIMATE_CACHE_VERSION,
       source: this.cacheSource,
@@ -1534,7 +1556,9 @@ export class TokenCounter {
     ) {
       return memo.tokens;
     }
+    const before = this.fallbacks;
     const tokens = this.readOrPersistPartEstimate(part, kind, getPayload());
+    if (this.fallbacks !== before) return tokens;
     if (!byKind) partCountMemo.set(part, (byKind = new Map()));
     byKind.set(kind, { owner: this, refs, tokens });
     return tokens;
@@ -1564,7 +1588,9 @@ export class TokenCounter {
       return cached.tokens;
     }
 
+    const before = this.fallbacks;
     const tokens = this.countString(payload);
+    if (this.fallbacks !== before) return tokens;
     setMessageCacheEntry(message, key, {
       v: TOKEN_ESTIMATE_CACHE_VERSION,
       source: this.cacheSource,
@@ -1614,6 +1640,7 @@ export class TokenCounter {
       return persisted.tokens;
     }
 
+    const before = this.fallbacks;
     let hasAttachment = false;
     let tokens = 0;
     const countJsonContentPart = (contentPart: Record<string, unknown>) => {
@@ -1708,6 +1735,7 @@ export class TokenCounter {
       return undefined;
     }
 
+    if (this.fallbacks !== before) return tokens;
     setPartCacheEntry(part, persistedKey, {
       v: TOKEN_ESTIMATE_CACHE_VERSION,
       source: this.cacheSource,
