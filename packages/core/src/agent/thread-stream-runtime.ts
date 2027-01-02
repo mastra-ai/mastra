@@ -975,8 +975,11 @@ type AgentThreadRuntimeState = {
    * still waits. This only counts them for listeners and keeps their live options, for a turn that starts here.
    */
   storedQueuedTurns: Map<string, Map<string, PendingIdleSignal<any>>>;
-  /** Threads where this process waits to see whether a run of another server crashed. */
-  crashWatches: Set<string>;
+  /**
+   * Threads where this process waits to see whether a run of another server crashed, with the options of who sent the
+   * newest message: that run can have read the ones before.
+   */
+  crashWatches: Map<string, AgentExecutionOptions<any> | undefined>;
   /**
    * Idle messages this runtime forwarded to another process's lease-owning run, keyed by thread key and then
    * signal ID. A forward can reach the owner after its run has finished locally, and the owner then drops it, so
@@ -1460,7 +1463,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     lostRunsByThread: new Map(),
     pendingIdleSignalsByThread: new Map(),
     storedQueuedTurns: new Map(),
-    crashWatches: new Set(),
+    crashWatches: new Map(),
     forwardedIdleSignalsByThread: new Map(),
     forwardedIdleLeaseChecks: new Map(),
     sweptLeasedRunIds: new Map(),
@@ -12460,28 +12463,29 @@ export class AgentThreadStreamRuntime {
     agent: Agent<any, any, any, any>,
     picked: PickedThreadHold,
     runId: string,
-    streamOptions: AgentExecutionOptions<any> = {},
+    streamOptions?: AgentExecutionOptions<any>,
   ): void {
-    if (agent.__hasDurableExecution?.() || state.crashWatches.has(key)) return;
+    if (agent.__hasDurableExecution?.()) return;
+
+    const isWatched = state.crashWatches.has(key);
+    state.crashWatches.set(key, streamOptions ?? state.crashWatches.get(key));
+    if (isWatched) return;
 
     const watch = async () => {
       const hold = await picked;
-      return (await hold.leavesSilently?.(runId)) ? hold : undefined;
-    };
-    const answer = async (hold: ThreadHold | undefined) => {
-      const store = hold?.signalsStore;
+      const store = (await hold.leavesSilently?.(runId)) ? hold.signalsStore : undefined;
       if (!store) return;
+      const streamOptions = state.crashWatches.get(key) ?? {};
+      state.crashWatches.delete(key);
       this.forgetRemoteRun({ pubsub: this.#getPubSub(pubsub), key }, runId);
       const { threadId, resourceId } = store;
       const run = { agent, hold, threadId, resourceId, signalsStore: store, streamOptions };
       const checked = { ...run, runId: globalThis.crypto.randomUUID() };
       await this.#checkStoredEndOfRun(state, pubsub, key, checked, store, false);
     };
-    state.crashWatches.add(key);
     void watch()
-      .finally(() => state.crashWatches.delete(key))
-      .then(answer)
-      .catch(error => agent.__getLogger?.()?.warn?.('Could not check whether a run crashed', { runId, error }));
+      .catch(error => agent.__getLogger?.()?.warn?.('Could not check whether a run crashed', { runId, error }))
+      .finally(() => state.crashWatches.delete(key));
   }
 
   async #hasStoredTurns({ store, threadId }: ThreadSignalsStore): Promise<boolean> {

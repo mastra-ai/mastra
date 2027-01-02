@@ -166,13 +166,27 @@ export class StoredThreadHold implements ThreadHold {
     const { store, agent } = this.options;
     const abortSignal = agent.getMastraInstance?.()?.__shutdownSignal;
     let liveRunId: string | undefined = runId;
-    while ((liveRunId = await this.liveRun().catch(() => liveRunId))) {
-      const target = { runId: liveRunId, store, refused: { holderIsLive: true }, abortSignal, inBackground: true };
+    let refused = { holderIsLive: true };
+    const readLiveRun = async () => {
+      try {
+        const answer = await this.liveRun();
+        refused = { holderIsLive: true };
+        return answer;
+      } catch {
+        // Then the next wait doesn't begin with a look at the claim, which could end it at once, again and again.
+        refused = { holderIsLive: false };
+        return liveRunId;
+      }
+    };
+    while ((liveRunId = await readLiveRun())) {
+      const target = { runId: liveRunId, store, refused, abortSignal, inBackground: true };
       const wait = new RemoteRunWait(this.options, target);
       await wait.finish();
       if (abortSignal?.aborted || wait.endStatus) return false;
     }
-    return !(await this.parkedRun());
+    const parkedRunId = await this.parkedRun();
+    // As in `runAhead()`: a failed read starts a new turn.
+    return !parkedRunId || resumesWithNextMessage(agent, parkedRunId).catch(() => true);
   }
 
   async reserve(runId: string, fromRunId?: string) {

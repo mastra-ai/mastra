@@ -1,5 +1,6 @@
 /** Messages to a plain agent after the server that ran a reply died. Nobody can go on with that reply. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RequestContext } from '../../request-context';
 import { Conversation, instances, memory, readAll, SOON, stopServers, target } from './plain-conversation';
 
 // How long the claim of a dead run looks live. Without news, a wait looks at the thread this often.
@@ -93,6 +94,70 @@ describe('a wait for a run that crashed', () => {
     expect(Date.now()).toBeGreaterThanOrEqual(claimEndsAt);
     // Without a look at the end of the claim, the next one would be 1500 ms after the start.
     expect(Date.now() - startedAt).toBeLessThan(1_450);
+  });
+});
+
+describe('a server that waits to see whether a reply crashed', () => {
+  it('does not ask again and again while storage cannot say who has the thread', async () => {
+    const chat = new Conversation();
+    const agent = chat.server('A');
+    await crashedReply(chat, 300);
+    await agent.sendMessage('hello', target).accepted;
+    const store = chat.storage.stores.memory!;
+    const read = vi.spyOn(store, 'getSignalRun').mockRejectedValue(new Error('database down'));
+
+    await pause(3_000);
+    expect(read.mock.calls.length).toBeLessThan(20);
+
+    read.mockRestore();
+    await chat.waitUntilAsked('A: hello');
+  }, 20_000);
+
+  it.each([true, false])(
+    'answers when that reply parked until the next message: %s',
+    async autoResume => {
+      const chat = new Conversation();
+      const agent = chat.server('A');
+      await crashedReply(chat);
+      await agent.queueMessage('hello', target).accepted;
+      const suspendPayload = { toolCallSuspended: {}, toolName: 'city', __autoResumeSuspendedTools: autoResume };
+      const step = { status: 'suspended', suspendPayload, payload: {}, startedAt: 1, suspendedAt: 2 };
+      await chat.storage.stores.workflows!.persistWorkflowSnapshot({
+        workflowName: 'agentic-loop',
+        runId: 'dead-run',
+        snapshot: { runId: 'dead-run', status: 'suspended', context: { step }, value: {} } as never,
+      });
+
+      await pause(4_000);
+
+      expect(chat.calls).toEqual(autoResume ? ['A: hello'] : []);
+    },
+    20_000,
+  );
+
+  it('answers a message with the request of who sent it, not of who sent one before', async () => {
+    const chat = new Conversation();
+    const seen: unknown[] = [];
+    const instructions = ({ requestContext }: { requestContext: RequestContext }) => {
+      seen.push(requestContext.get('user'));
+      return 'Answer.';
+    };
+    const agent = chat.server('A', { instructions });
+    await crashedReply(chat);
+    const as = (user: string) => ({
+      ...target,
+      ifIdle: { streamOptions: { requestContext: new RequestContext([['user', user]]) } },
+    });
+    await agent.sendMessage('from Ann', as('Ann')).accepted;
+    // The reply read it before its server crashed.
+    const store = chat.storage.stores.memory!;
+    const [row] = await store.listPendingSignals({ threadId: target.threadId });
+    await store.cancelPendingSignals({ threadId: target.threadId, ids: [row!.id] });
+    await agent.sendMessage('from Bob', as('Bob')).accepted;
+
+    await chat.waitUntilAsked('A: from Bob');
+
+    expect([...new Set(seen)]).toEqual(['Bob']);
   });
 });
 
