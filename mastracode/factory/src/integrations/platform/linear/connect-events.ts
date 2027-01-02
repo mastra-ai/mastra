@@ -29,6 +29,17 @@ export interface LinearConnectEventDeps {
   connectionWorkspace(connectionId: string): Promise<{ linearWorkspaceId: string; resourceId: string | null } | null>;
   projects: Pick<FactoryProjectsStorage, 'listAll'>;
   workItems: Pick<WorkItemsStorage, 'listShared' | 'copyLegacyCards'>;
+  accept?(
+    issue: LinearIssueIngress,
+    scope: {
+      orgId: string;
+      projectId: string;
+      cardId: string;
+      workspace: string;
+      connectionId: string;
+      deliveryId: string;
+    },
+  ): Promise<void>;
   ingest(input: LinearRulesIngress): Promise<unknown>;
   /** Delivery keys already handled, newest last. */
   recentKeys: Set<string>;
@@ -130,7 +141,7 @@ export async function handleLinearConnectEvent(
         sources: [{ integrationId: 'linear', type: 'issue', externalId: sourceKey }],
       });
       const items = await deps.workItems.listShared({ orgId: project.orgId, factoryProjectId: project.id });
-      const tracked = items.some(item => {
+      const tracked = items.find(item => {
         if (item.externalSource?.integrationId !== 'linear' || item.externalSource.type !== 'issue') return false;
         // Identifiers like ENG-42 repeat across workspaces: a card that knows its issue's id must match it.
         const issueId = item.workItem.metadata?.linearIssueId;
@@ -144,6 +155,17 @@ export async function handleLinearConnectEvent(
         );
       });
       if (!tracked) continue;
+      if (deps.accept) {
+        await deps.accept(issue, {
+          orgId: project.orgId,
+          projectId: project.id,
+          cardId: tracked.id,
+          workspace: workspace.linearWorkspaceId,
+          connectionId: event.connectionId,
+          deliveryId: event.id,
+        });
+        continue;
+      }
       await deps.ingest({
         orgId: project.orgId,
         userId: 'linear-connect-events',
@@ -163,7 +185,7 @@ export async function handleLinearConnectEvent(
 type ConnectionOwner = { kind: 'org'; orgId: string } | { kind: 'ambiguous' } | { kind: 'unknown_project' };
 
 /** The organization a connection's events belong to, as Vanta attributes its connections. */
-function connectionOwner(
+export function connectionOwner(
   resourceId: string | null,
   projects: ReadonlyArray<{ id: string; orgId: string }>,
 ): ConnectionOwner {
@@ -244,7 +266,7 @@ function parseIssue(body: LinearWebhookBody): LinearIssueIngress | undefined {
 }
 
 /** The workspace segment of a Linear issue URL (`https://linear.app/<workspace>/issue/ENG-42`). */
-function workspaceUrlKey(url: string | null | undefined): string | undefined {
+export function workspaceUrlKey(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
   try {
     const parsed = new URL(url);

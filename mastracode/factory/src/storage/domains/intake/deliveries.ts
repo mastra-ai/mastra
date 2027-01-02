@@ -54,7 +54,12 @@ export class IntakeDeliveries {
   async accept(input: IntakeEvent) {
     const event = intakeEvent.parse(input);
     const { integrationId, installationId, sourceId, kind, externalId, deliveryId, targets } = event;
-    const item = digest([targets[0]?.orgId, integrationId, installationId, sourceId, kind, externalId]);
+    // A Linear issue UUID survives a move between projects and can arrive via
+    // both team/project listings and Connect. Fence all three together.
+    const item =
+      integrationId === 'linear'
+        ? digest([targets[0]?.orgId, integrationId, kind, externalId])
+        : digest([targets[0]?.orgId, integrationId, installationId, sourceId, kind, externalId]);
     const delivery = digest([
       deliveryId,
       targets.map(t => JSON.stringify([t.orgId, t.projectId, t.connectionId, t.linkId])).sort(),

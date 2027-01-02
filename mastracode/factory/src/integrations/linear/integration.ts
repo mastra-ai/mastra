@@ -66,7 +66,6 @@ const LINEAR_AUTHORIZE_URL = 'https://linear.app/oauth/authorize';
 
 /** Credentials for the Linear OAuth application. */
 export interface LinearIntegrationConfig {
-
   /** OAuth client id of the Linear application. */
   clientId: string;
   /** OAuth client secret of the Linear application. */
@@ -868,7 +867,10 @@ export class LinearIntegration implements FactoryIntegration {
 
   // ── FactoryIntegration surface ───────────────────────────────────────────
 
+  requestDiscovery?: () => Promise<void>;
+
   workers(ctx: IntegrationContext): MastraWorker[] {
+    if (this.requestDiscovery) return [];
     const reconcile = attachLinearIssueReconciler(this, ctx);
     if (!reconcile) return [];
     const intervalMs = linearIssueReconciliationInterval();
