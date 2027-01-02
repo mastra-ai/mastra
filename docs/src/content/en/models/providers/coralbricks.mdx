@@ -7,7 +7,7 @@ description: "Browse CoralBricks model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/coralbricks.svg" alt="CoralBricks logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />CoralBricks
 
-Access 4 CoralBricks models through Mastra's model router. Authentication is handled automatically using the `CORAL_API_KEY` environment variable.
+Access 14 CoralBricks models through Mastra's model router. Authentication is handled automatically using the `CORAL_API_KEY` environment variable.
 
 Learn more in the [CoralBricks documentation](https://www.coralbricks.ai/docs).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "coralbricks/amazon-ergo-1.0-value"
+  model: "coralbricks/deepseek-v4.1-flash"
 });
 
 // Generate a response
@@ -46,18 +46,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "coralbricks/amazon-ergo-1.0-value",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 1.8
-  },
-  {
     "model": "coralbricks/deepseek-v4.1-flash",
     "imageInput": true,
     "audioInput": false,
@@ -66,8 +54,44 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.19,
-    "outputCost": 0.6
+    "inputCost": 0.1,
+    "outputCost": 0.4
+  },
+  {
+    "model": "coralbricks/deepseek-v4.1-flash-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.29,
+    "outputCost": 0.99
+  },
+  {
+    "model": "coralbricks/deepseek-v4.1-flash-abliterated-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.6,
+    "outputCost": 1.99
+  },
+  {
+    "model": "coralbricks/deepseek-v4.1-flash-abliterated-value",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.0938,
+    "outputCost": 0.375
   },
   {
     "model": "coralbricks/deepseek-v4.1-flash-fast",
@@ -78,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.45,
-    "outputCost": 1.8
+    "inputCost": 0.22,
+    "outputCost": 0.9
   },
   {
     "model": "coralbricks/deepseek-v4.1-flash-value",
@@ -90,8 +114,104 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.005,
-    "outputCost": 0.57
+    "inputCost": 0.0037,
+    "outputCost": 0.1615
+  },
+  {
+    "model": "coralbricks/glm-5.4-abliterated-value",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.4,
+    "outputCost": 1.26
+  },
+  {
+    "model": "coralbricks/glm-5.4-value",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.28,
+    "outputCost": 0.88
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.054,
+    "outputCost": 0.324
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.04,
+    "outputCost": 0.15
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b-abliterated-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.07,
+    "outputCost": 0.2625
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b-abliterated-value",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.03,
+    "outputCost": 0.1125
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.105,
+    "outputCost": 0.63
+  },
+  {
+    "model": "coralbricks/qwen4-35b-a3b-value",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.03,
+    "outputCost": 0.18
   }
 ]}
 />
@@ -111,7 +231,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://inference.coralbricks.ai/v1",
-    id: "coralbricks/amazon-ergo-1.0-value",
+    id: "coralbricks/deepseek-v4.1-flash",
     apiKey: process.env.CORAL_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -132,8 +252,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "coralbricks/deepseek-v4.1-flash-value"
-      : "coralbricks/amazon-ergo-1.0-value";
+      ? "coralbricks/qwen4-35b-a3b-value"
+      : "coralbricks/deepseek-v4.1-flash";
   }
 });
 ```

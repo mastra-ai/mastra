@@ -7,7 +7,7 @@ description: "Browse Fortytwo model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/fortytwo.svg" alt="Fortytwo logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Fortytwo
 
-Access 2 Fortytwo models through Mastra's model router. Authentication is handled automatically using the `FORTYTWO_API_KEY` environment variable.
+Access 4 Fortytwo models through Mastra's model router. Authentication is handled automatically using the `FORTYTWO_API_KEY` environment variable.
 
 Learn more in the [Fortytwo documentation](https://docs.fortytwo.network/docs/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "fortytwo/nvidia/nemotron-3.5-super-vl"
+  model: "fortytwo/deepseek/deepseek-v4.1-flash-1214"
 });
 
 // Generate a response
@@ -46,28 +46,40 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "fortytwo/nvidia/nemotron-3.5-super-vl",
+    "model": "fortytwo/deepseek/deepseek-v4.1-flash-1214",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 235929,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.15,
-    "outputCost": 0.45
+    "outputCost": 0.6
   },
   {
-    "model": "fortytwo/qwen/qwen3.8-27b",
+    "model": "fortytwo/fortytwo/laser-blue",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 235929,
-    "inputCost": 0.425,
-    "outputCost": 2.55
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.225,
+    "outputCost": 0.9
+  },
+  {
+    "model": "fortytwo/qwen/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.06,
+    "outputCost": 0.36
   }
 ]}
 />
@@ -87,7 +99,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.fortytwo.network/v1",
-    id: "fortytwo/nvidia/nemotron-3.5-super-vl",
+    id: "fortytwo/deepseek/deepseek-v4.1-flash-1214",
     apiKey: process.env.FORTYTWO_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -108,8 +120,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "fortytwo/qwen/qwen3.8-27b"
-      : "fortytwo/nvidia/nemotron-3.5-super-vl";
+      ? "fortytwo/qwen/qwen4-35b-a3b"
+      : "fortytwo/deepseek/deepseek-v4.1-flash-1214";
   }
 });
 ```

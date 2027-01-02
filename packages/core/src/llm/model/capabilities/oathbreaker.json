@@ -4,7 +4,9 @@
     "oathbreaker-deepseek-v4.1-flash-1214",
     "oathbreaker-deepseek-v4.1-flash-fast",
     "oathbreaker-glm-5.3-flash",
+    "oathbreaker-glm-5.4",
     "oathbreaker-kimi-k3.1-pro",
+    "oathbreaker-muse-glimmer-1.5",
     "oathbreaker-qwen4-35b-a3b"
   ],
   "temperature": [
@@ -13,16 +15,13 @@
     "oathbreaker-deepseek-v4.1-flash-fast",
     "oathbreaker-glm-5.3",
     "oathbreaker-glm-5.3-flash",
+    "oathbreaker-glm-5.4",
+    "oathbreaker-hy4.1-flash",
+    "oathbreaker-muse-glimmer-1.5",
     "oathbreaker-qwen4-35b-a3b"
   ],
   "reasoning": {
-    "oathbreaker-qwen4-35b-a3b": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "oathbreaker-deepseek-v4.1-flash": [
+    "oathbreaker-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -34,7 +33,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-deepseek-v4.1-flash-1214": [
+    "oathbreaker-qwen4-35b-a3b": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -46,13 +45,37 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-glm-5.3": [
+    "oathbreaker-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-glm-5.3-flash": [
+    "oathbreaker-hy4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["high"]
+      }
+    ],
+    "oathbreaker-glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash-1214": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-muse-glimmer-1.5": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

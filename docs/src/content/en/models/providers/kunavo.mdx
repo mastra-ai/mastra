@@ -7,7 +7,7 @@ description: "Browse Kunavo model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kunavo.svg" alt="Kunavo logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kunavo
 
-Access 23 Kunavo models through Mastra's model router. Authentication is handled automatically using the `KUNAVO_API_KEY` environment variable.
+Access 26 Kunavo models through Mastra's model router. Authentication is handled automatically using the `KUNAVO_API_KEY` environment variable.
 
 Learn more in the [Kunavo documentation](https://kunavo.com/docs/quickstart?utm_source=models.dev&utm_medium=directory).
 
@@ -166,6 +166,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 14
   },
   {
+    "model": "kunavo/claude-opus-5-6",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 2.8,
+    "outputCost": 14
+  },
+  {
     "model": "kunavo/claude-sonnet-4-6",
     "imageInput": true,
     "audioInput": false,
@@ -191,6 +203,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "kunavo/claude-sonnet-5-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 7
+  },
+  {
+    "model": "kunavo/claude-sonnet-5-6",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -286,6 +310,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4
   },
   {
+    "model": "kunavo/gpt-6-3-astra",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 3.2,
+    "outputCost": 16
+  },
+  {
     "model": "kunavo/gpt-6-astra",
     "imageInput": false,
     "audioInput": false,
@@ -296,18 +332,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 4,
     "outputCost": 20
-  },
-  {
-    "model": "kunavo/gpt-6-luna",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1050000,
-    "maxOutput": 128000,
-    "inputCost": 0.04,
-    "outputCost": 0.2
   },
   {
     "model": "kunavo/gpt-6-sol",

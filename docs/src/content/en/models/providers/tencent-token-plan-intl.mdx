@@ -7,7 +7,7 @@ description: "Browse Tencent Token Plan (International) model IDs, capabilities,
 
 # <img src="https://models.dev/logos/tencent-token-plan-intl.svg" alt="Tencent Token Plan (International) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Tencent Token Plan (International)
 
-Access 18 Tencent Token Plan (International) models through Mastra's model router. Authentication is handled automatically using the `TENCENT_TOKEN_PLAN_API_KEY` environment variable.
+Access 19 Tencent Token Plan (International) models through Mastra's model router. Authentication is handled automatically using the `TENCENT_TOKEN_PLAN_API_KEY` environment variable.
 
 Learn more in the [Tencent Token Plan (International) documentation](https://intl.cloud.tencent.com/document/product/1300/81315).
 
@@ -179,6 +179,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "tencent-token-plan-intl/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "tencent-token-plan-intl/kimi-k3.2-flash",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,

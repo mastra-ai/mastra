@@ -7,7 +7,7 @@ description: "Browse TheRouter model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/therouter.svg" alt="TheRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TheRouter
 
-Access 2 TheRouter models through Mastra's model router. Authentication is handled automatically using the `THEROUTER_API_KEY` environment variable.
+Access 7 TheRouter models through Mastra's model router. Authentication is handled automatically using the `THEROUTER_API_KEY` environment variable.
 
 Learn more in the [TheRouter documentation](https://therouter.ai/docs/quickstart/).
 
@@ -58,6 +58,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 5.75
   },
   {
+    "model": "therouter/anthropic/claude-opus-4.6",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 5.75,
+    "outputCost": 28.75
+  },
+  {
+    "model": "therouter/anthropic/claude-opus-4.7",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 5.75,
+    "outputCost": 28.75
+  },
+  {
+    "model": "therouter/anthropic/claude-sonnet-4.6",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 64000,
+    "inputCost": 3.45,
+    "outputCost": 17.25
+  },
+  {
     "model": "therouter/openai/gpt-4o-mini",
     "imageInput": true,
     "audioInput": false,
@@ -68,6 +104,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.1725,
     "outputCost": 0.69
+  },
+  {
+    "model": "therouter/openai/gpt-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 2.875,
+    "outputCost": 17.25
+  },
+  {
+    "model": "therouter/openai/gpt-5.5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 5.75,
+    "outputCost": 34.5
   }
 ]}
 />
@@ -108,7 +168,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "therouter/openai/gpt-4o-mini"
+      ? "therouter/openai/gpt-5.5"
       : "therouter/anthropic/claude-haiku-4.5";
   }
 });

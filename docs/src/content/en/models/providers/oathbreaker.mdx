@@ -7,7 +7,7 @@ description: "Browse Oathbreaker AI model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/oathbreaker.svg" alt="Oathbreaker AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Oathbreaker AI
 
-Access 7 Oathbreaker AI models through Mastra's model router. Authentication is handled automatically using the `OATHBREAKER_API_KEY` environment variable.
+Access 10 Oathbreaker AI models through Mastra's model router. Authentication is handled automatically using the `OATHBREAKER_API_KEY` environment variable.
 
 Learn more in the [Oathbreaker AI documentation](https://oathbreaker.ai/docs).
 
@@ -52,7 +52,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 524288,
+    "contextWindow": 1048576,
     "maxOutput": 32768,
     "inputCost": 0.4,
     "outputCost": 1.2
@@ -64,7 +64,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 524288,
+    "contextWindow": 1048576,
     "maxOutput": 32768,
     "inputCost": 0.4,
     "outputCost": 1.2
@@ -76,7 +76,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 524288,
+    "contextWindow": 1048576,
     "maxOutput": 32768,
     "inputCost": 0.5,
     "outputCost": 1.5
@@ -106,6 +106,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "oathbreaker/oathbreaker-glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32768,
+    "inputCost": 3,
+    "outputCost": 4
+  },
+  {
+    "model": "oathbreaker/oathbreaker-hy4.1-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 356882,
+    "maxOutput": 32768,
+    "inputCost": 0.16,
+    "outputCost": 0.48
+  },
+  {
     "model": "oathbreaker/oathbreaker-kimi-k3.1-pro",
     "imageInput": true,
     "audioInput": false,
@@ -116,6 +140,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 24576,
     "inputCost": 4.5,
     "outputCost": 7
+  },
+  {
+    "model": "oathbreaker/oathbreaker-muse-glimmer-1.5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 131072,
+    "maxOutput": 20480,
+    "inputCost": 0.16,
+    "outputCost": 0.48
   },
   {
     "model": "oathbreaker/oathbreaker-qwen4-35b-a3b",

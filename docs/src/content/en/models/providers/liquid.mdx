@@ -7,7 +7,7 @@ description: "Browse Architect Inference model IDs, capabilities, context window
 
 # <img src="https://models.dev/logos/liquid.svg" alt="Architect Inference logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Architect Inference
 
-Access 12 Architect Inference models through Mastra's model router. Authentication is handled automatically using the `LIQUID_API_KEY` environment variable.
+Access 13 Architect Inference models through Mastra's model router. Authentication is handled automatically using the `LIQUID_API_KEY` environment variable.
 
 Learn more in the [Architect Inference documentation](https://liquidinference.ai/docs).
 
@@ -92,6 +92,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.0504,
     "outputCost": 0.237699
+  },
+  {
+    "model": "liquid/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.063,
+    "outputCost": 0.231
   },
   {
     "model": "liquid/glm-5.2",

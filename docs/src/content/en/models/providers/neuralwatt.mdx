@@ -7,7 +7,7 @@ description: "Browse Neuralwatt model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/neuralwatt.svg" alt="Neuralwatt logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Neuralwatt
 
-Access 23 Neuralwatt models through Mastra's model router. Authentication is handled automatically using the `NEURALWATT_API_KEY` environment variable.
+Access 27 Neuralwatt models through Mastra's model router. Authentication is handled automatically using the `NEURALWATT_API_KEY` environment variable.
 
 Learn more in the [Neuralwatt documentation](https://portal.neuralwatt.com/docs).
 
@@ -92,6 +92,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.144,
     "outputCost": 0.42
+  },
+  {
+    "model": "neuralwatt/gemma-4-31b-flex",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262128,
+    "maxOutput": 16384,
+    "inputCost": 0.0936,
+    "outputCost": 0.273
   },
   {
     "model": "neuralwatt/glm-5.3",
@@ -244,10 +256,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262128,
-    "maxOutput": 131072,
-    "inputCost": 0.45,
-    "outputCost": 3.2
+    "contextWindow": 1048560,
+    "maxOutput": 262144,
+    "inputCost": 0.06,
+    "outputCost": 0.36
   },
   {
     "model": "neuralwatt/nw-small-flex",
@@ -256,10 +268,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262128,
-    "maxOutput": 131072,
-    "inputCost": 0.2925,
-    "outputCost": 2.08
+    "contextWindow": 1048560,
+    "maxOutput": 262144,
+    "inputCost": 0.039,
+    "outputCost": 0.234
   },
   {
     "model": "neuralwatt/qwen-3.8-27b",
@@ -286,40 +298,40 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.08
   },
   {
-    "model": "neuralwatt/qwen3.6-35b",
+    "model": "neuralwatt/qwen4-35b",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262128,
-    "maxOutput": 131056,
-    "inputCost": 0.29,
-    "outputCost": 1.15
+    "contextWindow": 1048560,
+    "maxOutput": 262144,
+    "inputCost": 0.06,
+    "outputCost": 0.36
   },
   {
-    "model": "neuralwatt/qwen3.6-35b-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 262128,
-    "maxOutput": 131056,
-    "inputCost": 0.29,
-    "outputCost": 1.15
-  },
-  {
-    "model": "neuralwatt/qwen3.6-35b-flex",
+    "model": "neuralwatt/qwen4-35b-fast",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262128,
-    "maxOutput": 131056,
-    "inputCost": 0.1885,
-    "outputCost": 0.7475
+    "contextWindow": 1048560,
+    "maxOutput": 262144,
+    "inputCost": 0.06,
+    "outputCost": 0.36
+  },
+  {
+    "model": "neuralwatt/qwen4-35b-flex",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048560,
+    "maxOutput": 262144,
+    "inputCost": 0.039,
+    "outputCost": 0.234
   }
 ]}
 />
@@ -360,7 +372,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "neuralwatt/qwen3.6-35b-flex"
+      ? "neuralwatt/qwen4-35b-flex"
       : "neuralwatt/deepseek-v4.1-flash";
   }
 });

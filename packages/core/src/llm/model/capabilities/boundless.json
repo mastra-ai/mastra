@@ -46,10 +46,22 @@
     "qwen3.8-flash"
   ],
   "reasoning": {
-    "claude-fable-5.1": [
+    "claude-opus-5": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "gpt-6-sol": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "glm-5.3": [
@@ -58,31 +70,13 @@
         "values": ["low", "high"]
       }
     ],
-    "deepseek-v4-pro-0813": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "nemotron3-super": [
       {
         "type": "effort",
         "values": ["none", "low", "medium"]
       }
     ],
-    "glm-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "gpt-6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "claude-opus-5.5": [
+    "claude-fable-5.1": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -94,38 +88,16 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "claude-opus-5": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "dsv4": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "gpt-5.6-luna": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "qwen3.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "gpt-6-sol": [
+    "glm-5.2": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "mimo-v2.6-pro": [
-      {
-        "type": "toggle"
+        "values": ["none", "high"]
       }
     ],
     "gpt-5.6-sol": [
@@ -134,9 +106,10 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "minimax-m3": [
+    "gpt-6-luna": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "qwen3.8-flash": [
@@ -145,21 +118,48 @@
         "values": ["low", "medium"]
       }
     ],
-    "mimo-v2.6-flash": [
+    "mimo-v2.6-pro": [
       {
         "type": "toggle"
       }
     ],
-    "deepseek-v4.1-flash": [
+    "deepseek-v4-pro-0813": [
       {
         "type": "effort",
         "values": ["none", "low", "high"]
+      }
+    ],
+    "minimax-m3": [
+      {
+        "type": "toggle"
       }
     ],
     "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high"]
+      }
+    ],
+    "claude-opus-5.5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "mimo-v2.6-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "dsv4": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "qwen3.6": [
+      {
+        "type": "toggle"
       }
     ]
   }

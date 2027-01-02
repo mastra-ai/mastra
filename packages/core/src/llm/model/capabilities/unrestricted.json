@@ -17,12 +17,6 @@
     "qwen4-35b-a3b-uncensored"
   ],
   "reasoning": {
-    "deepseek-v4.1-flash-1214-uncensored": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-v4.1-flash-uncensored": [
       {
         "type": "effort",
@@ -51,6 +45,12 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-1214-uncensored": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

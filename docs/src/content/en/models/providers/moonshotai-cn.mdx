@@ -7,7 +7,7 @@ description: "Browse Moonshot AI (China) model IDs, capabilities, context window
 
 # <img src="https://models.dev/logos/moonshotai-cn.svg" alt="Moonshot AI (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Moonshot AI (China)
 
-Access 6 Moonshot AI (China) models through Mastra's model router. Authentication is handled automatically using the `MOONSHOT_API_KEY` environment variable.
+Access 7 Moonshot AI (China) models through Mastra's model router. Authentication is handled automatically using the `MOONSHOT_API_KEY` environment variable.
 
 Learn more in the [Moonshot AI (China) documentation](https://platform.kimi.com).
 
@@ -80,6 +80,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 3.8874,
     "outputCost": 20.3342
+  },
+  {
+    "model": "moonshotai-cn/kimi-k3.2-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.2991,
+    "outputCost": 1.1966
   }
 ]}
 />
@@ -120,7 +132,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "moonshotai-cn/kimi-k3.1-pro-highspeed"
+      ? "moonshotai-cn/kimi-k3.2-flash"
       : "moonshotai-cn/kimi-k2.6";
   }
 });

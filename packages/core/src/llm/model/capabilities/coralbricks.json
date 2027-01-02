@@ -1,20 +1,66 @@
 {
-  "attachment": ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4.1-flash-value"],
-  "temperature": ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4.1-flash-value"],
-  "structuredOutput": [
-    "amazon-ergo-1.0-value",
+  "attachment": [
     "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-abliterated",
+    "deepseek-v4.1-flash-abliterated-fast",
+    "deepseek-v4.1-flash-abliterated-value",
     "deepseek-v4.1-flash-fast",
-    "deepseek-v4.1-flash-value"
+    "deepseek-v4.1-flash-value",
+    "glm-5.4-abliterated-value",
+    "glm-5.4-value",
+    "qwen4-35b-a3b",
+    "qwen4-35b-a3b-abliterated",
+    "qwen4-35b-a3b-abliterated-fast",
+    "qwen4-35b-a3b-abliterated-value",
+    "qwen4-35b-a3b-fast",
+    "qwen4-35b-a3b-value"
+  ],
+  "temperature": [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-abliterated",
+    "deepseek-v4.1-flash-abliterated-fast",
+    "deepseek-v4.1-flash-abliterated-value",
+    "deepseek-v4.1-flash-fast",
+    "deepseek-v4.1-flash-value",
+    "glm-5.4-abliterated-value",
+    "glm-5.4-value",
+    "qwen4-35b-a3b",
+    "qwen4-35b-a3b-abliterated",
+    "qwen4-35b-a3b-abliterated-fast",
+    "qwen4-35b-a3b-abliterated-value",
+    "qwen4-35b-a3b-fast",
+    "qwen4-35b-a3b-value"
+  ],
+  "structuredOutput": [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-abliterated",
+    "deepseek-v4.1-flash-abliterated-fast",
+    "deepseek-v4.1-flash-abliterated-value",
+    "deepseek-v4.1-flash-fast",
+    "deepseek-v4.1-flash-value",
+    "glm-5.4-abliterated-value",
+    "glm-5.4-value",
+    "qwen4-35b-a3b",
+    "qwen4-35b-a3b-abliterated",
+    "qwen4-35b-a3b-abliterated-fast",
+    "qwen4-35b-a3b-abliterated-value",
+    "qwen4-35b-a3b-fast",
+    "qwen4-35b-a3b-value"
   ],
   "reasoning": {
-    "amazon-ergo-1.0-value": [
+    "deepseek-v4.1-flash-abliterated": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-fast": [
+    "deepseek-v4.1-flash-abliterated-value": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen4-35b-a3b-abliterated-fast": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -26,10 +72,64 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "qwen4-35b-a3b-abliterated": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-abliterated-fast": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-fast": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5.4-abliterated-value": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen4-35b-a3b-value": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen4-35b-a3b-fast": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "deepseek-v4.1-flash-value": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen4-35b-a3b-abliterated-value": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen4-35b-a3b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5.4-value": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }
