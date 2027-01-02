@@ -10,6 +10,8 @@ packages:
 
 Studio's Knowledge page shows what your agents know: every scope and page, how they link, and who wrote what. Use it to check content you loaded and to watch agents' edits as they happen. It's read-only.
 
+To browse Knowledge with your whole team, and import from your other tools, use [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview).
+
 :::alpha
 
 Knowledge is in alpha. Its API may change between releases.
@@ -35,7 +37,7 @@ export const mastra = new Mastra({
 
 The routes mount under your server's API prefix, `/api/knowledge` by default, and need `@mastra/core` 1.81.0 or later. With 1.81.0, Studio counts links only among the pages it has loaded. [Server routes](/reference/server/routes#knowledge) lists each route, its parameters and its errors.
 
-## What you see
+## What Studio shows
 
 - **Tree**: every scope and the pages inside it, nested the way your agents organized them.
 - **Graph**: the same pages and how they connect. Lines show each page's parent, the pages its notes mention, the links written in its body, and which scopes grant access to which. A red dashed line marks a `none` rule that hides a scope. A legend names each kind of line. Select a page in either view to open it.
@@ -59,7 +61,7 @@ Focus a page to see only it, its parent and its child pages.
 
 In an agent's chat, Knowledge tool calls show the pages they read or wrote, and pinned pages show what the run received. Both link to the page in this view.
 
-## Control who sees what
+## Control access to Studio
 
 What the routes return depends on whether your app configures auth (`server.auth` or `studio.auth`):
 

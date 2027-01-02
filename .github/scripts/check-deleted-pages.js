@@ -31,6 +31,17 @@ export function getDeletedMdxFiles(baseRef = BASE_REF, execute = execFileSync) {
   }
 }
 
+// Check whether a deleted page was marked as a draft in the base revision.
+export function isDraftAtBase(filePath, baseRef = BASE_REF, execute = execFileSync) {
+  try {
+    const content = execute('git', ['show', `${baseRef}:${filePath}`], { encoding: 'utf-8' });
+    const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    return frontmatter !== null && /^draft:\s*true\s*$/m.test(frontmatter[1]);
+  } catch {
+    return false;
+  }
+}
+
 // Convert file path to URL path
 function filePathToUrlPath(filePath) {
   // Remove docs/src/content/en/ prefix and .mdx suffix
@@ -148,6 +159,11 @@ async function main() {
 
   for (const filePath of deletedFiles) {
     const urlPath = filePathToUrlPath(filePath);
+
+    if (isDraftAtBase(filePath)) {
+      console.log(`  ${urlPath} was a draft page`);
+      continue;
+    }
 
     if (generatedUrlPaths.has(urlPath)) {
       console.log(`  ${urlPath} is still served by a generated page`);
