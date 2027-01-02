@@ -47,6 +47,7 @@ export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
     spanQueryOutcomeFields: false,
     traceQueryOutcomeFields: false,
     feedbackReplacement: false,
+    annotationAggregate: false,
     traceScores: true,
     traceScoreById: true,
   },

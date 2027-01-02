@@ -122,6 +122,44 @@ Both `aggregateTraces()` and `aggregateSpans()` accept time to first token (TTFT
 
 See [Aggregate spans](/reference/observability/tracing/advanced-queries#aggregate-spans) for selection, dimensions, per-span usage, and how to list the spans behind a group.
 
+### Aggregate annotations
+
+`aggregateAnnotations()` groups and measures annotations recorded in a time range. Group by annotation dimensions such as `key` and `author.kind`, and use `traceWhere` to keep only annotations on matching traces:
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.annotationAggregate) {
+  const { rows, truncated } = await mastraClient.aggregateAnnotations({
+    timeRange: {
+      from: '2026-10-01T00:00:00.000Z',
+      to: '2026-10-08T00:00:00.000Z',
+    },
+    groupBy: ['key'],
+    measures: ['count', 'value.avg'],
+  })
+}
+```
+
+Each row has `dimensions`, `measures`, and a `bucket` when `interval` is set. The measures are:
+
+| Measure | Value |
+| - | - |
+| `count` | Number of annotations |
+| `countDistinct.traceId` | Number of distinct traces annotated |
+| `value.avg` | Average of continuous answers, averaged per trace first so a trace annotated many times counts once |
+| `value.min` | Lowest continuous answer |
+| `value.max` | Highest continuous answer |
+| `value.trueRate` | Share of boolean answers that are `true`, averaged per trace first like `value.avg` |
+
+Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Servers that predate the flag omit it, so a missing `truncated` doesn't mean the rows are complete. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
+
+:::note
+
+`value.trueRate` needs a backend version that serves it, and Mastra Platform doesn't yet. `capabilities.annotationAggregate` doesn't tell you whether a backend supports this measure, and a backend that doesn't rejects the request.
+
+:::
+
 ## Querying threads
 
 `queryTraceThreads()` returns thread summaries from completed traces through `POST /observability/threads/query`. Each row includes activity timestamps, trace counts, context and previews. Traces without a thread ID aren't included.

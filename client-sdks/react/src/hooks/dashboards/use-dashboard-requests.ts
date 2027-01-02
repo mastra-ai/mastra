@@ -20,7 +20,10 @@ function queryOptions(
   isObserved: (key: readonly unknown[]) => boolean,
 ) {
   const queryKey = requestKey(request);
-  const isAggregate = request.method === 'aggregateTraces' || request.method === 'aggregateSpans';
+  const isAggregate =
+    request.method === 'aggregateTraces' ||
+    request.method === 'aggregateSpans' ||
+    request.method === 'aggregateAnnotations';
   return {
     queryKey,
     // Grouped aggregates wait for a slot in the page's three-request cap, as the cards' do.

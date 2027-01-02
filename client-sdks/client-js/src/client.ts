@@ -63,6 +63,8 @@ import type {
   AggregateTracesResponse,
   AggregateSpansArgs,
   AggregateSpansResponse,
+  AggregateAnnotationsArgs,
+  AggregateAnnotationsResponse,
   GetTraceQueryFieldsArgs,
   GetTraceQueryFieldsResponse,
   GetTraceQueryValuesArgs,
@@ -1416,6 +1418,15 @@ export class MastraClient extends BaseResource {
    */
   aggregateSpans(params: AggregateSpansArgs): Promise<AggregateSpansResponse> {
     return this.observability.aggregateSpans(params);
+  }
+
+  /**
+   * Groups and measures annotations in a time range, optionally only those on traces `traceWhere` selects.
+   * Check `capabilities.annotationAggregate` from `getObservabilityCapabilities()` first; servers without it
+   * return 404.
+   */
+  aggregateAnnotations(params: AggregateAnnotationsArgs): Promise<AggregateAnnotationsResponse> {
+    return this.observability.aggregateAnnotations(params);
   }
 
   /** Returns canonical and observed fields available to the advanced trace-query grammar. */

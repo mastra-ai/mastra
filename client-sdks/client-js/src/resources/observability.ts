@@ -35,6 +35,8 @@ import type {
   AggregateTracesArgs,
   AggregateTracesResponse,
   AggregateSpansArgs,
+  AggregateAnnotationsArgs,
+  AggregateAnnotationsResponse,
   AggregateSpansResponse,
   GetTraceQueryFieldsArgs,
   GetTraceQueryFieldsResponse,
@@ -377,6 +379,19 @@ export class Observability extends BaseResource {
    */
   aggregateSpans(params: AggregateSpansArgs): Promise<AggregateSpansResponse> {
     return this.request('/observability/spans/aggregate', {
+      method: 'POST',
+      body: params,
+      retries: this.readRetries(),
+    });
+  }
+
+  /**
+   * Groups and measures annotations in a time range, optionally only those on traces `traceWhere` selects.
+   * Check `capabilities.annotationAggregate` from `getObservabilityCapabilities()` first; servers without it
+   * return 404.
+   */
+  aggregateAnnotations(params: AggregateAnnotationsArgs): Promise<AggregateAnnotationsResponse> {
+    return this.request('/observability/annotations/aggregate', {
       method: 'POST',
       body: params,
       retries: this.readRetries(),

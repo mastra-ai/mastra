@@ -2,6 +2,7 @@ import type { DashboardQuery } from '@mastra/client-js';
 import { z } from 'zod/v4';
 import { emptyMeasure, measureOf, rowsOf, valueOf } from '../../lib/answers';
 import type { DashboardAnswer } from '../../lib/requests';
+import { isRowsQuery } from '../../lib/requests';
 import { evaluate, exprRefs, formatSchema, unknownQueryIssues, valueExprSchema } from '../../lib/values';
 import type { ValueExpr, ValueRef } from '../../lib/values';
 import type { ResolvedView } from '../../widget-kind';
@@ -42,7 +43,7 @@ const changeOf = (value: number | undefined, previous: number | undefined) =>
     : undefined;
 
 /**
- * An ungrouped trace or span aggregate's one row, read at `ref`'s measure. A window with nothing in it
+ * An ungrouped trace, span or annotation aggregate's one row, read at `ref`'s measure. A window with nothing in it
  * answers no rows at all, which is 0 for a count or sum, and no figure for an average, rate or percentile.
  */
 const rowMeasure = (answer: DashboardAnswer | undefined, ref: ValueRef) => {
@@ -96,16 +97,12 @@ export function kpiFigures(expr: ValueExpr, answers: ReadonlyMap<string, KpiAnsw
   return { value, previous, change: changeOf(value, previous) };
 }
 
-const isTraceAggregate = (query: DashboardQuery) =>
-  query.source === 'traceAggregate' || query.source === 'spanAggregate';
-
 const isAggregate = (query: DashboardQuery) =>
-  isTraceAggregate(query) ||
-  ((query.source === 'metrics' || query.source === 'scores') && query.request === 'aggregate');
+  isRowsQuery(query) || ((query.source === 'metrics' || query.source === 'scores') && query.request === 'aggregate');
 
 /**
  * What the schema can't say: query ids the view has, and only aggregates that answer one figure: metrics
- * or scores aggregates (scores naming a scorer), or trace and span aggregates that neither group nor
+ * or scores aggregates (scores naming a scorer), or trace, span and annotation aggregates that neither group nor
  * bucket, read at a measure they request.
  */
 export const kpisIssues = (view: ResolvedView<KpisOptions>) => {
@@ -118,7 +115,7 @@ export const kpisIssues = (view: ResolvedView<KpisOptions>) => {
     // A KPI shows one figure, so it can't discover scorers the way the scores widget does.
     if (query.source === 'scores' && query.scorerId === undefined)
       return [`KPI '${label}' reads scores query '${ref.query}', which must name a scorer`];
-    if (!isTraceAggregate(query)) return [];
+    if (!isRowsQuery(query)) return [];
     if (query.groupBy?.length || query.interval !== undefined) {
       return [`${reads}, which groups or buckets its rows; a KPI shows one figure`];
     }
