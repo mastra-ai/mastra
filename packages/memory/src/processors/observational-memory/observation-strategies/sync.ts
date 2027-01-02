@@ -1,5 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 
 import { omDebug } from '../debug';
@@ -21,7 +21,7 @@ import { formatMessagesForObserver } from '../observer-agent';
 import { getLineageHead } from '../record-lineage';
 import { ObservationStrategy } from './base';
 import type { StrategyDeps } from './base';
-import { resolveThreadTitleUpdate } from './thread-title';
+import { saveObservationMetadata } from './thread-metadata';
 import type { ObservationPersistOutcome, ObservationRunOpts, ObserverOutput, ProcessedObservation } from './types';
 
 export class SyncObservationStrategy extends ObservationStrategy {
@@ -271,40 +271,30 @@ export class SyncObservationStrategy extends ObservationStrategy {
 
     // A covered cycle wrote nothing; the instance that did commit owns the thread's title,
     // task, and cursor metadata, so this cycle's output must not overwrite them.
-    const thread = committed.alreadyCovered ? null : await this.storage.getThreadById({ threadId });
-    if (thread) {
-      const oldTitle = thread.title?.trim();
-      const newTitle = resolveThreadTitleUpdate(thread, processed.threadTitle);
-      const shouldUpdateThreadTitle = newTitle !== undefined;
-      const previousOmMetadata = getThreadOMMetadata(thread.metadata);
+    if (!committed.alreadyCovered) {
       const metadataUpdate = buildThreadMetadataFromExtractedValues(
         processed.extractors ?? this.observationConfig.extractors,
         processed.extractedValues,
       );
-      const newMetadata = setThreadOMMetadata(thread.metadata, {
-        suggestedResponse: metadataUpdate.suggestedResponse ?? processed.suggestedContinuation,
-        currentTask: metadataUpdate.currentTask ?? processed.currentTask,
-        threadTitle: metadataUpdate.threadTitle ?? processed.threadTitle,
-        extracted: {
-          ...(previousOmMetadata?.extracted ?? {}),
-          ...(metadataUpdate.extracted ?? {}),
+      const title = await saveObservationMetadata(
+        this.storage,
+        threadId,
+        {
+          suggestedResponse: metadataUpdate.suggestedResponse ?? processed.suggestedContinuation,
+          currentTask: metadataUpdate.currentTask ?? processed.currentTask,
+          threadTitle: metadataUpdate.threadTitle ?? processed.threadTitle,
+          extracted: metadataUpdate.extracted ?? {},
+          lastObservedMessageCursor: getLastObservedMessageCursor(messages),
         },
-        lastObservedMessageCursor: getLastObservedMessageCursor(messages),
-      });
-      this.opts.abortSignal?.throwIfAborted();
-      await this.storage.patchThread({
-        id: threadId,
-        ...(shouldUpdateThreadTitle ? { title: newTitle } : {}),
-        metadata: newMetadata,
-      });
-
-      if (shouldUpdateThreadTitle) {
+        processed.threadTitle,
+        this.opts.abortSignal,
+      );
+      if (title) {
         await this.streamMarker(
           createThreadUpdateMarker({
             cycleId: this.cycleId ?? crypto.randomUUID(),
             threadId,
-            oldTitle,
-            newTitle,
+            ...title,
           }),
         );
       }

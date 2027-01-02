@@ -569,6 +569,39 @@ describe('sync observation commits against the head text', () => {
     expect(patchThread).not.toHaveBeenCalled();
   });
 
+  it('keeps concurrent signal and extractor updates when saving the observation cursor', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage, { messageTokens: 100 });
+    const { threadId, resourceId, t0 } = await setupThread(storage);
+    const messages = [message(threadId, resourceId, 'cursor', 'v'.repeat(2_000), new Date(t0.getTime() + 1_000))];
+    await storage.saveMessages({ messages });
+    vi.spyOn(om.observer, 'call').mockResolvedValue({ observations: '- observed fact' });
+
+    // Another writer wins just before the store receives the OM write, through either API.
+    const concurrent = { stateSignals: { locale: 'en' }, om: { extracted: { city: 'Paris' } } };
+    const patch = storage.patchThread.bind(storage);
+    const atomic = storage.updateThreadMetadata.bind(storage);
+    let wrote = false;
+    async function writeFirst() {
+      if (wrote) return;
+      wrote = true;
+      await patch({ id: threadId, metadata: { mastra: concurrent } });
+    }
+    vi.spyOn(storage, 'patchThread').mockImplementation(async input => {
+      await writeFirst();
+      return patch(input);
+    });
+    vi.spyOn(storage, 'updateThreadMetadata').mockImplementation(async input => {
+      await writeFirst();
+      return atomic(input);
+    });
+
+    await om.observe({ threadId, resourceId, messages });
+    const thread = await storage.getThreadById({ threadId });
+    expect(getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor?.id).toBe('cursor');
+    expect(thread?.metadata?.mastra).toMatchObject(concurrent);
+  });
+
   it('commits to the head when a reflection retires the record during the Observer call, and patches the thread cursor only after (H3)', async () => {
     const storage = new InMemoryMemory({ db: new InMemoryDB() });
     const om = createOM(storage, { messageTokens: 100 });

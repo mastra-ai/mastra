@@ -1,5 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 
 import { omDebug, omError } from '../debug';
 import {
@@ -17,7 +17,7 @@ import { getLineageHead, getLineageRecord } from '../record-lineage';
 import { withRetry } from '../retry';
 import { ObservationStrategy } from './base';
 import type { StrategyDeps } from './base';
-import { resolveThreadTitleUpdate } from './thread-title';
+import { saveObservationMetadata } from './thread-metadata';
 import type { ObservationPersistOutcome, ObservationRunOpts, ObserverOutput, ProcessedObservation } from './types';
 
 export class AsyncBufferObservationStrategy extends ObservationStrategy {
@@ -258,40 +258,29 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
       const candidateTitle = processed.threadTitle?.trim();
       const hasValidThreadTitle = !!candidateTitle && candidateTitle.length >= 3;
       if (hasValidThreadTitle || processed.extractedValues) {
-        const thread = await this.storage.getThreadById({ threadId });
-        if (thread) {
-          const oldTitle = thread.title?.trim();
-          const newTitle = resolveThreadTitleUpdate(thread, candidateTitle);
-          const shouldUpdateThreadTitle = newTitle !== undefined;
-          const previousOmMetadata = getThreadOMMetadata(thread.metadata);
-          const metadataUpdate = buildThreadMetadataFromExtractedValues(
-            processed.extractors ?? this.observationConfig.extractors,
-            processed.extractedValues,
-          );
-          const newMetadata = setThreadOMMetadata(thread.metadata, {
+        const metadataUpdate = buildThreadMetadataFromExtractedValues(
+          processed.extractors ?? this.observationConfig.extractors,
+          processed.extractedValues,
+        );
+        const title = await saveObservationMetadata(
+          this.storage,
+          threadId,
+          {
             ...(hasValidThreadTitle || metadataUpdate.threadTitle
               ? { threadTitle: metadataUpdate.threadTitle ?? processed.threadTitle }
               : {}),
-            extracted: {
-              ...(previousOmMetadata?.extracted ?? {}),
-              ...(metadataUpdate.extracted ?? {}),
-            },
+            extracted: metadataUpdate.extracted ?? {},
+          },
+          candidateTitle,
+          this.opts.abortSignal,
+        );
+        if (title) {
+          const marker = createThreadUpdateMarker({
+            cycleId: this.cycleId,
+            threadId,
+            ...title,
           });
-          await this.storage.patchThread({
-            id: threadId,
-            ...(shouldUpdateThreadTitle ? { title: newTitle } : {}),
-            metadata: newMetadata,
-          });
-
-          if (shouldUpdateThreadTitle) {
-            const marker = createThreadUpdateMarker({
-              cycleId: this.cycleId,
-              threadId,
-              oldTitle,
-              newTitle,
-            });
-            await this.streamMarker(marker);
-          }
+          await this.streamMarker(marker);
         }
       }
     } catch (error) {
