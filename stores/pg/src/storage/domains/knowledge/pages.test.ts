@@ -291,6 +291,9 @@ describe('PgKnowledgePages (schema 4)', () => {
       expect(hits.map(hit => hit.page.id)).toEqual([title.id, body.id, partial.id]);
       const ranking = queries.mock.calls.find(([text]) => String(text).includes('"searchTier"'));
       expect(String(ranking?.[0]).split('p."body"')).toHaveLength(2);
+      // Fetch full rows only after ranking and limiting the readable IDs.
+      expect(String(ranking?.[0])).toMatch(/LIMIT \d+\) winners JOIN/);
+      expect(String(ranking?.[0])).not.toContain('p AS original');
     } finally {
       queries.mockRestore();
     }
