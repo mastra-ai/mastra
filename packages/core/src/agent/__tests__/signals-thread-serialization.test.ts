@@ -140,6 +140,7 @@ describe('Agent signals: thread serialization', () => {
         runId,
         status: 'running',
         consumeStream: async () => {},
+        _waitUntilFinished: () => finished,
       } as any;
       expect(runtime.continueRun(agent, resumed, { ...options, toolCallId: 'call-1' }, pubsub)).toBe(true);
 

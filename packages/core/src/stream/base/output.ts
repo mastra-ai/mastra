@@ -918,6 +918,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     const self = this;
 
+    const resumedFromSuspension = initialState?.status === 'suspended';
+
     // Apply output processors if they exist
     let processedStream = stream;
     const processorRunner = this.processorRunner;
@@ -2461,6 +2463,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
             self.#delayedPromises.object.resolve(self.#bufferedObject as OUTPUT);
           }
 
+          // A partial resume can close without a finish chunk or another approval chunk.
+          // The workflow is still waiting for the unanswered sibling calls.
+          if (resumedFromSuspension && self.#status === 'running') self.#status = 'suspended';
+
           // If stream ends in suspended state (e.g., tool-call-approval), resolve promises with partial results
           // This allows consumers to access data that was produced before the suspension
           if (self.#status === 'suspended') {
@@ -2488,6 +2494,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     if (initialState) {
       this.deserializeState(initialState);
+      // The suspension belongs to the previous segment. Only a new suspension parks this one.
+      if (this.#status === 'suspended') this.#status = 'running';
     } else {
       if (initialToolCalls) this.#toolCalls = initialToolCalls;
       if (resumedText) {
@@ -3383,8 +3391,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    */
   serializeState(pendingSuspension?: { usage?: LanguageModelUsage }) {
     const { steps, requests } = dedupeStepRequests(packStepMessageMirrors(this.#bufferedSteps));
-    // A restored run keeps status 'suspended' until it finishes, and its resumed step-finish clears
-    // the suspended step usage, so either one missing means the pending suspension is new.
+    // A pending suspension may be serialized before its chunk reaches this output.
     const recordSuspension =
       pendingSuspension !== undefined && (this.#status !== 'suspended' || this.#suspendedStepUsage === undefined);
     const suspendedStepUsage = recordSuspension

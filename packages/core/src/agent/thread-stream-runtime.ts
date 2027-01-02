@@ -762,6 +762,7 @@ type ThreadControlSubscription = {
 };
 
 type PreparedThreadRun = {
+  isResumed?: boolean;
   threadKey?: string;
   /** Logs for the run before it registers, such as a failed publish of its abort. */
   agent?: Pick<Agent<any, any, any, any>, '__getLogger'>;
@@ -773,6 +774,9 @@ type PreparedThreadRun = {
   /** The model is done, but the output processors, which also save the reply, are not. */
   isSavingReply?: boolean;
 };
+
+/** The resumed runs the current code was called by: their tools, hooks, processors and callbacks. */
+const resumedCallers = new AsyncLocalStorage<PreparedThreadRun[]>();
 
 /** The runs whose output processors the current code was called by. */
 const savingRuns = new AsyncLocalStorage<PreparedThreadRun[]>();
@@ -3566,6 +3570,14 @@ export class AgentThreadStreamRuntime {
     return !!run?.isSavingReply && !run.abortController.signal.aborted;
   }
 
+  /** @internal Starts a resumed plain run. Code it calls may start a turn on its thread, as before the run counted as active. */
+  startResumed<T>(runSignal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+    const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
+    if (!run) return start();
+    run.isResumed = true;
+    return resumedCallers.run([...(resumedCallers.getStore() ?? []), run], start);
+  }
+
   /** @internal Runs the output processors of a plain run, which save its reply. `runSignal` is the run's own signal. */
   async whileSavingReply<T>(runSignal: AbortSignal | undefined, save: () => Promise<T>): Promise<T> {
     const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
@@ -5513,7 +5525,10 @@ export class AgentThreadStreamRuntime {
     state.abortedRunIds.add(runId);
     // Only a suspension that already existed is fenced. One that parks after the
     // abort (the loop finishing its in-flight tools) stays answerable (#26871).
-    if (fenceResume && preparedRun.output?.deref()?.status === 'suspended') this.#fenceResume(state, runId);
+    // A running resume can still have unanswered approvals in its saved snapshot.
+    if (fenceResume && (preparedRun.isResumed || preparedRun.output?.deref()?.status === 'suspended')) {
+      this.#fenceResume(state, runId);
+    }
 
     const key = state.threadKeysByRunId.get(runId);
     if (key) {
@@ -9982,13 +9997,20 @@ export class AgentThreadStreamRuntime {
             canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
+          // Each resume prepares a new object, even for the same run ID. A callback from
+          // an earlier segment must wait like an outside turn.
+          if (endsAtPark && activeRun && resumedCallers.getStore()?.includes(activeRun)) {
+            return 'suspended';
+          }
           if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
             // `untilSuspended`, any agent's parked run ends the wait.
             return 'suspended';
           }
-          const finished = activeRecord.output._waitUntilFinished().catch(() => {});
+          const finished = (activeRecord.currentSegmentOutput ?? activeRecord.output)
+            ._waitUntilFinished()
+            .catch(() => {});
           const doneWaiting = new AbortController();
           const waits = [finished, this.#untilStoppedWhileSaving(activeRun, doneWaiting.signal)];
           if (canTakeOverParked) waits.push(this.#untilParked(activeRecord));

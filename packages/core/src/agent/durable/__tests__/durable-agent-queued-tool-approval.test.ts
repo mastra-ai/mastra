@@ -217,6 +217,52 @@ it('waits for async onSuspended before closing a re-suspended durable resume str
   }
 });
 
+it.each(['thread', 'run'])('stopping a resumed plain %s cancels unanswered sibling approvals', async stop => {
+  const storage = new InMemoryStore();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const executed: string[] = [];
+  const suspendingTool = createTool({
+    id: 'suspendingTool',
+    description: 'Wait for approval',
+    inputSchema: z.object({ item: z.string() }),
+    execute: async ({ item }, context) => {
+      if (!context?.agent?.resumeData) return context?.agent?.suspend({ item });
+      executed.push(item);
+      entered.resolve();
+      await release.promise;
+      return { item };
+    },
+  });
+  const agent = new Agent({
+    id: 'stop-siblings',
+    name: 'Stop siblings',
+    instructions: 'Run both tools.',
+    model: createTwoCallModel() as LanguageModelV2,
+    memory: new MockMemory({ storage }),
+    tools: { suspendingTool },
+  });
+  new Mastra({ agents: { agent }, storage, logger: false });
+  const target = { threadId: 'thread', resourceId: 'resource' };
+  const memory = { thread: target.threadId, resource: target.resourceId };
+  const first = await agent.stream('Run both tools.', { memory });
+  await first.consumeStream();
+  const runId = first.runId;
+  const resume = (toolCallId: string) => agent.resumeStream({ confirmed: true }, { runId, toolCallId, memory });
+  const resumed = await resume('call-a');
+  const finished = resumed.consumeStream();
+  try {
+    await withTimeout(entered.promise, 'first tool');
+    expect(stop === 'thread' ? agent.abortThreadStream(target) : agent.abortRunStream(runId)).toBe(true);
+  } finally {
+    release.resolve();
+  }
+  await withTimeout(finished, 'stopped segment');
+  await vi.waitFor(async () => expect((await agent.listSuspendedRuns(target)).runs).toEqual([]));
+  await expect(resume('call-b')).rejects.toThrow();
+  expect(executed).toEqual(['A']);
+});
+
 describe.each(['plain', 'durable', 'evented'] as const)('%s agent queued schema-less tool approvals', engine => {
   it.each(['forward', 'reverse', 'concurrent'] as const)(
     'processes both approvals in %s order',
