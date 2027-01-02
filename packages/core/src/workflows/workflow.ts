@@ -5674,9 +5674,6 @@ export class Run<
         pull(controller) {
           controller.close();
         },
-        cancel(controller) {
-          controller.close();
-        },
       });
     }
 
