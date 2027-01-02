@@ -704,8 +704,10 @@ export class ExecutionFence implements RunFenceScope {
    * Whether {@link fenceFor} hands out the fence. An owned settlement disarms
    * it so the execution's late background writes stay unfenced, as before
    * fencing existed. A lost execution stays armed: its late writes are rejected.
+   * So does one that settled in an outage, since another may have taken the run.
    */
   #armed = true;
+  #settledInOutage = false;
   /** See {@link ExecutionFence.claim}. */
   readonly #survivesOutage: boolean;
   #lossListeners: Array<(error: DurableExecutionFenceError) => void> = [];
@@ -1355,7 +1357,7 @@ export class ExecutionFence implements RunFenceScope {
     } finally {
       if (!interrupt) {
         if (this.#settledAs !== 'superseded') await this.#release();
-        if (this.#settledAs === 'owned') this.#armed = false;
+        if (this.#settledAs === 'owned' && !this.#settledInOutage) this.#armed = false;
       }
       if (fencesByExecutionId.get(this.executionId) === this) fencesByExecutionId.delete(this.executionId);
       if (activeFenceByRunId.get(this.runId) === this) activeFenceByRunId.delete(this.runId);
@@ -1463,7 +1465,10 @@ export class ExecutionFence implements RunFenceScope {
       return 'owned';
     } catch (error) {
       // Storage still refuses the last writes if someone else took the run.
-      if (this.#isOutage(error)) return 'owned';
+      if (this.#isOutage(error)) {
+        this.#settledInOutage = true;
+        return 'owned';
+      }
       // Fall through: find out whether someone else took the run.
     }
     // The new owner may already have finished and released the run; a
