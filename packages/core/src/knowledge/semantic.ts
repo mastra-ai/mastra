@@ -13,7 +13,7 @@ import type {
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
 import { embedV1, embedV2, embedV3, embedV4 } from '../vector/embed';
 import { knowledgeBodyChunks, KNOWLEDGE_EMBED_CHUNK_TOKENS } from './page-body';
-import { SemanticManifest, hash, sourceKey, MIGRATE } from './semantic-manifest';
+import { compatiblePrefix, SemanticManifest, hash, sourceKey, MIGRATE } from './semantic-manifest';
 import type { Source, Revision } from './semantic-manifest';
 
 /** How many distinct pages, notes and items one semantic search looks at before it stops refilling. */
@@ -58,10 +58,39 @@ function inputFailure(error: unknown) {
   if (status === 400 || status === 422) return 'isolate';
 }
 
+export class KnowledgeEmbeddingSizeError extends Error {
+  readonly code = 'KNOWLEDGE_EMBEDDING_INPUT_SIZE';
+  readonly reason = 'input_size';
+  constructor(
+    readonly revision: number,
+    readonly characters: number,
+  ) {
+    super('Embedding input exceeds the model limit');
+  }
+}
+
+// A late language change in an unbroken segment can move tokenx cuts. The old
+// splitter could also bisect a surrogate pair. Ordinary prose keeps its prefix.
+function pageRevision(page: KnowledgePage): Revision {
+  const body = page.body ?? '';
+  const revision: Revision = { source: { kind: 'page', id: page.id }, digest: pageDigest(page) };
+  if (body.length > 1000) {
+    if (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(body)) revision.splitter = 1;
+    else
+      for (const segment of body.matchAll(/[^\s.,!?;(){}[\]<>:/\\|@#$%^&*+=`~_"-]+/g)) {
+        if (segment[0].length > 1000) {
+          revision.splitter = 1;
+          break;
+        }
+      }
+  }
+  return revision;
+}
+
 function pageInput(page: KnowledgePage) {
   const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
   const room = Math.max(KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1, KNOWLEDGE_EMBED_CHUNK_TOKENS / 2);
-  const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+  const allChunks = page.body ? knowledgeBodyChunks(page.body, room, undefined, KNOWLEDGE_MAX_PAGE_CHUNKS + 1) : [''];
   return { head, allChunks };
 }
 
@@ -159,7 +188,8 @@ export class KnowledgeSemanticIndex {
       const page = inputs.get(id);
       if (!page) continue;
       const previous = before.get(id);
-      const offset = previous?.digest === pageDigest(page) ? previous.ids.length : 0;
+      const rev = pageRevision(page);
+      const offset = previous?.digest === rev.digest && compatiblePrefix(previous, rev) ? previous.ids.length : 0;
       // Completion is determined by the stored prefix, not a successful embed call.
       const count = Math.min(
         await batch.add(page, offset, failure => {
@@ -168,7 +198,7 @@ export class KnowledgeSemanticIndex {
         KNOWLEDGE_MAX_PAGE_CHUNKS,
       );
       needed.set(id, count);
-      if (offset === count) already.add(id);
+      if (offset >= count) already.add(id);
     }
     await batch.flush();
     const after = await manifest.pagePrefixes(state.indexName, [...needed.keys()]);
@@ -181,7 +211,8 @@ export class KnowledgeSemanticIndex {
       if (
         valid.has(id) &&
         active &&
-        active.ids.length === count &&
+        active.ids.length >= count &&
+        compatiblePrefix(active, pageRevision(inputs.get(id)!)) &&
         active.digest === digests.get(id) &&
         active.digest === pageDigest(inputs.get(id)!)
       )
@@ -200,7 +231,7 @@ export class KnowledgeSemanticIndex {
       const page = await livePage(source.id);
       if (!page || page.isScope) return;
       const count = pageInput(page).allChunks.length;
-      return { digest: pageDigest(page), count, write: (offset: number) => this.indexPage(page, offset) };
+      return { ...pageRevision(page), count, write: (offset: number) => this.indexPage(page, offset) };
     }
     if (source.kind === 'note') {
       const note = await store.getNote({ id: source.id, read: 'all' });
@@ -221,8 +252,10 @@ export class KnowledgeSemanticIndex {
     const active = state && (await manifest.active(source, state.state.indexName));
     const input = await this.sourceInput(source);
     const digest = input?.digest;
-    const prefix = (batch?: { digest: string; ids: string[] }) =>
-      batch && batch.digest === digest ? batch.ids.length : 0;
+    const prefix = (batch?: { digest: string; ids: string[]; splitter?: 1 }) =>
+      batch && batch.digest === digest && (!input || !('splitter' in input) || compatiblePrefix(batch, input))
+        ? batch.ids.length
+        : 0;
     const count = input?.count ?? 0;
     const needed = Math.min(count, KNOWLEDGE_MAX_PAGE_CHUNKS);
     const result = (status: 'retry' | 'removed' | 'indexed' | 'unchanged', storedChunks: number) => ({
@@ -236,7 +269,7 @@ export class KnowledgeSemanticIndex {
     this.inspectedGeneration = state?.state.generation;
     this.currentSource = async () => (await isCurrent()) && (await this.sourceInput(source))?.digest === digest;
     if (!(await this.currentSource())) return result('retry', 0);
-    if (input && offset === needed) {
+    if (input && offset >= needed) {
       if ((await manifest.state())?.state.indexName !== state?.state.indexName) return result('retry', 0);
       return result('unchanged', offset);
     }
@@ -254,7 +287,7 @@ export class KnowledgeSemanticIndex {
     const stored = prefix(batch);
     if (!(await this.currentSource())) return result('retry', 0);
     if (!input) return result(batch ? 'retry' : 'removed', 0);
-    return result(stored === needed ? 'indexed' : 'retry', stored);
+    return result(stored >= needed ? 'indexed' : 'retry', stored);
   }
   private nextMaintenance = 0;
   private initiallyEmpty = true;
@@ -477,16 +510,16 @@ export class KnowledgeSemanticIndex {
       const input = note ? undefined : pageInput(source);
       const revision: Revision = note
         ? { source: { kind: 'note', id: source.id, pageId: source.pageId }, digest: noteDigest(source) }
-        : { source: { kind: 'page', id: source.id }, digest: pageDigest(source) };
+        : pageRevision(source);
       const texts = note
         ? [source.text]
         : input!.allChunks
             .slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS)
             .map(chunk => [input!.head, chunk].filter(Boolean).join('\n'));
-      if (manifest && started && !started.ready) {
+      if (manifest && started && (!started.ready || (revision.splitter && from > 0))) {
         const { batch } = await manifest.active(revision.source, started.indexName);
         from = 0;
-        if (batch?.digest === revision.digest) {
+        if (batch?.digest === revision.digest && compatiblePrefix(batch, revision)) {
           // Publish earlier inputs before a probe can pause at this position.
           if (this.observedDimension === undefined && pending.length) await flush();
           if (this.observedDimension === undefined) {
@@ -516,7 +549,11 @@ export class KnowledgeSemanticIndex {
           await flush();
         if (doc.failed) break;
         if (length > limits.bytes || cost > limits.tokens) {
-          await fail(doc, new Error('Embedding input exceeds the model limit'), true);
+          await fail(
+            doc,
+            new KnowledgeEmbeddingSizeError(source.version, note ? source.text.length : (source.body?.length ?? 0)),
+            true,
+          );
           break;
         }
         pending.push({ doc, text });
@@ -529,7 +566,7 @@ export class KnowledgeSemanticIndex {
   }
 
   /**
-   * Returns how many chunks the body made before the {@link KNOWLEDGE_MAX_PAGE_CHUNKS} cap (0 when
+   * Returns the chunk count up to one beyond the {@link KNOWLEDGE_MAX_PAGE_CHUNKS} cap (0 when
    * removed). `fromChunk` skips chunks an earlier call already stored. When an embed fails after
    * retrying, the chunks before it are stored anyway and the error carries how many are in
    * (`knowledgeStoredChunks`), so a caller resuming after a rate limit doesn't embed them again.
@@ -570,7 +607,7 @@ export class KnowledgeSemanticIndex {
     const done = failed.at === undefined ? embeddings.length : embeddings.findIndex(e => !e);
     const stored = embeddings.slice(0, done) as number[][];
     if (stored.length) {
-      await this.#publish({ source: { kind: 'page', id: page.id }, digest: pageDigest(page) }, stored, from);
+      await this.#publish(pageRevision(page), stored, from);
     }
     if (failed.at !== undefined) {
       const error = failed.error;

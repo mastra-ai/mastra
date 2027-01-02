@@ -6,7 +6,12 @@ export type Source =
   | { kind: 'page'; id: string }
   | { kind: 'note'; id: string; pageId?: string }
   | { kind: 'item'; sequenceId: string; id: string };
-export type Revision = { source: Source; digest: string };
+export type Revision = { source: Source; digest: string; splitter?: 1 };
+
+/** Never append to an ambiguous old prefix. A full capped page cannot be partial. */
+export function compatiblePrefix(batch: { ids: string[]; splitter?: 1 }, revision: { splitter?: 1 }) {
+  return !revision.splitter || batch.splitter === revision.splitter || batch.ids.length >= 100;
+}
 type Batch = Revision & { ids: string[]; indexName: string; started: number };
 type Reserved = {
   revision: Revision;
@@ -550,9 +555,17 @@ export class SemanticManifest {
     if ((await this.reconcile(indexName)) >= 1000)
       throw new Error('Vector cleanup failed for 1000 or more chunks. Run knowledge.reembed() to rebuild the index.');
     const { key, row, batch } = await this.active(revision.source, indexName);
-    if (batch?.digest === revision.digest && batch.ids.length >= offset + embeddings.length) return;
+    if (
+      batch?.digest === revision.digest &&
+      compatiblePrefix(batch, revision) &&
+      batch.ids.length >= offset + embeddings.length
+    )
+      return;
     if (!(await live())) return;
-    const before = offset && batch?.digest === revision.digest ? batch.ids.slice(0, offset) : [];
+    const before =
+      offset && batch?.digest === revision.digest && compatiblePrefix(batch, revision)
+        ? batch.ids.slice(0, offset)
+        : [];
     if (before.length !== offset) throw new Error('Page changed during backfill. Restart knowledge.reembed().');
     const nonce = crypto.randomUUID();
     const ids = embeddings.map((_, n) => hash([indexName, key, revision.digest, nonce, offset + n]));
@@ -610,7 +623,7 @@ export class SemanticManifest {
       const key = keyOf(revision);
       const row = rows.get(key);
       const batch: Batch | undefined = row && JSON.parse(row.value);
-      const same = batch?.digest === revision.digest;
+      const same = batch?.digest === revision.digest && compatiblePrefix(batch, revision);
       if (!live[at] || (same && batch.ids.length >= offset + embeddings.length)) {
         settled.add(at);
         return [];
@@ -702,7 +715,11 @@ export class SemanticManifest {
         throw new Error(MIGRATE);
       }
       const winner = (await this.active(revision.source, indexName)).batch;
-      if (winner?.digest !== revision.digest || winner.ids.length < offset + ids.length)
+      if (
+        winner?.digest !== revision.digest ||
+        !compatiblePrefix(winner, revision) ||
+        winner.ids.length < offset + ids.length
+      )
         throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');
     };
     // A sweeper may have replaced the pending row while the adapter was writing.

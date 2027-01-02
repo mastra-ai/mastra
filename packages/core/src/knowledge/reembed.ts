@@ -1,6 +1,6 @@
 import { encodeKnowledgeSequenceCursor, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge';
 import type { KnowledgeNote, KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { KnowledgeEmbeddingSizeError, pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -17,7 +17,14 @@ export interface KnowledgeReembedOptions {
   /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
   pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean;
   /** Accept a provider-rejected page or note as keyword-only instead of failing activation. Pauses take precedence. */
-  onRejectedInput?: (source: { kind: 'page' | 'note'; id: string; pageId?: string }) => void;
+  onRejectedInput?: (source: {
+    kind: 'page' | 'note';
+    id: string;
+    pageId?: string;
+    reason?: 'input_size';
+    revision?: number;
+    characters?: number;
+  }) => void;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -28,7 +35,7 @@ export interface KnowledgeReembedResult {
   embedded: { pages: number; notes: number; items: number };
   /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than pauses); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
   failed: Array<{ kind: 'page' | 'note' | 'item'; id: string; error: string }>;
-  /** Pages longer than the chunk cap: embedded up to it, the rest is found by keyword search only. */
+  /** Pages longer than the chunk cap (`chunks` is a lower bound, one beyond the cap): embedded up to it, the rest is found by keyword search only. */
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
@@ -149,7 +156,15 @@ export async function reembedKnowledge(
         throw new Paused(reason);
       }
       if (failure.rejected && options.onRejectedInput) {
-        options.onRejectedInput({ kind, id: source.id, ...('text' in source ? { pageId: source.pageId } : {}) });
+        const error = failure.cause;
+        options.onRejectedInput({
+          kind,
+          id: source.id,
+          ...(error instanceof KnowledgeEmbeddingSizeError
+            ? { reason: error.reason, revision: error.revision, characters: error.characters }
+            : {}),
+          ...('text' in source ? { pageId: source.pageId } : {}),
+        });
         return;
       }
       result.failed.push({ kind, id: source.id, error: message(failure.cause) });
