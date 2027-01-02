@@ -605,6 +605,8 @@ export interface AgentControllerThread {
 export interface AgentControllerBranch {
   thread: AgentControllerThread;
   branch: PublicThreadBranchMetadata;
+  /** Original to child IDs for messages copied into a new branch. Absent when nothing was copied, and in branch lists. */
+  copiedMessageIds?: Record<string, string>;
 }
 
 // =============================================================================

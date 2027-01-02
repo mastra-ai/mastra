@@ -69,6 +69,7 @@ import { Mutex } from 'async-mutex';
 import type { JSONSchema7 } from 'json-schema';
 import { LRUCache } from 'lru-cache';
 import xxhash from 'xxhash-wasm';
+import { branchPrefix, copyApprovalSuffix } from './branching/approval-copy';
 import {
   assertNoReservedThreadBranchMetadata,
   createThreadBranchError,
@@ -2376,10 +2377,14 @@ export class Memory extends MastraMemory {
       thread: structuredClone(entry.thread),
       branch: entry.branch ? serializeThreadBranchMetadata(entry.branch) : null,
     }));
-    const forkSnapshot = structuredClone(initialFork);
+    const { history, point, suffix } = branchPrefix(initialLineage.messages, initialFork);
+    const forkSnapshot = structuredClone(suffix.length ? history : [initialFork]);
+    const matchesSnapshot = (messages: MastraDBMessage[], fork: MastraDBMessage) =>
+      isDeepStrictEqual(forkSnapshot, suffix.length ? messages.slice(0, messages.indexOf(fork) + 1) : [fork]) &&
+      (suffix.length > 0 || branchPrefix(messages, fork).suffix.length === 0);
     const lockKeys = [
       ...initialLineage.entries.map(entry => `thread:${entry.thread.id}`),
-      `message:${input.branchPointMessageId}`,
+      ...[point, ...suffix].map(message => `message:${message.id}`),
     ];
 
     const maxAttempts = input.newThreadId ? 1 : Memory.BRANCH_ID_COLLISION_RETRIES;
@@ -2408,7 +2413,7 @@ export class Memory extends MastraMemory {
               branch: entry.branch ? serializeThreadBranchMetadata(entry.branch) : null,
             })),
           ) ||
-          !isDeepStrictEqual(forkSnapshot, currentFork)
+          !matchesSnapshot(currentLineage.messages, currentFork)
         ) {
           throw createThreadBranchError(
             'BRANCH_MUTATION_CONFLICT',
@@ -2419,8 +2424,8 @@ export class Memory extends MastraMemory {
         const branchCreatedAt = new Date();
         const branch: InternalThreadBranchMetadata = {
           parentThreadId: input.threadId,
-          branchPointMessageId: currentFork.id,
-          branchPointCreatedAt: new Date(currentFork.createdAt),
+          branchPointMessageId: point.id,
+          branchPointCreatedAt: new Date(point.createdAt),
           branchCreatedAt,
           observationalMemoryThreadId: childThreadId,
           state: 'pending',
@@ -2453,16 +2458,22 @@ export class Memory extends MastraMemory {
           updatedAt: branchCreatedAt,
         };
 
+        const copy = suffix.length ? copyApprovalSuffix(suffix, point, childThreadId) : undefined;
         let childCreated = false;
         try {
           await memoryStore.saveThread({ thread: child });
           childCreated = true;
+          if (copy?.messages.length) {
+            await memoryStore.saveMessages({ messages: copy.messages });
+            if (config.semanticRecall) await this.embedClonedMessages(copy.messages, config);
+          }
 
           if (observationalMemoryConfig) {
             await this.cloneBranchObservationalMemory({
               memoryStore,
               sourceLineage: currentLineage,
-              branchPoint: currentFork,
+              branchPoint: point,
+              splitAtWaitingCall: suffix.length > 0,
               childThreadId,
               resourceId: currentSource.thread.resourceId,
               scope: observationalMemoryConfig.scope ?? 'thread',
@@ -2481,8 +2492,11 @@ export class Memory extends MastraMemory {
                 branch: entry.branch ? serializeThreadBranchMetadata(entry.branch) : null,
               })),
             ) ||
-            !isDeepStrictEqual(forkSnapshot, finalFork) ||
-            !isDeepStrictEqual(child, pendingChild)
+            !matchesSnapshot(finalLineage.messages, finalFork) ||
+            !isDeepStrictEqual(
+              copy?.messages.length ? { ...child, updatedAt: pendingChild?.updatedAt } : child,
+              pendingChild,
+            )
           ) {
             throw createThreadBranchError(
               'BRANCH_MUTATION_CONFLICT',
@@ -2498,9 +2512,15 @@ export class Memory extends MastraMemory {
               ...threadBranchMetadataFields(branch),
             },
           });
-          return { thread: sanitizeThread(readyThread), branch: toPublicThreadBranchMetadata(branch) };
+          return {
+            thread: sanitizeThread(readyThread),
+            branch: toPublicThreadBranchMetadata(branch),
+            ...(copy?.messages.length ? { copiedMessageIds: copy.copiedMessageIds } : {}),
+          };
         } catch (error) {
           if (childCreated) {
+            if (copy?.messages.length && config.semanticRecall && this.vector)
+              await this.deleteThreadVectors(childThreadId);
             if (observationalMemoryConfig && memoryStore.supportsObservationalMemory) {
               try {
                 await memoryStore.clearObservationalMemory(childThreadId, currentSource.thread.resourceId);
@@ -2530,6 +2550,7 @@ export class Memory extends MastraMemory {
     memoryStore,
     sourceLineage,
     branchPoint,
+    splitAtWaitingCall,
     childThreadId,
     resourceId,
     scope,
@@ -2537,6 +2558,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage;
     sourceLineage: Awaited<ReturnType<typeof resolveThreadLineage>>;
     branchPoint: MastraDBMessage;
+    splitAtWaitingCall: boolean;
     childThreadId: string;
     resourceId: string;
     scope: 'thread' | 'resource';
@@ -2553,7 +2575,18 @@ export class Memory extends MastraMemory {
         .map(message => [message.id, message.id]),
     );
     const hasher = scope === 'resource' ? await this.hasher : undefined;
-    let cloned = remapObservationalMemoryRecord(sourceRecord, {
+    // End markers prevent rebuilding the active summary. Only discard unactivated
+    // chunks whose text covers messages outside the shared prefix.
+    const record =
+      splitAtWaitingCall && sourceRecord.bufferedObservationChunks
+        ? {
+            ...sourceRecord,
+            bufferedObservationChunks: sourceRecord.bufferedObservationChunks.filter(chunk =>
+              chunk.messageIds.every(id => Object.hasOwn(reachableMessageIds, id)),
+            ),
+          }
+        : sourceRecord;
+    let cloned = remapObservationalMemoryRecord(record, {
       newThreadId: childThreadId,
       newResourceId: resourceId,
       messageIdMap: reachableMessageIds,

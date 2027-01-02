@@ -69,6 +69,26 @@ describe('branch semantic recall', () => {
     query = vi.fn();
   });
 
+  it('indexes copied branch text and filters the original pending message', async () => {
+    const { memory, vector } = createMemory(query);
+    await memory.createThread({ threadId: 'root', resourceId });
+    const row = message('waiting', 'root', 2);
+    row.role = 'assistant';
+    row.content.metadata = { pendingToolApprovals: { x: { toolCallId: 'x' } } };
+    row.content.parts.push({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'call', toolName: 'ask', toolCallId: 'x', args: {} },
+    });
+    await memory.saveMessages({ messages: [message('start', 'root', 1), row] });
+    vi.mocked(vector.upsert).mockClear();
+    const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: row.id });
+    const id = child.copiedMessageIds!.waiting!;
+    expect(JSON.stringify(vi.mocked(vector.upsert).mock.calls)).toContain(id);
+    query.mockResolvedValue([hit('original', row.id, 'root', 1), hit('copy', id, child.thread.id, 0.8)]);
+    const { messages } = await memory.recall({ threadId: child.thread.id, resourceId, vectorSearchString: 'waiting' });
+    expect(messages.map(m => m.id)).toEqual([id]);
+  });
+
   it('refills past parent and sibling sentinels and expands includes only on the reachable path', async () => {
     const ranked: QueryResult[] = [];
     query.mockImplementation(async ({ topK }: { topK: number }) => ranked.slice(0, topK));

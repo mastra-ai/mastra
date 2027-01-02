@@ -63,7 +63,11 @@ export type InternalThreadBranchMetadata = PublicThreadBranchMetadata & {
 
 export type BranchThreadOutput = {
   thread: StorageThreadType;
+  /** The actual shared prefix ends before the first waiting tool call, if any. */
   branch: PublicThreadBranchMetadata;
+  /** Original to child IDs for messages copied after the shared prefix. Look up a requested
+   * fork ID in this map if it was copied. Fully stripped rows have no entry. Omitted when empty. */
+  copiedMessageIds?: Record<string, string>;
 };
 
 export type GetThreadBranchInput = {

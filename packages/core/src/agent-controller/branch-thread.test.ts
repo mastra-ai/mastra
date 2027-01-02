@@ -62,6 +62,7 @@ describe('AgentController thread branching', () => {
   it('branches via configured memory, binds the session to the branch, and returns fork metadata', async () => {
     const storage = new InMemoryStore();
     const branchThread = vi.fn().mockResolvedValue({
+      copiedMessageIds: { requested: 'copy' },
       thread: {
         id: 'branch-thread-id',
         resourceId: 'controller-resource',
@@ -88,15 +89,16 @@ describe('AgentController thread branching', () => {
 
     const result = await session.thread.branch({
       sourceThreadId: 'source-thread-id',
-      branchPointMessageId: 'fork-message-id',
+      branchPointMessageId: 'requested',
       title: 'Branch title',
     });
 
     expect(branchThread).toHaveBeenCalledWith({
       threadId: 'source-thread-id',
-      branchPointMessageId: 'fork-message-id',
+      branchPointMessageId: 'requested',
       title: 'Branch title',
     });
+    expect(result.copiedMessageIds).toEqual({ requested: 'copy' });
     expect(result.thread.id).toBe('branch-thread-id');
     expect(result.branch).toMatchObject({
       parentThreadId: 'source-thread-id',

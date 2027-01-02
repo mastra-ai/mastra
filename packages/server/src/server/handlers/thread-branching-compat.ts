@@ -41,6 +41,7 @@ export type PublicThreadBranchMetadata = {
 };
 
 export type BranchThreadOutput = {
+  copiedMessageIds?: Record<string, string>;
   thread: StorageThreadType;
   branch: PublicThreadBranchMetadata;
 };

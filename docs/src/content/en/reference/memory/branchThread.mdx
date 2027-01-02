@@ -7,14 +7,14 @@ packages:
 
 # Memory.branchThread()
 
-The `.branchThread()` method creates a child thread that reads an immutable prefix of its parent's message history and stores only new messages added to the child. Use it for non-destructive edit and regenerate flows where the original conversation must remain available.
+The `.branchThread()` method creates a child thread that reads an immutable prefix of its parent's message history. Use it for non-destructive edit and regenerate flows where the original conversation must remain available.
 
 Unlike [`cloneThread()`](/reference/memory/cloneThread) and [`copyThread()`](/reference/memory/copyThread), branch creation doesn't copy inherited message rows or their semantic-recall embeddings. Inherited messages keep their original IDs and physical `threadId` values.
 
 ## Usage
 
 ```typescript
-const { thread, branch } = await memory.branchThread({
+const { thread, branch, copiedMessageIds } = await memory.branchThread({
   threadId: 'conversation-1',
   branchPointMessageId: 'message-3',
   title: 'Alternative answer',
@@ -42,7 +42,7 @@ branchThread(input: BranchThreadInput): Promise<BranchThreadOutput>
     {
       name: 'branchPointMessageId',
       type: 'string',
-      description: 'ID of the last inherited message. The fork boundary is inclusive.',
+      description: 'ID of the last message to consider for the child, inclusive.',
     },
     {
       name: 'title',
@@ -66,6 +66,7 @@ branchThread(input: BranchThreadInput): Promise<BranchThreadOutput>
 
 ```typescript
 interface BranchThreadOutput {
+  copiedMessageIds?: Record<string, string>
   thread: StorageThreadType
   branch: {
     parentThreadId: string
@@ -80,6 +81,10 @@ The `thread` object doesn't expose Mastra's reserved lineage metadata or interna
 
 ## Fork boundary and message identity
 
+If a tool call is unfinished (waiting for approval, suspended, or still running), the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
+
+`branch.branchPointMessageId` identifies the last shared message. Use `copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
+
 Mastra orders messages by `createdAt` and then `id`. The child inherits every message whose `(createdAt, id)` tuple is less than or equal to the branch-point tuple. The ID tie-breaker keeps the boundary exact when several messages have the same timestamp.
 
 Messages created after the fork are visible only on their own path:
@@ -90,6 +95,8 @@ Messages created after the fork are visible only on their own path:
 - Direct, included, recent, semantic, and model-input reads use the same reachable path.
 
 ## Derived memory
+
+The child keeps the parent's active summary, which may mention the pending request. The observation cursor stops at the shared boundary. Mastra drops buffered observations that cross that boundary when it splits history before a waiting call. Existing branches keep their original boundaries.
 
 Branch creation snapshots the current active derived state rather than reconstructing state as it existed at the fork:
 

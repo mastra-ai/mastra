@@ -8,6 +8,7 @@ import { Memory } from '@mastra/memory';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MASTRA_AUTH_MODE_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { branchThreadResponseSchema } from '../schemas/memory';
 import { parseRouteQueryParams } from '../server-adapter';
 import {
   GET_MEMORY_STATUS_ROUTE,
@@ -1415,6 +1416,25 @@ describe('Memory Handlers', () => {
       await expect(error?.res?.json()).resolves.toMatchObject({ error: { code: 'BRANCH_MUTATION_CONFLICT' } });
       expect(createThread).not.toHaveBeenCalled();
     });
+
+    it.each([undefined, { requested: 'copy' }])(
+      'returns only the ID map provided by Memory: %j',
+      async copiedMessageIds => {
+        enableBranching();
+        const output = { thread: child, branch, ...(copiedMessageIds ? { copiedMessageIds } : {}) };
+        vi.mocked(mockMemory.branchThread).mockResolvedValue(output);
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        const result = await BRANCH_THREAD_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'test-agent',
+          threadId: root.id,
+          branchPointMessageId: 'requested',
+        });
+        const parsed = branchThreadResponseSchema.parse(result);
+        if (copiedMessageIds) expect(parsed).toMatchObject({ copiedMessageIds });
+        else expect(parsed).not.toHaveProperty('copiedMessageIds');
+      },
+    );
 
     it('creates a branch after authorizing the complete source history', async () => {
       enableBranching();

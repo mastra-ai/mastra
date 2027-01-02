@@ -47,6 +47,35 @@ describe('Memory.branchThread', () => {
     return thread;
   }
 
+  it.each(['settled', 'failed'])('rolls back a pending branch when copying is interrupted: %s', async reason => {
+    const waiting = message('b', 'root', new Date(1000));
+    waiting.role = 'assistant';
+    waiting.content.metadata = { pendingToolApprovals: { x: { toolCallId: 'x' } } };
+    waiting.content.parts.push({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'call', toolName: 'ask', toolCallId: 'x', args: {} },
+    });
+    await seedRoot(undefined, [message('a', 'root', new Date(500)), waiting, message('c', 'root', new Date(1500))]);
+    const save = store.saveMessages.bind(store);
+    vi.spyOn(store, 'saveMessages').mockImplementationOnce(async input => {
+      const result = await save(input);
+      if (reason === 'failed') throw new Error('copy interrupted');
+      const settled = structuredClone(waiting);
+      delete settled.content.metadata;
+      settled.content.parts[1] = {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolName: 'ask', toolCallId: 'x', args: {}, result: 'done' },
+      };
+      await save({ messages: [settled] });
+      return result;
+    });
+    await expect(
+      branchThreadWithGeneratedId(memory, { threadId: 'root', branchPointMessageId: 'c', generatedThreadId: 'child' }),
+    ).rejects.toThrow(reason === 'failed' ? /copy interrupted/ : /source thread changed/);
+    expect(await store.getThreadById({ threadId: 'child' })).toBeFalsy();
+    expect((await store.listMessages({ threadId: 'child', perPage: false })).messages).toHaveLength(0);
+  });
+
   it('creates an inclusive shared-history branch with stable inherited IDs and no copied rows', async () => {
     await seedRoot({ sourceOnly: true });
 

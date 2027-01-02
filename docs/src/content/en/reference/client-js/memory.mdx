@@ -122,14 +122,18 @@ const source = mastraClient.getMemoryThread({
   agentId: 'agent-1',
 })
 
-const { thread: child, branch } = await source.branch({
+const {
+  thread: child,
+  branch,
+  copiedMessageIds,
+} = await source.branch({
   branchPointMessageId: 'message-3',
   title: 'Alternative answer',
   metadata: { reason: 'regenerate' },
 })
 ```
 
-The request doesn't accept a destination ID or resource ID, so Mastra generates `child.id`. The response contains the sanitized child thread and:
+The request doesn't accept a destination ID or resource ID, so Mastra generates `child.id`. The response contains the sanitized `thread`, an optional `copiedMessageIds` map (`Record<string, string>`), and this `branch` object:
 
 ```typescript
 {
@@ -140,7 +144,11 @@ The request doesn't accept a destination ID or resource ID, so Mastra generates 
 }
 ```
 
-Unlike `clone()`, `branch()` doesn't copy inherited message rows or embeddings. See [`Memory.branchThread()`](/reference/memory/branchThread) for fork and derived-memory behavior.
+If a tool call is unfinished (waiting for approval, suspended, or still running), the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
+
+`branch.branchPointMessageId` identifies the last shared message. Use `copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
+
+Shared rows and embeddings aren't copied. See [`Memory.branchThread()`](/reference/memory/branchThread) for fork and derived-memory behavior.
 
 ### Get the parent
 
@@ -164,7 +172,7 @@ console.log(result.branches)
 console.log(result.total, result.hasMore)
 ```
 
-`perPage` accepts a positive number or `false`. Use `{ page: 0, perPage: false }` to return all accessible direct children. Each entry has the same `{ thread, branch }` shape returned by `branch()`.
+`perPage` accepts a positive number or `false`. Use `{ page: 0, perPage: false }` to return all accessible direct children. Each entry contains only `{ thread, branch }`.
 
 ### Get branch history
 
