@@ -26,7 +26,11 @@ it('a workflow step can pass its run id to the agent it calls', async () => {
     outputSchema: z.object({ text: z.string() }),
     execute: async ({ runId }) => ({ text: (await agent.generate('first', { runId, memory })).text }),
   });
-  const workflow = createWorkflow({ id: 'flow', inputSchema: z.object({}), outputSchema: z.object({ text: z.string() }) })
+  const workflow = createWorkflow({
+    id: 'flow',
+    inputSchema: z.object({}),
+    outputSchema: z.object({ text: z.string() }),
+  })
     .then(ask)
     .commit();
   instances[0]!.addWorkflow(workflow);

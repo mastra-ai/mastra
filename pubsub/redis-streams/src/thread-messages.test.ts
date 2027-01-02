@@ -249,21 +249,22 @@ describe.concurrent('plain: a message right after the server of the running repl
     'sent with %s, is answered once with %i server(s) left',
     async ([cmd, left], ctx) => {
       const d = await startDeployment(ctx, 'plain');
-      const owner = await d.server('owner');
+      // Started before the crash: a server that starts after the dead run's claim ended answers at once.
+      const [owner, ...servers] = (await d.servers(...['owner', 'one', 'two'].slice(0, left + 1))) as [Server, Server];
       d.hold('first');
       owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
       await d.opened('first');
       await owner.kill();
-      const servers = await d.servers(...['one', 'two'].slice(0, left));
 
       const reply = cmd === 'queue' ? 'queued' : 'signal';
       const sent = await Promise.all(servers.map(server => server.ask({ cmd, text: 'direct: hello' }, reply)));
-      for (const answer of sent) expect(answer.error).toBeUndefined();
+      for (const answer of sent) expect(answer.accepted).toMatchObject({ action: 'deliver' });
 
-      await until(() => d.events('model-open', 'B')[0], 'the answer');
+      await until(async () => (await d.storedCount('B aPaid', 'assistant')) > 0, 'the saved answer');
       await until(async () => (await d.threadRun()) === null, 'the thread to be free');
       await new Promise(resolve => setTimeout(resolve, 3_000));
       expect(d.events('model-open', 'B')).toHaveLength(1);
+      expect(await d.storedCount('B aPaid', 'assistant')).toBe(1);
       expect(await d.pendingSignals()).toEqual([]);
     },
     180_000,

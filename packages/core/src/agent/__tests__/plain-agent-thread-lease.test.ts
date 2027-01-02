@@ -126,6 +126,7 @@ describe.each(['tryAdmitSignalRun', 'run claims', 'an owner for the thread'] as 
       await first;
 
       await expect.poll(() => [...chat.calls, ...other.calls].length, SOON).toBe(2);
+      expect([...chat.calls, ...other.calls][1]).toMatch(/: later$/);
       expect([...chat.prompts, ...other.prompts][1]).toContain('reply to first');
     }, 30_000);
 

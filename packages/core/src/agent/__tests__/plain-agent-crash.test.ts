@@ -22,6 +22,7 @@ async function crashedReply({ storage }: Conversation, leaseMs = 1_500) {
   const fence = { ...owner, generation: record!.generation };
   await store.raiseRunFence(fence);
   expect(await store.tryAdmitSignalRun!({ ...target, fence })).toEqual({ acquired: true });
+  return record!.leaseExpiresAt!.getTime();
 }
 
 const answers = (chat: Conversation) => chat.savedTexts().then(texts => texts.filter(text => text.startsWith('reply')));
@@ -80,17 +81,18 @@ describe('a wait for a run that crashed', () => {
   it.each(['stream', 'sendMessage'] as const)('ends soon after its claim, also for %s()', async method => {
     const chat = new Conversation();
     const agent = chat.server('A');
-    await crashedReply(chat, 1_500);
+    const claimEndsAt = await crashedReply(chat, 1_500);
     await pause(800);
 
     const startedAt = Date.now();
+    expect(startedAt).toBeLessThan(claimEndsAt);
     if (method === 'stream') void agent.stream('hello', { memory }).then(readAll);
     else void agent.sendMessage('hello', target).accepted;
     await chat.waitUntilAsked('A: hello');
 
-    // The claim has 700 ms left. A whole look later would be after 1500 ms.
-    expect(Date.now() - startedAt).toBeGreaterThan(600);
-    expect(Date.now() - startedAt).toBeLessThan(1_300);
+    expect(Date.now()).toBeGreaterThanOrEqual(claimEndsAt);
+    // Without a look at the end of the claim, the next one would be 1500 ms after the start.
+    expect(Date.now() - startedAt).toBeLessThan(1_450);
   });
 });
 
@@ -113,9 +115,9 @@ describe('a message from another server to a reply that is alive', () => {
       await expect.poll(() => JSON.stringify(chat.prompts), SOON).toMatch(/from b.*from c|from c.*from b/s);
       await expect.poll(() => chat.holder(), SOON).toBeNull();
       await pause(2_000);
-      const asked = chat.calls.filter(call => call.includes('from'));
-      expect(new Set(asked).size).toBe(asked.length);
-      expect(asked.length).toBeLessThanOrEqual(2);
+      const asked = chat.calls.map(call => call.replace(/^.: /, '')).filter(call => call.startsWith('from'));
+      // The running reply reads sent messages together, queued ones each get a reply.
+      expect(asked).toEqual(method === 'queueMessage' ? ['from b', 'from c'] : ['from c']);
     },
     20_000,
   );
