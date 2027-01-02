@@ -10,7 +10,7 @@ export interface AgentCMSRefBlockSkeletonProps {
 export function AgentCMSRefBlockSkeleton({ block }: AgentCMSRefBlockSkeletonProps) {
   return (
     <RefBlockFrame block={block}>
-      <div role="status" aria-label="Loading prompt block" className="flex flex-col gap-2 py-1">
+      <div role="status" aria-label="Loading shared block" className="flex flex-col gap-2 py-1">
         <Skeleton className="h-4 w-1/3" />
         <Skeleton className="h-4 w-full" />
       </div>

@@ -70,7 +70,7 @@ const SaveAsPromptBlockForm = ({
   );
 };
 
-/** The Save as prompt block dialog and its save. Mounted only while saving is allowed, so turning it off drops the dialog. */
+/** The Save as shared block dialog and its save. Mounted only while saving is allowed, so turning it off drops the dialog. */
 const SaveAsPromptBlockAction = ({
   open,
   onOpenChange,
@@ -83,7 +83,7 @@ const SaveAsPromptBlockAction = ({
   const [saveError, setSaveError] = useState<string>();
   const saving = usePendingAction(onSaveAsPromptBlock, {
     onError: error =>
-      setSaveError(error instanceof Error && error.message ? error.message : 'Failed to create prompt block'),
+      setSaveError(error instanceof Error && error.message ? error.message : 'Failed to create shared block'),
   });
 
   const save = async (name: string, description: string) => {
@@ -100,8 +100,8 @@ const SaveAsPromptBlockAction = ({
     <Dialog open={open} onOpenChange={handleOpenChange} pending={saving.isRunning}>
       <DialogContent size="sm">
         <DialogHeader>
-          <DialogTitle>Save as prompt block</DialogTitle>
-          <DialogDescription>Create a reusable prompt block from this content.</DialogDescription>
+          <DialogTitle>Save as shared block</DialogTitle>
+          <DialogDescription>Create a shared block from this content.</DialogDescription>
         </DialogHeader>
         {open && (
           <SaveAsPromptBlockForm onSave={(name, description) => void save(name, description)} error={saveError} />
@@ -149,7 +149,7 @@ export const BlockActions = ({
             {canSave && (
               <DropdownMenu.Item onSelect={() => setOpenDialog('save')}>
                 <IconBookmarkPlus />
-                Save as prompt block
+                Save as shared block
               </DropdownMenu.Item>
             )}
             {onDelete && (

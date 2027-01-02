@@ -16,7 +16,7 @@ export function PromptBlockPickerDialogError({ onRetry }: PromptBlockPickerDialo
     <PromptBlockPickerFrame open={open} onOpenChange={onOpenChange}>
       <EmptyState
         tone="error"
-        titleSlot="Couldn't load prompt blocks"
+        titleSlot="Couldn't load shared blocks"
         actionSlot={
           <Button type="button" size="sm" onClick={onRetry}>
             Try again

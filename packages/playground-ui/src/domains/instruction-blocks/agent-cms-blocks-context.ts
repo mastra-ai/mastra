@@ -17,6 +17,8 @@ export interface AgentCMSBlocksContextValue {
    * nothing once the block is gone, so the host's own changes in the meantime stand.
    */
   replaceLatest: (blockId: string, next: InstructionBlock) => void;
+  /** Adds `block` at the end of the list as the host has it now, for a block that lands after an await. */
+  appendLatest: (block: InstructionBlock) => void;
 }
 
 export const AgentCMSBlocksContext = createContext<AgentCMSBlocksContextValue | undefined>(undefined);

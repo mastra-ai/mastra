@@ -120,7 +120,7 @@ test.describe('code-mode agent override', () => {
       // The user-facing Editor tab must be read-only and hide block-level edit controls.
       await expect(page.getByText(/Read-only/i)).toBeVisible();
       await page.getByRole('tab', { name: /System Prompt/i }).click();
-      await expect(page.getByRole('button', { name: /Save as prompt block/i })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Save as shared block/i })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Delete block/i })).toHaveCount(0);
 
       // Tools tab must hide add/remove controls — tools are code-owned for editor: false agents.
