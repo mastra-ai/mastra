@@ -281,6 +281,73 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+// Approval resumes can save a snapshot taken before a background task finished.
+// Keep that task's outcome without losing new text or other calls from the resume.
+function keepFinishedBackgroundResults(message: MastraDBMessage, stored?: MastraDBMessage): MastraDBMessage {
+  if (
+    !stored ||
+    stored.threadId !== message.threadId ||
+    stored.resourceId !== message.resourceId ||
+    stored.role !== 'assistant' ||
+    message.role !== 'assistant'
+  )
+    return message;
+
+  let content = message.content;
+  for (const done of stored.content.parts) {
+    if (done.type !== 'tool-invocation') continue;
+    const task = done.providerMetadata?.mastra?.backgroundTask;
+    if (!isRecord(task) || typeof task.taskId !== 'string' || (task.status !== 'completed' && task.status !== 'failed'))
+      continue;
+    const { toolCallId, toolName } = done.toolInvocation;
+    const index = content.parts.findIndex(part => {
+      if (
+        part.type !== 'tool-invocation' ||
+        part.toolInvocation.toolCallId !== toolCallId ||
+        part.toolInvocation.toolName !== toolName
+      )
+        return false;
+      const incoming = part.providerMetadata?.mastra?.backgroundTask;
+      if (isRecord(incoming)) return incoming.status === 'running' && incoming.taskId === task.taskId;
+      return part.toolInvocation.state === 'call' || part.toolInvocation.state === 'partial-call';
+    });
+    if (index === -1) continue;
+    if (content === message.content) content = { ...content, parts: [...content.parts] };
+    content.parts[index] = done;
+    const tasks = stored.content.metadata?.backgroundTasks;
+    if (isRecord(tasks) && Object.hasOwn(tasks, toolCallId)) {
+      const current = content.metadata?.backgroundTasks;
+      content.metadata = {
+        ...content.metadata,
+        backgroundTasks: { ...(isRecord(current) && current), [toolCallId]: tasks[toolCallId] },
+      };
+    }
+    for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+      const open = content.metadata?.[key];
+      const storedOpen = stored.content.metadata?.[key];
+      if (!isRecord(open) || !Object.hasOwn(open, toolCallId)) continue;
+      if (isRecord(storedOpen) && Object.hasOwn(storedOpen, toolCallId)) continue;
+      const remaining = { ...open };
+      delete remaining[toolCallId];
+      content.metadata = { ...content.metadata, [key]: remaining };
+      if (!Object.keys(remaining).length) delete content.metadata[key];
+    }
+    if (content.toolInvocations) {
+      const result = done.toolInvocation;
+      // The legacy projection has no output-error state.
+      content.toolInvocations =
+        result.state === 'result'
+          ? content.toolInvocations.map(call =>
+              call.toolCallId === toolCallId
+                ? { ...call, state: 'result' as const, args: result.args, result: result.result }
+                : call,
+            )
+          : content.toolInvocations.filter(call => call.toolCallId !== toolCallId);
+    }
+  }
+  return content === message.content ? message : { ...message, content };
+}
+
 export function extractWorkingMemoryTags(text: string): string[] | null {
   const results: string[] = [];
   let pos = 0;
@@ -3439,15 +3506,13 @@ ${workingMemory}`;
         phasesMs.mutationChecks = startedWrite - mutationStartedAt;
         let validateStartedAt: number | undefined;
         try {
-          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
+          const reconciled = validatedMessages.map(message =>
+            keepFinishedBackgroundResults(message, existingById.get(message.id)),
+          );
+          const storageResult = await memoryStore.saveMessages({ messages: reconciled });
           validateStartedAt = Date.now();
           phasesMs.write = validateStartedAt - startedWrite;
-          await this.validateCanonicalPersistedMessages(
-            memoryStore,
-            validatedMessages,
-            existingById,
-            storageResult.messages,
-          );
+          await this.validateCanonicalPersistedMessages(memoryStore, reconciled, existingById, storageResult.messages);
           return storageResult;
         } finally {
           if (validateStartedAt === undefined) phasesMs.write = Date.now() - startedWrite;
