@@ -364,7 +364,12 @@ export async function withRetry<T>(
     } catch (error) {
       if (abortSignal?.aborted) throw error;
       if (!(error instanceof OmModelCallTimeoutError) && hasAbortInChain(error)) throw error;
-      if (attempt >= maxRetries || !isTransientLLMError(error) || isExhaustedAccountError(error)) {
+      if (
+        attempt >= maxRetries ||
+        !isTransientLLMError(error) ||
+        isExhaustedAccountError(error) ||
+        classifyProviderError(error) === 'context_overflow'
+      ) {
         if (attempt > 0) {
           omDebug(
             `[OM:retry:${label}] giving up after ${attempt} retry/retries: ${

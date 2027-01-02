@@ -1,5 +1,6 @@
 import { Agent } from '@mastra/core/agent';
 import type { AgentMemoryOption, MastraDBMessage, ModelWithRetries } from '@mastra/core/agent';
+import { classifyProviderError } from '@mastra/core/error';
 import { modelSupportsAttachments } from '@mastra/core/llm';
 import type { WidenedMastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
@@ -29,6 +30,7 @@ import {
   describeDegenerateOutput,
 } from './observer-agent';
 import { assertCompleteModelResponse, OmEmptyResponseError, RETRY_CONFIG, withRetry } from './retry';
+import { splitObserverInput } from './split-observer-input';
 import { createTemporaryOmMemoryContext } from './temporary-memory';
 import type { TokenCounter } from './token-counter';
 import { withOmTracingSpan } from './tracing';
@@ -55,6 +57,40 @@ type ObservationModelResolver = (
   routingStrategy?: 'model-by-input-tokens';
   routingThresholds?: string;
 }>;
+
+function joinObservations(...texts: Array<string | undefined>): string {
+  return texts.filter(Boolean).join('\n\n');
+}
+
+type ObserverUsage = ObserverCallResult['usage'];
+
+function addUsage(a?: ObserverUsage, b?: ObserverUsage): ObserverUsage | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    inputTokens: (a.inputTokens ?? 0) + (b.inputTokens ?? 0),
+    outputTokens: (a.outputTokens ?? 0) + (b.outputTokens ?? 0),
+    totalTokens: (a.totalTokens ?? 0) + (b.totalTokens ?? 0),
+  };
+}
+
+/** `newer` wins wherever both halves gave a value. */
+function mergeObserverResults(
+  older: MultiThreadObserverResult,
+  newer: MultiThreadObserverResult,
+): MultiThreadObserverResult {
+  const extractedValues = mergeExtractedValues(older.extractedValues, newer.extractedValues);
+  return {
+    ...newer,
+    currentTask: newer.currentTask ?? older.currentTask,
+    suggestedContinuation: newer.suggestedContinuation ?? older.suggestedContinuation,
+    threadTitle: newer.threadTitle ?? older.threadTitle,
+    observations: joinObservations(older.observations, newer.observations),
+    extractedValues,
+    extractionFailures: mergeExtractionFailures(older.extractionFailures, newer.extractionFailures)?.filter(
+      failure => extractedValues?.[failure.slug] === undefined,
+    ),
+  };
+}
 
 /**
  * Runs the Observer agent for extracting observations from messages.
@@ -459,7 +495,35 @@ export class ObserverRunner {
       );
     };
 
-    let result = await doGenerate();
+    let result;
+    try {
+      result = await doGenerate();
+    } catch (error) {
+      if (abortSignal?.aborted || classifyProviderError(error) !== 'context_overflow') throw error;
+      const halves = splitObserverInput(messagesToObserve);
+      if (!halves) throw error;
+
+      // Keep both calls inside the hooks and return one result for the strategy to commit.
+      const older = await this.callObserver(existingObservations, halves[0], abortSignal, options);
+      abortSignal?.throwIfAborted();
+      const newer = await this.callObserver(
+        joinObservations(existingObservations, older.observations),
+        halves[1],
+        abortSignal,
+        {
+          ...options,
+          priorCurrentTask: older.currentTask ?? options?.priorCurrentTask,
+          priorSuggestedResponse: older.suggestedContinuation ?? options?.priorSuggestedResponse,
+          priorThreadTitle: older.threadTitle ?? options?.priorThreadTitle,
+          priorExtractedValues: mergeExtractedValues(options?.priorExtractedValues, older.extractedValues),
+        },
+      );
+      return {
+        ...mergeObserverResults(older, newer),
+        usage: addUsage(older.usage, newer.usage),
+        providerMetadata: newer.providerMetadata ?? older.providerMetadata,
+      };
+    }
     let parsed = parseObserverOutput(result.text, activeExtractors);
     let retriedDueToDegenerate = false;
 
@@ -614,6 +678,10 @@ export class ObserverRunner {
       );
     }
 
+    // Mark IDs only once every split request and transform succeeded.
+    for (const id of output.results.keys()) {
+      for (const message of messagesByThread.get(id) ?? []) this.observedMessageIds.add(message.id);
+    }
     return output;
   }
 
@@ -708,15 +776,6 @@ export class ObserverRunner {
           totalUsage.totalTokens += threadResult.usage.totalTokens ?? 0;
         }
       }
-      // Same contract as the single-call branch below: mark only after every
-      // per-thread observer call succeeded, so a failure leaves the messages
-      // eligible for a later cycle.
-      for (const msgs of messagesByThread.values()) {
-        for (const msg of msgs) {
-          this.observedMessageIds.add(msg.id);
-        }
-      }
-
       return { results, usage: totalUsage };
     }
 
@@ -820,7 +879,77 @@ export class ObserverRunner {
       );
     };
 
-    let result = await doGenerate();
+    let result;
+    try {
+      result = await doGenerate();
+    } catch (error) {
+      if (abortSignal?.aborted || classifyProviderError(error) !== 'context_overflow') throw error;
+      const observe = (
+        ids: string[],
+        batch: Map<string, MastraDBMessage[]>,
+        context = existingObservations,
+        prior = priorMetadataByThread,
+      ) =>
+        this.callMultiThreadObserver(
+          context,
+          batch,
+          ids,
+          abortSignal,
+          requestContext,
+          prior,
+          observabilityContext,
+          model,
+          timeZone,
+          mainAgent,
+          currentModel,
+          wasTruncated,
+        );
+      if (threadOrder.length > 1) {
+        const group = (ids: string[]) => observe(ids, new Map(ids.map(id => [id, messagesByThread.get(id)!])));
+        const middle = Math.ceil(threadOrder.length / 2);
+        const first = await group(threadOrder.slice(0, middle));
+        abortSignal?.throwIfAborted();
+        const second = await group(threadOrder.slice(middle));
+        return {
+          results: new Map([...first.results, ...second.results]),
+          usage: addUsage(first.usage, second.usage),
+          providerMetadata: second.providerMetadata ?? first.providerMetadata,
+        };
+      }
+
+      // Only carry observations and hints across halves of the same thread.
+      const id = threadOrder[0]!;
+      const halves = splitObserverInput(messagesByThread.get(id)!);
+      if (!halves) throw error;
+      const first = await observe(threadOrder, new Map([[id, halves[0]]]));
+      abortSignal?.throwIfAborted();
+      const older = first.results.get(id);
+      if (!older) return first;
+      const prior = priorMetadataByThread?.get(id);
+      const second = await observe(
+        threadOrder,
+        new Map([[id, halves[1]]]),
+        joinObservations(existingObservations, older.observations),
+        new Map([
+          [
+            id,
+            {
+              currentTask: older.currentTask ?? prior?.currentTask,
+              suggestedResponse: older.suggestedContinuation ?? prior?.suggestedResponse,
+              threadTitle: older.threadTitle ?? prior?.threadTitle,
+              extracted: mergeExtractedValues(prior?.extracted, older.extractedValues),
+            },
+          ],
+        ]),
+      );
+      const newer = second.results.get(id);
+      // If either reply omitted this thread, leave it eligible for a later observation.
+      return {
+        results: newer ? new Map([[id, mergeObserverResults(older, newer)]]) : new Map(),
+        usage: addUsage(first.usage, second.usage),
+        providerMetadata: second.providerMetadata ?? first.providerMetadata,
+      };
+    }
     let parsed = parseMultiThreadObserverOutput(result.text, batchExtractors);
     let retriedDueToDegenerate = false;
 
@@ -904,14 +1033,6 @@ export class ObserverRunner {
         extractionFailures,
         extractors: batchExtractors,
       });
-    }
-
-    // A thread the reply left out gets no result, so its cursor stays put and its
-    // messages are observed in a later cycle instead of being dropped.
-    for (const threadId of results.keys()) {
-      for (const msg of messagesByThread.get(threadId) ?? []) {
-        this.observedMessageIds.add(msg.id);
-      }
     }
 
     const usage = result.totalUsage ?? result.usage;
