@@ -1,5 +1,7 @@
 # Notice actions
 
+Buttons go in `action`, never in a Notice's children. Children stack in a column for the title and message, so a button there stretches across the whole notice. The `playground-ui/notice-action` lint rule reports a button among a Notice's children and a `Notice.Button` anywhere outside `action`, wrapped in a layout `div` or not.
+
 Actions stay below the message by default. Use `Notice.Button` for the shared Button link treatment, including native buttons and links. The underline appears on hover, not at rest.
 
 ```tsx
