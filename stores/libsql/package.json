@@ -34,7 +34,7 @@
     "@libsql/client": "^0.18.0"
   },
   "devDependencies": {
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/core": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",

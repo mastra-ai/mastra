@@ -80,7 +80,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/factory-contract": "workspace:*",
     "@internal/icons": "workspace:*",
     "@internal/lint": "workspace:*",

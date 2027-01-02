@@ -33,6 +33,9 @@ const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alp
 const ANSWER = 'Alpha is fine.';
 const LONG_REPLY = 'Alpha is fine, and here is a long explanation that the user cancels before it finishes.';
 
+/** aimock reports OpenAI's usage breakdowns, so every counted step adds zero reasoning and cached-input tokens. */
+const ZERO_DETAILS = { reasoningTokens: 0, cachedInputTokens: 0 };
+
 /**
  * Resolves the aimock model, except that model call number `call` leaves its input and total counts
  * out of its usage, as some providers do. aimock itself always reports an input count.
@@ -257,7 +260,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(result.text).toBe(ANSWER);
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
-    expect(log[2]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    expect(log[2]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS });
   });
 
   it("report the request context a tool changed, as the run's next step sees it", async () => {
@@ -360,8 +363,8 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(sequence(log)).toEqual(['agent:onError']);
     expect(log[0]!.event.error.message).toContain('result check broke');
     // The step's model call finished, but no onStepFinish reported it.
-    expect(log[0]!.event.usage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
-    expect(log[0]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+    expect(log[0]!.event.usage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS });
+    expect(log[0]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS });
   });
 
   // The regular loop doesn't call onError when stopWhen throws, as on main; durable engines report it
@@ -392,9 +395,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       // The step stopWhen was asked about completed. Its tokens count once, whichever hook reports them.
       const failure = log.find(entry => entry.hook === 'onError')!.event;
       expect(log.flatMap(entry => (entry.event.usage ? [entry.event.usage] : []))).toEqual([
-        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+        { inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS },
       ]);
-      expect(failure.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+      expect(failure.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS });
       expect(onError).toHaveBeenCalledTimes(1);
       expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
     },
@@ -418,7 +421,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
 
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
     expect(log[1]!.event.error.message).toContain('Stream broke');
-    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS });
   });
 
   it('count the tokens of the steps that completed before the run timed out in the total onError reports', async () => {
@@ -445,6 +448,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
         inputTokens: 3,
         outputTokens: 5,
         totalTokens: 8,
+        ...ZERO_DETAILS,
       }),
     );
     expect(sequence(log)[0]).toBe('agent:onStepFinish');
@@ -454,7 +458,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     for (const { event } of errors()) {
       expect(event.error.name).toBe('MastraTimeoutError');
       // As on the regular loop, the response the deadline cut off isn't counted, even though it reported usage.
-      expect([{}, { inputTokens: 3, outputTokens: 5, totalTokens: 8 }]).toContainEqual(event.totalUsage);
+      expect([{}, { inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS }]).toContainEqual(
+        event.totalUsage,
+      );
     }
   });
 
@@ -517,7 +523,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
 
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
     expect(log[1]!.event.error.message).toContain('Bad request');
-    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS });
   });
 
   it('count the tokens of a step an output processor failed in the total onError reports', async () => {
@@ -546,7 +552,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
 
     expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
     expect(log[1]!.event.error.message).toContain('answer check broke');
-    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS });
   });
 
   it('keep counting the run total when a hook changes the total it was given', async () => {
@@ -568,8 +574,8 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
 
     expect(totals).toEqual([
-      { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-      { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      { inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS },
+      { inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS },
     ]);
   });
 
@@ -590,10 +596,10 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(await output.text).toBe(ANSWER);
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     const [toolStep, answerStep, finish] = log.map(entry => entry.event);
-    expect(toolStep.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
-    expect(answerStep.usage).toEqual({ outputTokens: 6 });
-    expect(answerStep.totalUsage).toEqual({ outputTokens: 11 });
-    expect(finish.totalUsage).toEqual({ outputTokens: 11 });
+    expect(toolStep.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS });
+    expect(answerStep.usage).toEqual({ outputTokens: 6, ...ZERO_DETAILS });
+    expect(answerStep.totalUsage).toEqual({ outputTokens: 11, ...ZERO_DETAILS });
+    expect(finish.totalUsage).toEqual({ outputTokens: 11, ...ZERO_DETAILS });
     expect(await output.totalUsage).toMatchObject({
       inputTokens: undefined,
       outputTokens: 11,
@@ -700,10 +706,10 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[0]!.event).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup', kind: 'approval' });
     // The step that asked for approval finishes once its tool ran, so the totals span the suspension.
     expect(log.slice(1, 3).map(entry => entry.event.totalUsage)).toEqual([
-      { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-      { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+      { inputTokens: 3, outputTokens: 5, totalTokens: 8, ...ZERO_DETAILS },
+      { inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS },
     ]);
-    expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18, ...ZERO_DETAILS });
     expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
   });
 
@@ -1131,10 +1137,10 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       'agent:onFinish',
     ]);
     expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
-      { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-      { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
-      { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
-      { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
+      { inputTokens: 1, outputTokens: 1, totalTokens: 2, ...ZERO_DETAILS },
+      { inputTokens: 4, outputTokens: 6, totalTokens: 10, ...ZERO_DETAILS },
+      { inputTokens: 8, outputTokens: 12, totalTokens: 20, ...ZERO_DETAILS },
+      { inputTokens: 8, outputTokens: 12, totalTokens: 20, ...ZERO_DETAILS },
     ]);
   });
 
@@ -1179,10 +1185,10 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(await output.text).toBe(ANSWER);
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
     expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
-      { outputTokens: 1 },
-      { outputTokens: 6 },
-      { outputTokens: 12 },
-      { outputTokens: 12 },
+      { outputTokens: 1, ...ZERO_DETAILS },
+      { outputTokens: 6, ...ZERO_DETAILS },
+      { outputTokens: 12, ...ZERO_DETAILS },
+      { outputTokens: 12, ...ZERO_DETAILS },
     ]);
     // The stream leaves the same counts unknown.
     expect(await output.totalUsage).toMatchObject({

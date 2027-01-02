@@ -1036,7 +1036,7 @@
     "@ai-sdk/xai-v7": "npm:@ai-sdk/xai@5.0.62",
     "@ast-grep/napi": "^0.40.5",
     "@babel/core": "^8.1.7",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/ai-sdk-v4": "workspace:*",
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/ai-v6": "workspace:*",
