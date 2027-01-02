@@ -274,6 +274,31 @@ describe('PgKnowledgePages (schema 4)', () => {
     }
   });
 
+  it('folds a broad multi-word page body once per scan without changing access or field scores', async () => {
+    const make = async (address: string) =>
+      (await store.materializeScope({ address, declaration: 'team:$t', name: address, provenance })).scope;
+    const home = await make('team:broad');
+    const other = await make('team:private');
+    const add = (parentId: string, name: string, body: string) =>
+      store.createPage({ parentId, name, body, provenance });
+    const title = await add(home.id, 'Keep', 'shared data');
+    const body = await add(home.id, 'Details', 'shared Keep data');
+    const partial = await add(home.id, 'Other', 'shared');
+    await add(other.id, 'shared keep data', 'shared');
+    const queries = vi.spyOn(client, 'query');
+    try {
+      const hits = await store.searchPages({ query: 'shared keep data', read: readOf('team:broad') });
+      expect(hits.map(hit => hit.page.id)).toEqual([title.id, body.id, partial.id]);
+      const ranking = queries.mock.calls.find(([text]) => String(text).includes('"searchTier"'));
+      expect(String(ranking?.[0]).split('p."body"')).toHaveLength(2);
+      // Fetch full rows only after ranking and limiting the readable IDs.
+      expect(String(ranking?.[0])).toMatch(/LIMIT \d+\) winners JOIN/);
+      expect(String(ranking?.[0])).not.toContain('p AS original');
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
   it('orders title-only, tied body and note-only hits for a single word', async () => {
     const { scope } = await store.materializeScope({
       address: 'team:order',

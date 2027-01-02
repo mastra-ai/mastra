@@ -3193,6 +3193,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     }
     // Every single-word hit gets the same internal score, so its weight cannot affect order.
     let weights = [1];
+    let broad = false;
     if (words.length > 1) {
       const noteStats = noteSource();
       const [pageCount] = await this.#rows(
@@ -3206,6 +3207,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
         noteStats.params.values,
       );
       const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+      // Rare matches benefit from pushing the filter down into a parallel scan. For a common
+      // word the filter lets most rows through, so compute the matching fields once instead.
+      const pages = stat(pageCount, 'total');
+      broad = pages > 0 && words.some((_, i) => stat(pageCount, `df${i}`) * 2 >= pages);
       weights = knowledgeSearchTermWeights(
         words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
         stat(pageCount, 'total') + stat(noteCount, 'total'),
@@ -3216,23 +3221,38 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
     const ranked: (KnowledgeSearchRank & { hit: KnowledgePageSearchHit })[] = [];
     {
-      const { params, patterns, has, from } = pageSource();
+      const source = pageSource();
+      const { params, patterns } = source;
       const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
-      // With one word the filter already proved a hit. Missing both higher fields implies a body hit.
-      const points = patterns
-        .map(pattern => {
-          const body =
-            words.length === 1
-              ? `ELSE ${KNOWLEDGE_SEARCH_WEIGHTS.body}`
-              : `WHEN ${foldedColumn('p."body"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0`;
-          return `(CASE WHEN ${foldedColumn('p."name"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${foldedColumn('p."description"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} ${body} END)`;
-        })
-        .join(' + ');
-      const rows = await this.#rows(
-        this.#client,
-        `SELECT * FROM (SELECT p.*, CASE WHEN p."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} AND (${has.join(' OR ')})) ranked ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, "updatedAt" DESC, "id" COLLATE "C" ASC LIMIT ${limit}`,
-        params.values,
-      );
+      const fields = ['name', 'description', 'body'] as const;
+      const scores = patterns.map(pattern => {
+        const cases = fields.map(field => {
+          // For one word, missing both higher fields implies a body hit.
+          if (field === 'body' && words.length === 1) return '';
+          const column = broad ? `folded_${field}` : foldedColumn(`p."${field}"`);
+          return `WHEN ${column} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS[field]}`;
+        });
+        return `(CASE ${cases.join(' ')} ELSE ${words.length === 1 ? KNOWLEDGE_SEARCH_WEIGHTS.body : 0} END)`;
+      });
+      let { from, has } = source;
+      let points = scores.join(' + ');
+      const keys = '"id", "updatedAt", "canonicalName"';
+      if (broad) {
+        // OFFSET 0 prevents PostgreSQL from inlining each expression wherever its alias occurs.
+        const folded = fields.map(field => `${foldedColumn(`p."${field}"`)} AS folded_${field}`);
+        const values = scores.map((score, i) => `${score} AS points${i}`);
+        from = `(SELECT ${keys}, ${values.join(', ')} FROM (SELECT p."id", p."updatedAt", p."canonicalName", ${folded.join(', ')} FROM ${from} OFFSET 0) folded OFFSET 0) scored`;
+        has = scores.map((_, i) => `points${i} > 0`);
+        points = scores.map((_, i) => `points${i}`).join(' + ');
+      }
+      const order = (prefix = '') =>
+        `ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, ${prefix}"updatedAt" DESC, ${prefix}"id" COLLATE "C" ASC`;
+      const ranking = `SELECT * FROM (SELECT ${broad ? keys : 'p.*'}, CASE WHEN ${broad ? '' : 'p.'}"canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} ${broad ? 'WHERE' : 'AND'} (${has.join(' OR ')})) ranked ${order()} LIMIT ${limit}`;
+      // Sort only IDs and ranks for broad searches. Fetching the bodies first can spill the sort to disk.
+      const query = broad
+        ? `SELECT p.*, winners."searchTier", winners."searchScore", winners."searchMatched", winners."searchPoints" FROM (${ranking}) winners JOIN ${this.#pages} p ON p."id" = winners."id" ${order('p.')}`
+        : ranking;
+      const rows = await this.#rows(this.#client, query, params.values);
       for (const row of rows) {
         const page = toPage(row);
         ranked.push({
