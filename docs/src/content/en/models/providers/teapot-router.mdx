@@ -7,7 +7,7 @@ description: "Browse Teapot Router model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/teapot-router.svg" alt="Teapot Router logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Teapot Router
 
-Access 7 Teapot Router models through Mastra's model router. Authentication is handled automatically using the `TEAPOT_ROUTER_API_KEY` environment variable.
+Access 13 Teapot Router models through Mastra's model router. Authentication is handled automatically using the `TEAPOT_ROUTER_API_KEY` environment variable.
 
 Learn more in the [Teapot Router documentation](https://teapotrouter.com/docs).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "teapot-router/claude-haiku-4-5"
+  model: "teapot-router/claude-fable-5"
 });
 
 // Generate a response
@@ -46,6 +46,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "teapot-router/claude-fable-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 3.4,
+    "outputCost": 17
+  },
+  {
+    "model": "teapot-router/claude-fable-5-2",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 2.72,
+    "outputCost": 13.6
+  },
+  {
     "model": "teapot-router/claude-haiku-4-5",
     "imageInput": true,
     "audioInput": false,
@@ -54,8 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 200000,
     "maxOutput": 64000,
-    "inputCost": 0.35,
-    "outputCost": 1.75
+    "inputCost": 0.34,
+    "outputCost": 1.7
   },
   {
     "model": "teapot-router/claude-opus-5",
@@ -66,8 +90,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 1.75,
-    "outputCost": 8.75
+    "inputCost": 1.7,
+    "outputCost": 8.5
   },
   {
     "model": "teapot-router/claude-opus-5-5",
@@ -78,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 1.4,
-    "outputCost": 7
+    "inputCost": 1.36,
+    "outputCost": 6.8
   },
   {
     "model": "teapot-router/claude-sonnet-5",
@@ -90,8 +114,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 0.7,
-    "outputCost": 3.5
+    "inputCost": 0.68,
+    "outputCost": 3.4
   },
   {
     "model": "teapot-router/claude-sonnet-5-5",
@@ -102,8 +126,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 0.7,
-    "outputCost": 3.5
+    "inputCost": 0.68,
+    "outputCost": 3.4
   },
   {
     "model": "teapot-router/gpt-6-astra",
@@ -114,8 +138,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 3.5,
-    "outputCost": 17.5
+    "inputCost": 0.65,
+    "outputCost": 3.25
   },
   {
     "model": "teapot-router/gpt-6.1-sol",
@@ -126,8 +150,56 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.7,
-    "outputCost": 3.5
+    "inputCost": 0.13,
+    "outputCost": 0.65
+  },
+  {
+    "model": "teapot-router/gpt-6.1-terra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.065,
+    "outputCost": 0.325
+  },
+  {
+    "model": "teapot-router/gpt-6.2-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.52,
+    "outputCost": 2.6
+  },
+  {
+    "model": "teapot-router/gpt-6.2-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.13,
+    "outputCost": 0.65
+  },
+  {
+    "model": "teapot-router/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.52,
+    "outputCost": 2.6
   }
 ]}
 />
@@ -147,7 +219,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.teapotrouter.com/v1",
-    id: "teapot-router/claude-haiku-4-5",
+    id: "teapot-router/claude-fable-5",
     apiKey: process.env.TEAPOT_ROUTER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -168,8 +240,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "teapot-router/gpt-6.1-sol"
-      : "teapot-router/claude-haiku-4-5";
+      ? "teapot-router/gpt-6.3-astra"
+      : "teapot-router/claude-fable-5";
   }
 });
 ```

@@ -7,7 +7,7 @@ description: "Browse SandBase model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/sandbase.svg" alt="SandBase logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SandBase
 
-Access 10 SandBase models through Mastra's model router. Authentication is handled automatically using the `SANDBASE_API_KEY` environment variable.
+Access 11 SandBase models through Mastra's model router. Authentication is handled automatically using the `SANDBASE_API_KEY` environment variable.
 
 Learn more in the [SandBase documentation](https://www.sandbase.ai/docs/model-api-reference/llm-models).
 
@@ -92,6 +92,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 1.32,
     "outputCost": 3.96
+  },
+  {
+    "model": "sandbase/deepseek/deepseek-v4.1-flash-1214:free",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": null,
+    "outputCost": null
   },
   {
     "model": "sandbase/moonshotai/kimi-k3",

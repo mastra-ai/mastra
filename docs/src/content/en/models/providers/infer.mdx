@@ -7,7 +7,7 @@ description: "Browse Infer by Flow7 model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/infer.svg" alt="Infer by Flow7 logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Infer by Flow7
 
-Access 29 Infer by Flow7 models through Mastra's model router. Authentication is handled automatically using the `INFER_API_KEY` environment variable.
+Access 31 Infer by Flow7 models through Mastra's model router. Authentication is handled automatically using the `INFER_API_KEY` environment variable.
 
 Learn more in the [Infer by Flow7 documentation](https://infer.flow7.org/opencode).
 
@@ -154,6 +154,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.74
   },
   {
+    "model": "infer/infer/gemini-3.6-flash:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.45,
+    "outputCost": 2.21
+  },
+  {
     "model": "infer/infer/gemini-3.8-flash:low-cost",
     "imageInput": false,
     "audioInput": false,
@@ -212,6 +224,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.3,
     "outputCost": 1.77
+  },
+  {
+    "model": "infer/infer/gpt-5.6-luna:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.06,
+    "outputCost": 0.27
   },
   {
     "model": "infer/infer/gpt-5.6-sol:low-cost",

@@ -23,25 +23,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "abliterated-model-large-flash-v2": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "abliterated-model-large-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "abliterated-model": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "arlen-1": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -51,6 +33,24 @@
       {
         "type": "effort",
         "values": ["none", "high", "max"]
+      }
+    ],
+    "abliterated-model": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "abliterated-model-large-flash-v2": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "arlen-1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

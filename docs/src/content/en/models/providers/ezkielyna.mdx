@@ -7,7 +7,7 @@ description: "Browse Ezkielyna model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/ezkielyna.svg" alt="Ezkielyna logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Ezkielyna
 
-Access 12 Ezkielyna models through Mastra's model router. Authentication is handled automatically using the `EZKIELYNA_API_KEY` environment variable.
+Access 16 Ezkielyna models through Mastra's model router. Authentication is handled automatically using the `EZKIELYNA_API_KEY` environment variable.
 
 Learn more in the [Ezkielyna documentation](https://ezkielyna.store/models).
 
@@ -78,8 +78,44 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.0233945,
-    "outputCost": 0.20888
+    "inputCost": 0.046789,
+    "outputCost": 0.41776
+  },
+  {
+    "model": "ezkielyna/deepseek-v4.1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.046789,
+    "outputCost": 0.675563
+  },
+  {
+    "model": "ezkielyna/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
+    "model": "ezkielyna/gemini-3.8-flash",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.162917,
+    "outputCost": 0.814584
   },
   {
     "model": "ezkielyna/gemini-4-carbon",
@@ -164,6 +200,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.263752,
     "outputCost": 1.31111
+  },
+  {
+    "model": "ezkielyna/qwen3.8-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.0396,
+    "outputCost": 0.13365
   },
   {
     "model": "ezkielyna/qwen4-max",

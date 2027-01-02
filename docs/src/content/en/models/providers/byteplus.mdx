@@ -7,7 +7,7 @@ description: "Browse BytePlus ModelArk model IDs, capabilities, context windows,
 
 # <img src="https://models.dev/logos/byteplus.svg" alt="BytePlus ModelArk logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />BytePlus ModelArk
 
-Access 14 BytePlus ModelArk models through Mastra's model router. Authentication is handled automatically using the `BYTEPLUS_API_KEY` environment variable.
+Access 17 BytePlus ModelArk models through Mastra's model router. Authentication is handled automatically using the `BYTEPLUS_API_KEY` environment variable.
 
 Learn more in the [BytePlus ModelArk documentation](https://docs.byteplus.com/en/docs/ModelArk/1529329).
 
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.6
   },
   {
+    "model": "byteplus/deepseek-v4-1-flash-261214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
     "model": "byteplus/deepseek-v4-1-flash-economy-261017",
     "imageInput": true,
     "audioInput": false,
@@ -78,6 +90,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
+    "inputCost": 0.12,
+    "outputCost": 0.48
+  },
+  {
+    "model": "byteplus/deepseek-v4-1-flash-economy-261214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.12,
     "outputCost": 0.48
   },
@@ -164,6 +188,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.5
+  },
+  {
+    "model": "byteplus/glm-5-4-261123",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   },
   {
     "model": "byteplus/seed-2-0-code-preview-260328",

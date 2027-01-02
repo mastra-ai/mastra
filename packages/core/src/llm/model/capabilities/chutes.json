@@ -1,79 +1,179 @@
 {
   "attachment": [
+    "Qwen/Qwen3-VL-30B-A3B-Instruct-TEE",
     "Qwen/Qwen3.5-27B-TEE",
     "Qwen/Qwen3.6-27B-TEE",
     "Qwen/Qwen3.8-27B-TEE",
+    "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max-0902",
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
     "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
+    "meta/Muse-Glimmer-1.5-30B-TEE",
     "moonshotai/Kimi-K2.7-Code",
     "moonshotai/Kimi-K3-TEE",
+    "moonshotai/Kimi-K3.1-Pro-TEE",
     "orcarouter/Qwen3.8-27B-Uncensored-TEE",
     "sn120/SN120-I-9B-TEE",
-    "thinkingmachines/Inkling-2-Mini-TEE"
+    "tencent/Hy4.1-Flash-TEE",
+    "thinkingmachines/Inkling-2-Mini-TEE",
+    "zai-org/GLM-5.4",
+    "zai-org/GLM-5.4-TEE"
   ],
   "temperature": [
     "Amazon-FMR/Ergo-TEE",
+    "Qwen/Qwen3-30B-A3B-Instruct-2507-TEE",
+    "Qwen/Qwen3-Coder-Next-TEE",
+    "Qwen/Qwen3-VL-30B-A3B-Instruct-TEE",
     "Qwen/Qwen3.5-27B-TEE",
     "Qwen/Qwen3.6-27B-TEE",
     "Qwen/Qwen3.8-2.4T-A95B",
     "Qwen/Qwen3.8-27B-TEE",
+    "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max-0902",
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
     "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE",
+    "deepseek-ai/DeepSeek-V3.2-TEE",
+    "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "deepseek-ai/DeepSeek-V4-Pro",
     "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
+    "meta/Muse-Glimmer-1.5-30B-TEE",
+    "mistralai/Mistral-Nemo-Instruct-2407-TEE",
     "moonshotai/Kimi-K2.7-Code",
     "moonshotai/Kimi-K3-TEE",
+    "moonshotai/Kimi-K3.1-Pro-TEE",
+    "openai/gpt-oss-120b-TEE",
     "orcarouter/Qwen3.8-27B-Uncensored-TEE",
     "sn120/SN120-I-9B-TEE",
+    "tencent/Hy4.1-Flash-TEE",
     "thinkingmachines/Inkling-2-Mini-TEE",
     "zai-org/GLM-5.1-TEE",
     "zai-org/GLM-5.2-Fast",
     "zai-org/GLM-5.2-TEE",
-    "zai-org/GLM-5.3"
+    "zai-org/GLM-5.3",
+    "zai-org/GLM-5.3-Prime",
+    "zai-org/GLM-5.4",
+    "zai-org/GLM-5.4-TEE"
   ],
   "structuredOutput": [
     "Amazon-FMR/Ergo-TEE",
+    "Qwen/Qwen3-30B-A3B-Instruct-2507-TEE",
+    "Qwen/Qwen3-Coder-Next-TEE",
+    "Qwen/Qwen3-VL-30B-A3B-Instruct-TEE",
     "Qwen/Qwen3.5-27B-TEE",
     "Qwen/Qwen3.6-27B-TEE",
     "Qwen/Qwen3.8-2.4T-A95B",
     "Qwen/Qwen3.8-27B-TEE",
+    "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max-0902",
     "Qwen/Qwen4-35B-A3B-TEE",
     "Qwen/Qwen4-Max",
     "coder3101/gemma-4-31B-it-heretic-TEE",
     "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE",
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE",
+    "deepseek-ai/DeepSeek-V3.2-TEE",
+    "deepseek-ai/DeepSeek-V4-Pro",
     "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     "google/gemma-4-26B-A4B-it-TEE",
     "google/gemma-4-31B-turbo-TEE",
+    "meta/Muse-Glimmer-1.5-30B-TEE",
+    "mistralai/Mistral-Nemo-Instruct-2407-TEE",
     "moonshotai/Kimi-K2.7-Code",
     "moonshotai/Kimi-K3-TEE",
+    "moonshotai/Kimi-K3.1-Pro-TEE",
+    "openai/gpt-oss-120b-TEE",
     "orcarouter/Qwen3.8-27B-Uncensored-TEE",
     "sn120/SN120-I-9B-TEE",
+    "tencent/Hy4.1-Flash-TEE",
     "thinkingmachines/Inkling-2-Mini-TEE",
     "zai-org/GLM-5.1-TEE",
     "zai-org/GLM-5.2-Fast",
     "zai-org/GLM-5.2-TEE",
-    "zai-org/GLM-5.3"
+    "zai-org/GLM-5.3",
+    "zai-org/GLM-5.4-TEE"
   ],
   "reasoning": {
-    "Qwen/Qwen3.6-27B-TEE": [
+    "openai/gpt-oss-120b-TEE": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "zai-org/GLM-5.1-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.3-Prime": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.2-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.4-TEE": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.2-Fast": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "tencent/Hy4.1-Flash-TEE": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "sn120/SN120-I-9B-TEE": [
       {
         "type": "toggle"
       }
@@ -92,13 +192,82 @@
         "values": ["low", "high", "xhigh"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE": [
+    "Qwen/Qwen3.6-27B-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.8-Flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini-TEE": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "coder3101/gemma-4-31B-it-heretic-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "meta/Muse-Glimmer-1.5-30B-TEE": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4-Flash-0731": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V3.2-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4-Pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
@@ -119,12 +288,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "coder3101/gemma-4-31B-it-heretic-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE": [
       {
         "type": "toggle"
       },
@@ -133,19 +297,24 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/Kimi-K3-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/Kimi-K3.1-Pro-TEE": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "google/gemma-4-31B-turbo-TEE": [
@@ -154,37 +323,6 @@
       }
     ],
     "google/gemma-4-26B-A4B-it-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "thinkingmachines/Inkling-2-Mini-TEE": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "sn120/SN120-I-9B-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-Fast": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.1-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "moonshotai/Kimi-K3-TEE": [
       {
         "type": "toggle"
       }

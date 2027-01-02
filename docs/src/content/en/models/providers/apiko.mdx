@@ -7,7 +7,7 @@ description: "Browse APIKO model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/apiko.svg" alt="APIKO logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />APIKO
 
-Access 3 APIKO models through Mastra's model router. Authentication is handled automatically using the `APIKO_API_KEY` environment variable.
+Access 13 APIKO models through Mastra's model router. Authentication is handled automatically using the `APIKO_API_KEY` environment variable.
 
 Learn more in the [APIKO documentation](https://apiko.app/docs/introduction).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "apiko/claude-opus-5-5"
+  model: "apiko/claude-fable-5-2"
 });
 
 // Generate a response
@@ -46,6 +46,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "apiko/claude-fable-5-2",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32000,
+    "inputCost": 3.2,
+    "outputCost": 16
+  },
+  {
+    "model": "apiko/claude-haiku-5-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32000,
+    "inputCost": 0.022,
+    "outputCost": 0.1102
+  },
+  {
     "model": "apiko/claude-opus-5-5",
     "imageInput": true,
     "audioInput": false,
@@ -56,6 +80,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32000,
     "inputCost": 0.8999,
     "outputCost": 4.4996
+  },
+  {
+    "model": "apiko/claude-opus-5-6",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32000,
+    "inputCost": 1.6,
+    "outputCost": 8
   },
   {
     "model": "apiko/claude-sonnet-5-5",
@@ -70,6 +106,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.2713
   },
   {
+    "model": "apiko/claude-sonnet-5-6",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32000,
+    "inputCost": 0.86,
+    "outputCost": 4.3
+  },
+  {
     "model": "apiko/deepseek-v4-pro",
     "imageInput": false,
     "audioInput": false,
@@ -80,6 +128,78 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32000,
     "inputCost": 0.405,
     "outputCost": 1.2149
+  },
+  {
+    "model": "apiko/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32000,
+    "inputCost": 0.135,
+    "outputCost": 0.5399
+  },
+  {
+    "model": "apiko/gemini-4-helium",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32000,
+    "inputCost": 0.98,
+    "outputCost": 4.9
+  },
+  {
+    "model": "apiko/gemini-4-neon",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32000,
+    "inputCost": 2.23,
+    "outputCost": 11.15
+  },
+  {
+    "model": "apiko/gpt-6.2-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 32000,
+    "inputCost": 0.1125,
+    "outputCost": 0.5625
+  },
+  {
+    "model": "apiko/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 32000,
+    "inputCost": 0.8,
+    "outputCost": 4
+  },
+  {
+    "model": "apiko/grok-4.7",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 500000,
+    "maxOutput": 32000,
+    "inputCost": 0.2,
+    "outputCost": 0.6
   }
 ]}
 />
@@ -99,7 +219,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.apiko.app/v1",
-    id: "apiko/claude-opus-5-5",
+    id: "apiko/claude-fable-5-2",
     apiKey: process.env.APIKO_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -120,8 +240,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "apiko/deepseek-v4-pro"
-      : "apiko/claude-opus-5-5";
+      ? "apiko/grok-4.7"
+      : "apiko/claude-fable-5-2";
   }
 });
 ```
